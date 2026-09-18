@@ -279,15 +279,15 @@ impl<Asset: Clone> DockPopup<Asset> {
         self.scale.dpi()
     }
 
-    pub const fn theme(&self) -> Theme {
-        self.theme
+    pub const fn theme(&self) -> &Theme {
+        &self.theme
     }
 
     pub fn set_theme(&mut self, theme: Theme) -> bool {
         if self.theme == theme {
             return false;
         }
-        self.theme = theme;
+        self.theme = theme.clone();
         if let PopupKind::System(menu) = &mut self.kind {
             let _ = menu.set_theme(theme);
         }

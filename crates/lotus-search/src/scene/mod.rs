@@ -116,8 +116,8 @@ impl<Asset> LauncherScene<Asset> {
         self.dpi.get()
     }
 
-    pub const fn theme(&self) -> Theme {
-        self.theme
+    pub const fn theme(&self) -> &Theme {
+        &self.theme
     }
 
     pub fn set_theme(&mut self, theme: Theme) -> bool {

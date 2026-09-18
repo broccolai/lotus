@@ -98,6 +98,18 @@ impl MonitorDocks {
         self.docks.iter().any(MonitorDock::has_pending_events)
     }
 
+    pub(super) fn sync_auto_hide(
+        &mut self,
+        enabled: bool,
+        popup_open: bool,
+    ) -> Result<bool, AppError> {
+        let mut changed = false;
+        for dock in &mut self.docks {
+            changed |= dock.sync_auto_hide(enabled, popup_open)?;
+        }
+        Ok(changed)
+    }
+
     pub(super) const fn new(fullscreen_occlusion_allowed: bool) -> Self {
         Self {
             fullscreen_occlusion_allowed,

@@ -2,9 +2,9 @@ use lotus_core::settings::ApplicationIconOverride;
 
 use super::{
     AccentPreset, CURRENT_ONBOARDING_VERSION, DockSettings, DockZone, ForegroundPreset,
-    InterfaceFont, NotificationBadgeStyle, OnboardingModule, SettingsAction,
-    SettingsControl, SettingsRect, SettingsScene, SettingsSlider, SettingsToggle,
-    SettingsUpdateActivity, SurfacePreset, UpdateChannel, cycle_index,
+    NotificationBadgeStyle, OnboardingModule, SettingsAction, SettingsControl,
+    SettingsRect, SettingsScene, SettingsSlider, SettingsToggle, SettingsUpdateActivity,
+    SurfacePreset, UpdateChannel, cycle_index,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +25,11 @@ impl SettingsDraft {
     pub(super) const fn value(&self) -> &DockSettings {
         &self.draft
     }
+
+    pub(super) fn set_interface_font(&mut self, font: lotus_core::settings::InterfaceFont) {
+        self.draft.interface_font = font;
+    }
+
     pub(super) fn is_dirty(&self) -> bool {
         self.draft != self.baseline
     }
@@ -95,6 +100,7 @@ impl SettingsDraft {
             SettingsToggle::StartWithWindows => self.draft.start_with_windows,
             SettingsToggle::ReplaceWindowsTaskbar => self.draft.replace_windows_taskbar,
             SettingsToggle::HideWhenFullscreen => self.draft.hide_when_fullscreen,
+            SettingsToggle::AutoHideDock => self.draft.auto_hide_dock,
             SettingsToggle::SearchEnabled => self.draft.search_enabled,
             SettingsToggle::SearchOpenWithWindowsKey => {
                 self.draft.search_open_with_windows_key
@@ -133,6 +139,7 @@ impl SettingsDraft {
                 self.draft.exclusive_taskbar_replacement = value;
             }
             SettingsToggle::HideWhenFullscreen => self.draft.hide_when_fullscreen = value,
+            SettingsToggle::AutoHideDock => self.draft.auto_hide_dock = value,
             SettingsToggle::SearchEnabled => self.draft.search_enabled = value,
             SettingsToggle::SearchOpenWithWindowsKey => {
                 self.draft.search_open_with_windows_key = value;
@@ -212,13 +219,6 @@ impl SettingsDraft {
                 Some(preset) => preset.color().clone_into(&mut self.draft.foreground_color),
                 None => return SettingsAction::ChooseForegroundColor,
             },
-            SettingsControl::InterfaceFont => {
-                let Some(font) = [InterfaceFont::Segoe, InterfaceFont::Fraunces].get(index)
-                else {
-                    return SettingsAction::None;
-                };
-                self.draft.interface_font = *font;
-            }
             SettingsControl::NotificationBadgeStyle => {
                 let styles = [
                     NotificationBadgeStyle::Off,
@@ -281,15 +281,6 @@ impl SettingsDraft {
         ForegroundPreset::ALL[cycle_index(current, ForegroundPreset::ALL.len(), reverse)]
             .color()
             .clone_into(&mut self.draft.foreground_color);
-    }
-
-    pub(super) fn cycle_interface_font(&mut self, reverse: bool) {
-        let fonts = [InterfaceFont::Segoe, InterfaceFont::Fraunces];
-        let current = fonts
-            .iter()
-            .position(|font| *font == self.draft.interface_font)
-            .unwrap_or_default();
-        self.draft.interface_font = fonts[cycle_index(current, fonts.len(), reverse)];
     }
 
     pub(super) fn cycle_notification_badge_style(&mut self, reverse: bool) {
@@ -483,7 +474,10 @@ impl SettingsScene {
             SettingsControl::SurfacePreset => SettingsAction::ChooseBackgroundColor,
             SettingsControl::AccentPreset => SettingsAction::ChooseAccentColor,
             SettingsControl::ForegroundPreset => SettingsAction::ChooseForegroundColor,
-            SettingsControl::InterfaceFont
+            SettingsControl::InterfaceFont => SettingsAction::ChooseInterfaceFont,
+            SettingsControl::FontSearch
+            | SettingsControl::FontRow(_)
+            | SettingsControl::CloseFontPicker
             | SettingsControl::NotificationBadgeStyle
             | SettingsControl::UpdateChannel
             | SettingsControl::DockZone
@@ -512,7 +506,7 @@ impl SettingsScene {
         let count = match control {
             SettingsControl::SurfacePreset => 4,
             SettingsControl::AccentPreset => 6,
-            SettingsControl::UpdateChannel | SettingsControl::InterfaceFont => 2,
+            SettingsControl::UpdateChannel => 2,
             SettingsControl::ForegroundPreset
             | SettingsControl::NotificationBadgeStyle
             | SettingsControl::DockZone
@@ -537,11 +531,6 @@ impl SettingsScene {
         self.draft.cycle_foreground_preset(reverse);
         SettingsAction::Changed
     }
-    pub(super) fn cycle_interface_font(&mut self, reverse: bool) -> SettingsAction {
-        self.draft.cycle_interface_font(reverse);
-        SettingsAction::Changed
-    }
-
     pub(super) fn cycle_notification_badge_style(
         &mut self,
         reverse: bool,

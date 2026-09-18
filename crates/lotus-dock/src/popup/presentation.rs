@@ -38,7 +38,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             );
         }
         self.present_picker_navigation(&mut presentation, icon_size, &asset_for);
-        presentation.with_interface_font(theme.interface_font)
+        presentation.with_interface_font(theme.interface_font.clone())
     }
 
     fn present_entry(

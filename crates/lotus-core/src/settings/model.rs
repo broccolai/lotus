@@ -50,12 +50,53 @@ impl DockZone {
     pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum InterfaceFont {
     #[default]
     Segoe,
     Fraunces,
+    System(String),
+}
+
+impl InterfaceFont {
+    #[must_use]
+    pub fn system(name: &str) -> Self {
+        let name = name.trim();
+        if !is_valid_font_family(name) {
+            return Self::Segoe;
+        }
+        if name.eq_ignore_ascii_case("segoe")
+            || name.eq_ignore_ascii_case("Segoe UI Variable Text")
+        {
+            Self::Segoe
+        } else if name.eq_ignore_ascii_case("fraunces") {
+            Self::Fraunces
+        } else {
+            Self::System(name.to_owned())
+        }
+    }
+
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Segoe => "Segoe UI Variable Text",
+            Self::Fraunces => "Fraunces",
+            Self::System(name) => name,
+        }
+    }
+}
+
+impl Serialize for InterfaceFont {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Segoe => serializer.serialize_str("segoe"),
+            Self::Fraunces => serializer.serialize_str("fraunces"),
+            Self::System(name) => serializer.serialize_str(name),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for InterfaceFont {
@@ -64,11 +105,12 @@ impl<'de> Deserialize<'de> for InterfaceFont {
         D: serde::Deserializer<'de>,
     {
         let value = Value::deserialize(deserializer)?;
-        Ok(match value.as_str() {
-            Some(value) if value.eq_ignore_ascii_case("fraunces") => Self::Fraunces,
-            _ => Self::Segoe,
-        })
+        Ok(value.as_str().map_or(Self::Segoe, Self::system))
     }
+}
+
+fn is_valid_font_family(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -116,6 +158,7 @@ pub struct DockSettings {
     pub start_with_windows: bool,
     pub update_channel: UpdateChannel,
     pub hide_when_fullscreen: bool,
+    pub auto_hide_dock: bool,
     pub replace_windows_taskbar: bool,
     pub exclusive_taskbar_replacement: bool,
     pub search_enabled: bool,
@@ -175,6 +218,7 @@ impl Default for DockSettings {
             start_with_windows: true,
             update_channel: UpdateChannel::Stable,
             hide_when_fullscreen: true,
+            auto_hide_dock: false,
             replace_windows_taskbar: true,
             exclusive_taskbar_replacement: true,
             search_enabled: true,

@@ -6,10 +6,12 @@ use lotus_ui::geometry::{DpiScale, NonZeroPhysicalSize};
 use windows::Win32::Foundation::{E_INVALIDARG, HWND, POINT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{Error, w};
 
+use super::auto_hide::RestingPlacement;
 use crate::NativeError;
 
 type Result<T> = std::result::Result<T, NativeError>;
@@ -37,6 +39,10 @@ pub struct DockWindow {
     class: Rc<WindowClass>,
     appbar_active: Cell<bool>,
     fullscreen_occluded: Cell<bool>,
+    auto_hidden: Cell<bool>,
+    auto_hide_progress: Cell<f32>,
+    resting_placement: Cell<Option<RestingPlacement>>,
+    corner_radius: Cell<u32>,
 }
 
 impl DockWindow {
@@ -71,6 +77,10 @@ impl DockWindow {
             class,
             appbar_active: Cell::new(false),
             fullscreen_occluded: Cell::new(false),
+            auto_hidden: Cell::new(false),
+            auto_hide_progress: Cell::new(1.0),
+            resting_placement: Cell::new(None),
+            corner_radius: Cell::new(0),
         })
     }
 
@@ -91,12 +101,14 @@ impl DockWindow {
     }
 
     pub fn set_visible(&self, visible: bool) -> bool {
-        self.apply_visibility(visible)
+        self.apply_visibility(visible && !self.auto_hidden.get())
     }
 
     pub fn set_fullscreen_occluded(&self, occluded: bool) -> Result<bool> {
         let changed = self.fullscreen_occluded.replace(occluded) != occluded;
-        if changed || !self.window.is_visible() {
+        if self.auto_hidden.get() && changed {
+            self.window.set_layer(self.presentation_layer())?;
+        } else if !self.auto_hidden.get() && (changed || !self.window.is_visible()) {
             self.window.present_at_layer(self.presentation_layer())?;
         }
         Ok(changed)
@@ -108,6 +120,80 @@ impl DockWindow {
 
     pub fn is_fullscreen_occluded(&self) -> bool {
         self.fullscreen_occluded.get()
+    }
+
+    pub fn set_auto_hidden(&self, hidden: bool) -> bool {
+        let changed = self.auto_hidden.replace(hidden) != hidden;
+        if hidden {
+            self.window.hide();
+        }
+        changed
+    }
+
+    pub fn set_auto_hide_progress(&self, progress: f32) -> Result<()> {
+        let progress = progress.clamp(0.0, 1.0);
+        if (self.auto_hide_progress.get() - progress).abs() < f32::EPSILON {
+            return Ok(());
+        }
+        let previous = self.auto_hide_progress.replace(progress);
+        if let Err(error) = self.apply_auto_hide_position() {
+            self.auto_hide_progress.set(previous);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn resting_bottom_gap(&self) -> Result<(i32, u32)> {
+        let display = primary_display()?;
+        let gap = self.resting_placement.get().map_or(0, |placement| {
+            display.bounds.bottom.saturating_sub(
+                placement
+                    .placement
+                    .y
+                    .saturating_add(placement.placement.height),
+            )
+        });
+        Ok((gap.max(0), self.dpi()))
+    }
+
+    pub fn pointer_in_reveal_corridor(&self) -> Result<bool> {
+        let Some(resting) = self.resting_placement.get() else {
+            return Ok(false);
+        };
+        let bounds = resting.placement;
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&raw mut point) }.is_err() {
+            return Ok(false);
+        }
+        let display =
+            crate::platform::windows::display::nearest_display_to_point(point.x, point.y)?;
+        let dock_display = crate::platform::windows::display::nearest_display_to_point(
+            bounds.x, bounds.y,
+        )?;
+
+        Ok(display.bounds == dock_display.bounds
+            && point.y >= bounds.y
+            && point.y < display.bounds.bottom
+            && point.x >= bounds.x
+            && point.x < bounds.x.saturating_add(bounds.width))
+    }
+
+    pub fn pointer_at_monitor_bottom_edge(&self) -> Result<bool> {
+        let Some(resting) = self.resting_placement.get() else {
+            return Ok(false);
+        };
+        let bounds = resting.placement;
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&raw mut point) }.is_err() {
+            return Ok(false);
+        }
+        let pointer_display =
+            crate::platform::windows::display::nearest_display_to_point(point.x, point.y)?;
+        let dock_display = crate::platform::windows::display::nearest_display_to_point(
+            bounds.x, bounds.y,
+        )?;
+        Ok(pointer_display.bounds == dock_display.bounds
+            && point.y >= dock_display.bounds.bottom.saturating_sub(1))
     }
 
     pub fn apply_appbar_layout(
@@ -135,8 +221,8 @@ impl DockWindow {
         self.window
             .state()
             .set_corner_radius(settings.corner_radius);
-        self.window.place_at_layer(
-            self.presentation_layer(),
+        self.corner_radius.set(settings.corner_radius);
+        self.place_resting(
             WindowPlacement {
                 x,
                 y: rect.top,
@@ -145,9 +231,9 @@ impl DockWindow {
                 activation: Activation::KeepInactive,
                 show: false,
             },
+            primary_display()?.bounds.bottom,
         )?;
         self.appbar_active.set(true);
-        super::procedure::apply_rounded_region(self.hwnd(), settings.corner_radius);
         Ok(())
     }
 
@@ -175,7 +261,7 @@ impl DockWindow {
         self.window
             .state()
             .set_corner_radius(settings.corner_radius);
-        let hwnd = self.window.hwnd();
+        self.corner_radius.set(settings.corner_radius);
         let dpi = DpiScale::from_system(self.dpi());
         let appbar_active = self.appbar_active.get();
         let reserved_gutter = dpi.physical_i32(settings.bottom_offset);
@@ -192,8 +278,8 @@ impl DockWindow {
             dpi.physical_i32(settings.screen_edge_inset),
         );
 
-        self.window.place_at_layer(
-            self.presentation_layer(),
+        let display = primary_placement_area(appbar_active)?;
+        self.place_resting(
             WindowPlacement {
                 x,
                 y,
@@ -202,9 +288,9 @@ impl DockWindow {
                 activation: Activation::KeepInactive,
                 show: false,
             },
+            display.bottom,
         )?;
 
-        super::procedure::apply_rounded_region(hwnd, settings.corner_radius);
         Ok(())
     }
 
@@ -304,13 +390,34 @@ impl DockWindow {
         }
     }
 
+    fn place_resting(&self, placement: WindowPlacement, display_bottom: i32) -> Result<()> {
+        self.resting_placement.set(Some(RestingPlacement {
+            placement,
+            display_bottom,
+        }));
+        self.apply_auto_hide_position()
+    }
+
+    fn apply_auto_hide_position(&self) -> Result<()> {
+        let Some(resting) = self.resting_placement.get() else {
+            return Ok(());
+        };
+        resting.apply(
+            &self.window,
+            self.presentation_layer(),
+            self.corner_radius.get(),
+            self.auto_hide_progress.get(),
+        )
+    }
+
     pub fn place_secondary_dock_window(
         &self,
         window: &DockReplicaWindow,
         size: NonZeroPhysicalSize,
         settings: &DockSettings,
     ) -> Result<()> {
-        window.place_replica(self.hwnd(), size, settings)
+        let (gap, dpi) = self.resting_bottom_gap()?;
+        window.place_replica(gap, dpi, size, settings)
     }
 
     pub fn place_status_window(
@@ -320,7 +427,8 @@ impl DockWindow {
         zone: DockZone,
         settings: &DockSettings,
     ) -> Result<()> {
-        status.place_aligned(self.hwnd(), size, zone, settings)
+        let (gap, _) = self.resting_bottom_gap()?;
+        status.place_aligned(gap, size, zone, settings)
     }
 }
 

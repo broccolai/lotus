@@ -45,8 +45,8 @@ impl ActionMenu {
         self.scale.dpi()
     }
 
-    pub const fn theme(&self) -> Theme {
-        self.theme
+    pub const fn theme(&self) -> &Theme {
+        &self.theme
     }
 
     pub fn set_theme(&mut self, theme: Theme) -> bool {

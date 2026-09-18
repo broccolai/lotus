@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use lotus_core::settings::DockSettings;
 use lotus_dock::scene::DockPresenter;
@@ -16,7 +16,7 @@ use lotus_windows::window::{
 use crate::app::AppError;
 use crate::app::dock::{popup_overlap, status_popup_center};
 use crate::app::monitors::DockAction;
-use crate::app::runtime::resize_surface;
+use crate::app::runtime::{AutoHideTransition, resize_surface};
 use crate::app::surface_render::frame_outcome;
 use crate::app::visuals::{DockAnchor, DockHitTarget, DockScene, surface_size};
 
@@ -25,6 +25,10 @@ pub(super) struct MonitorDock {
     surface: ScheduledSurface<CompositionSurfaceState>,
     scene: DockScene,
     presenter: DockPresenter,
+    auto_hide_engaged: bool,
+    auto_hidden: bool,
+    last_auto_hide_interaction: Instant,
+    auto_hide_transition: AutoHideTransition,
 }
 
 pub(super) struct ReplicaEventDrain {
@@ -55,6 +59,10 @@ impl MonitorDock {
             surface: ScheduledSurface::new(surface),
             scene,
             presenter: DockPresenter::default(),
+            auto_hide_engaged: false,
+            auto_hidden: false,
+            last_auto_hide_interaction: Instant::now(),
+            auto_hide_transition: AutoHideTransition::visible(),
         })
     }
 
@@ -87,6 +95,74 @@ impl MonitorDock {
             self.surface.stop_animation();
         }
         Ok(())
+    }
+
+    pub(super) fn sync_auto_hide(
+        &mut self,
+        enabled: bool,
+        popup_open: bool,
+    ) -> Result<bool, AppError> {
+        if !enabled || self.window.is_fullscreen_occluded() {
+            if !self.auto_hide_engaged {
+                return Ok(false);
+            }
+            let changed =
+                self.auto_hide_transition.is_active() || (!enabled && self.auto_hidden);
+            self.auto_hide_transition =
+                AutoHideTransition::settled(!enabled || !self.auto_hidden);
+            self.window.set_auto_hide_progress(1.0)?;
+            if !enabled {
+                self.auto_hidden = false;
+                self.window.set_auto_hidden(false);
+                self.window.set_visible(true);
+                self.auto_hide_engaged = false;
+            }
+            self.last_auto_hide_interaction = Instant::now();
+            return Ok(changed);
+        }
+        self.auto_hide_engaged = true;
+        let interacting = self.window.pointer_at_monitor_bottom_edge()?
+            || (!self.auto_hidden && popup_open)
+            || (!self.auto_hidden && self.window.pointer_in_reveal_corridor()?);
+        if interacting {
+            self.last_auto_hide_interaction = Instant::now();
+            return self.set_auto_hide_visible(true);
+        }
+        if self.last_auto_hide_interaction.elapsed() >= Duration::from_millis(450) {
+            return self.set_auto_hide_visible(false);
+        }
+        self.advance_auto_hide()
+    }
+
+    fn set_auto_hide_visible(&mut self, visible: bool) -> Result<bool, AppError> {
+        if !self.auto_hide_transition.retarget(visible) {
+            return self.advance_auto_hide();
+        }
+        if visible {
+            self.window
+                .set_auto_hide_progress(self.auto_hide_transition.progress())?;
+            self.auto_hidden = false;
+            self.window.set_auto_hidden(false);
+            self.window.set_visible(true);
+            self.surface.invalidate();
+            return Ok(true);
+        }
+        self.advance_auto_hide()
+    }
+
+    fn advance_auto_hide(&mut self) -> Result<bool, AppError> {
+        let progress = self.auto_hide_transition.progress();
+        self.window.set_auto_hide_progress(progress)?;
+        if self.auto_hide_transition.is_active() {
+            return Ok(true);
+        }
+        if progress > 0.0 || self.auto_hidden {
+            return Ok(false);
+        }
+        self.auto_hidden = true;
+        self.window.set_auto_hidden(true);
+        self.surface.stop_animation();
+        Ok(true)
     }
 
     pub(super) fn refresh(
@@ -172,7 +248,8 @@ impl MonitorDock {
         pass: &mut FramePass,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        let animation_allowed = !self.window.is_fullscreen_occluded();
+        let animation_allowed =
+            self.window.is_visible() && !self.window.is_fullscreen_occluded();
         let size = self.scene.desired_size();
         let (presentation, animating) =
             self.presenter

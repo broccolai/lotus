@@ -233,19 +233,27 @@ pub struct UiHeartbeatTimer {
     timer: Option<usize>,
     interval_ms: u32,
     next_deadline: Option<Instant>,
+    transition_interval_ms: Option<u32>,
 }
 
 impl UiHeartbeatTimer {
     pub fn start(
         input_enabled: bool,
         maintenance_required: bool,
+        auto_hide_enabled: bool,
     ) -> Result<Self, NativeError> {
-        let interval_ms = heartbeat_interval(input_enabled, maintenance_required);
+        let interval_ms = heartbeat_interval(
+            input_enabled,
+            maintenance_required,
+            auto_hide_enabled,
+            None,
+        );
         let timer = start_heartbeat_timer(interval_ms)?;
         Ok(Self {
             timer,
             interval_ms,
             next_deadline: heartbeat_deadline(interval_ms),
+            transition_interval_ms: None,
         })
     }
 
@@ -266,8 +274,14 @@ impl UiHeartbeatTimer {
         &mut self,
         input_enabled: bool,
         maintenance_required: bool,
+        auto_hide_enabled: bool,
     ) -> Result<(), NativeError> {
-        let interval_ms = heartbeat_interval(input_enabled, maintenance_required);
+        let interval_ms = heartbeat_interval(
+            input_enabled,
+            maintenance_required,
+            auto_hide_enabled,
+            self.transition_interval_ms,
+        );
         if interval_ms == self.interval_ms {
             return Ok(());
         }
@@ -279,6 +293,17 @@ impl UiHeartbeatTimer {
         self.interval_ms = interval_ms;
         self.next_deadline = heartbeat_deadline(interval_ms);
         Ok(())
+    }
+
+    pub fn set_transition_active(
+        &mut self,
+        input_enabled: bool,
+        maintenance_required: bool,
+        auto_hide_enabled: bool,
+        interval_ms: Option<u32>,
+    ) -> Result<(), NativeError> {
+        self.transition_interval_ms = interval_ms;
+        self.set_modes(input_enabled, maintenance_required, auto_hide_enabled)
     }
 }
 
@@ -292,8 +317,15 @@ impl Drop for UiHeartbeatTimer {
 
 const MAINTENANCE_HEARTBEAT_INTERVAL_MS: u32 = 1_000;
 
-const fn heartbeat_interval(input_enabled: bool, maintenance_required: bool) -> u32 {
-    if input_enabled {
+const fn heartbeat_interval(
+    input_enabled: bool,
+    maintenance_required: bool,
+    auto_hide_enabled: bool,
+    transition_interval_ms: Option<u32>,
+) -> u32 {
+    if let Some(interval) = transition_interval_ms {
+        interval
+    } else if input_enabled || auto_hide_enabled {
         health::HEARTBEAT_INTERVAL_MS
     } else if maintenance_required {
         MAINTENANCE_HEARTBEAT_INTERVAL_MS

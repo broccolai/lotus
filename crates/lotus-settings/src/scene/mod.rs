@@ -10,11 +10,13 @@ use lotus_ui::theme::Theme;
 use crate::appearance::{AccentPreset, ForegroundPreset, SurfacePreset, theme_for};
 
 mod draft;
+mod font_picker;
 mod layout;
 mod onboarding;
 mod presentation;
 
 use draft::SettingsDraft;
+use font_picker::FontPickerState;
 use onboarding::OnboardingState;
 pub use presentation::SettingsAssets;
 
@@ -130,6 +132,7 @@ pub enum SettingsToggle {
     StartWithWindows,
     ReplaceWindowsTaskbar,
     HideWhenFullscreen,
+    AutoHideDock,
     SearchEnabled,
     SearchOpenWithWindowsKey,
     AltTabEnabled,
@@ -222,6 +225,9 @@ pub enum SettingsControl {
     AccentPreset,
     ForegroundPreset,
     InterfaceFont,
+    FontSearch,
+    FontRow(usize),
+    CloseFontPicker,
     NotificationBadgeStyle,
     UpdateChannel,
     DockZone,
@@ -264,6 +270,7 @@ pub enum SettingsAction {
     ChooseBackgroundColor,
     ChooseAccentColor,
     ChooseForegroundColor,
+    ChooseInterfaceFont,
     ChooseMascotImage,
     ChooseApplicationIcon(String),
     ResetApplicationIcon(String),
@@ -520,6 +527,7 @@ pub struct SettingsScene {
     application_query: String,
     filtered_application_indices: Vec<usize>,
     selected_application: Option<usize>,
+    font_picker: Option<FontPickerState>,
 }
 
 impl SettingsScene {
@@ -544,6 +552,7 @@ impl SettingsScene {
             application_query: String::new(),
             filtered_application_indices: Vec::new(),
             selected_application: None,
+            font_picker: None,
         })
     }
 
@@ -637,6 +646,7 @@ impl SettingsScene {
         notes: &str,
         installed: bool,
     ) -> bool {
+        self.close_font_picker();
         let prompt = SettingsUpdatePrompt {
             version,
             installed,
@@ -795,6 +805,7 @@ impl SettingsScene {
     }
 
     pub fn begin_onboarding(&mut self, applied: DockSettings, required: bool) {
+        self.close_font_picker();
         let applied = applied.normalized();
         self.draft.begin(applied);
         self.page = SettingsPage::General;
@@ -806,6 +817,7 @@ impl SettingsScene {
     }
 
     pub fn end_onboarding(&mut self) {
+        self.close_font_picker();
         self.onboarding.end();
         self.scroll_offset_dip = 0;
         self.hovered = None;
@@ -827,6 +839,12 @@ impl SettingsScene {
     }
 
     pub fn scroll(&mut self, direction: i32) -> bool {
+        if let Some(mut picker) = self.font_picker.take() {
+            let changed = picker.scroll(direction, self);
+            self.font_picker = Some(picker);
+            self.hovered = None;
+            return changed;
+        }
         if self.update_prompt.is_some()
             || self.onboarding.step().is_some()
             || direction == 0
@@ -866,6 +884,19 @@ impl SettingsScene {
     }
 
     pub fn scrollbar_press(&mut self, x: u32, y: u32) -> Option<u32> {
+        if let Some(picker) = &self.font_picker {
+            let (track, thumb) = picker.scrollbar(self)?;
+            if !track.contains(x, y) {
+                return None;
+            }
+            let grab = if thumb.contains(x, y) {
+                y - thumb.top
+            } else {
+                thumb.height / 2
+            };
+            self.set_scrollbar_from_pointer(i32::try_from(y).unwrap_or(i32::MAX), grab);
+            return Some(grab);
+        }
         if self.update_prompt.is_some() || self.onboarding.step().is_some() {
             return None;
         }
@@ -896,6 +927,12 @@ impl SettingsScene {
     }
 
     pub fn set_scrollbar_from_pointer(&mut self, y: i32, grab_offset: u32) -> bool {
+        if let Some(mut picker) = self.font_picker.take() {
+            let changed = picker.drag_scroll(y, grab_offset, self);
+            self.font_picker = Some(picker);
+            self.hovered = None;
+            return changed;
+        }
         let layout = self.layout();
         let Some(thumb) = layout.scrollbar_thumb else {
             return false;
@@ -923,6 +960,9 @@ impl SettingsScene {
     }
 
     pub fn hit_test(&self, x: u32, y: u32) -> Option<SettingsControl> {
+        if let Some(picker) = &self.font_picker {
+            return picker.hit_test(self, x, y);
+        }
         let control = self.layout().hit_test(x, y)?;
         if self.update_prompt.is_some()
             && !matches!(
@@ -943,12 +983,39 @@ impl SettingsScene {
         };
         self.focused = Some(control);
         self.focus_visible = false;
+        if control == SettingsControl::InterfaceFont {
+            return SettingsAction::ChooseInterfaceFont;
+        }
+        if let Some(picker) = &self.font_picker {
+            return match control {
+                SettingsControl::CloseFontPicker => {
+                    self.close_font_picker();
+                    SettingsAction::RefreshPresentation
+                }
+                SettingsControl::FontRow(index) => {
+                    if let Some(font) = picker.fonts().get(index).cloned() {
+                        let font = InterfaceFont::system(&font);
+                        let changed = font != self.draft.value().interface_font;
+                        self.draft.set_interface_font(font);
+                        self.close_font_picker();
+                        if changed {
+                            SettingsAction::Changed
+                        } else {
+                            SettingsAction::RefreshPresentation
+                        }
+                    } else {
+                        SettingsAction::None
+                    }
+                }
+                SettingsControl::FontSearch => SettingsAction::RefreshPresentation,
+                _ => SettingsAction::None,
+            };
+        }
         if matches!(
             control,
             SettingsControl::SurfacePreset
                 | SettingsControl::AccentPreset
                 | SettingsControl::ForegroundPreset
-                | SettingsControl::InterfaceFont
                 | SettingsControl::NotificationBadgeStyle
                 | SettingsControl::UpdateChannel
                 | SettingsControl::DockZone
@@ -1028,7 +1095,10 @@ impl SettingsScene {
             | SettingsControl::OnboardingFinish
             | SettingsControl::Revert
             | SettingsControl::Apply
-            | SettingsControl::Close => SettingsPointerStyle::Action,
+            | SettingsControl::Close
+            | SettingsControl::FontSearch
+            | SettingsControl::FontRow(_)
+            | SettingsControl::CloseFontPicker => SettingsPointerStyle::Action,
         }
     }
 
@@ -1063,6 +1133,9 @@ impl SettingsScene {
 
     pub fn key(&mut self, key: SettingsKey) -> SettingsAction {
         self.focus_visible = true;
+        if self.font_picker.is_some() {
+            return self.font_picker_key(key);
+        }
         if self.update_prompt.is_some() {
             return self.update_prompt_key(key);
         }
@@ -1111,11 +1184,8 @@ impl SettingsScene {
             (SettingsKey::Right, SettingsControl::ForegroundPreset) => {
                 self.cycle_foreground_preset(false)
             }
-            (SettingsKey::Left, SettingsControl::InterfaceFont) => {
-                self.cycle_interface_font(true)
-            }
-            (SettingsKey::Right, SettingsControl::InterfaceFont) => {
-                self.cycle_interface_font(false)
+            (SettingsKey::Left | SettingsKey::Right, SettingsControl::InterfaceFont) => {
+                SettingsAction::ChooseInterfaceFont
             }
             (SettingsKey::Left, SettingsControl::NotificationBadgeStyle) => {
                 self.cycle_notification_badge_style(true)
@@ -1194,6 +1264,7 @@ impl SettingsScene {
     }
 
     pub fn mark_applied(&mut self, applied: DockSettings) {
+        self.close_font_picker();
         let applied = applied.normalized();
         self.draft.mark_applied(applied);
     }

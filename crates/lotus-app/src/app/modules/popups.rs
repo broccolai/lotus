@@ -11,6 +11,9 @@ use crate::app::context_menu::{
 use crate::app::dock::DockRuntime;
 
 impl ModuleHost {
+    pub(in crate::app) fn context_menu_is_visible(&self) -> bool {
+        self.context_menu.diagnostic_surface_state().2
+    }
     pub(in crate::app) fn switcher_owns_window(&self, window: WindowHandle) -> bool {
         self.switcher.owns_window(window)
     }

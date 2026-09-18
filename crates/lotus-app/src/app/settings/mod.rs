@@ -101,6 +101,7 @@ impl SettingsRuntime {
 
     pub(in crate::app) fn hide(&mut self) {
         self.cancel_update_offer();
+        self.scene.close_font_picker();
         self.surface.set_pointer_cursor(PointerCursor::Arrow);
         self.dragging_slider = None;
         self.dragging_scrollbar = None;
@@ -214,6 +215,7 @@ impl SettingsRuntime {
         );
         self.updates.offer(release);
         if changed {
+            self.pointer_cancelled();
             self.invalidate();
         }
         true
@@ -406,12 +408,17 @@ impl SettingsRuntime {
         if !self.scene.scroll(direction) {
             return false;
         }
-        let entered_apps = self.page_is_apps();
+        let entered_apps = self.page_is_apps() && !self.scene.font_picker_open();
         self.invalidate();
         entered_apps
     }
 
     fn translated_key(&mut self, key: WindowSettingsKey) -> SettingsAction {
+        if self.scene.font_picker_open()
+            && matches!(key, WindowSettingsKey::Space | WindowSettingsKey::Save)
+        {
+            return SettingsAction::None;
+        }
         let key = match key {
             WindowSettingsKey::Escape => lotus_settings::scene::SettingsKey::Escape,
             WindowSettingsKey::Enter | WindowSettingsKey::Space => {

@@ -52,6 +52,7 @@ pub enum FontWeight {
 pub enum FontFamily {
     #[default]
     Interface,
+    DefaultInterface,
     SystemSymbols,
     Brand,
 }
@@ -122,6 +123,7 @@ pub enum PresentationPrimitive<Asset> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Presentation<Asset> {
     pub clear: Color,
+    pub interface_font: InterfaceFont,
     pub primitives: Vec<PresentationPrimitive<Asset>>,
 }
 
@@ -129,6 +131,7 @@ impl<Asset> Presentation<Asset> {
     pub const fn new(clear: Color) -> Self {
         Self {
             clear,
+            interface_font: InterfaceFont::Segoe,
             primitives: Vec::new(),
         }
     }
@@ -145,32 +148,12 @@ impl<Asset> Presentation<Asset> {
 
     #[must_use]
     pub fn with_interface_font(mut self, interface_font: InterfaceFont) -> Self {
-        if interface_font == InterfaceFont::Fraunces {
-            for primitive in &mut self.primitives {
-                primitive.apply_interface_font();
-            }
-        }
+        self.interface_font = interface_font;
         self
     }
 }
 
 impl<Asset> PresentationPrimitive<Asset> {
-    fn apply_interface_font(&mut self) {
-        let style = match self {
-            Self::Text { style, .. }
-            | Self::WrappedText { style, .. }
-            | Self::TextCaret { style, .. } => style,
-            Self::PushClip { .. }
-            | Self::PopClip
-            | Self::FillRoundedRect { .. }
-            | Self::StrokeRoundedRect { .. }
-            | Self::Icon { .. } => return,
-        };
-        if style.family == FontFamily::Interface {
-            style.family = FontFamily::Brand;
-        }
-    }
-
     fn translate_y(&mut self, offset: f32) {
         let bounds = match self {
             Self::PushClip { .. } | Self::PopClip => return,

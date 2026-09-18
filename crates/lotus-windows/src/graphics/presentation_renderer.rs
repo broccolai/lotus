@@ -1,3 +1,4 @@
+use std::iter::once;
 use std::mem::ManuallyDrop;
 
 use lotus_ui::embedded_icon::EmbeddedIcon;
@@ -6,7 +7,7 @@ use lotus_ui::presentation::{
     FontFamily, FontWeight, HorizontalAlignment, ImageSampling, Presentation,
     PresentationPrimitive, PresentationRect, TextStyle, VerticalAlignment,
 };
-use lotus_ui::theme::Color;
+use lotus_ui::theme::{Color, InterfaceFont};
 use thiserror::Error;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_FAIL};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
@@ -29,7 +30,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteFactory6, IDWriteFontCollection1, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGISurface, IDXGISwapChain1};
-use windows::core::{Error as WindowsError, Interface, w};
+use windows::core::{Error as WindowsError, Interface, PCWSTR, w};
 
 use super::assets::{AssetError, EmbeddedIconCache, IconTint, RasterSize};
 use super::device::GraphicsDevice;
@@ -60,6 +61,9 @@ pub(super) struct PresentationRenderer {
     _bundled_fonts: BundledFontCollection,
     brand_collection: IDWriteFontCollection1,
     modern_symbol_font: bool,
+    interface_font: InterfaceFont,
+    interface_font_name: String,
+    default_interface_font_name: String,
     brushes: BoundedResourceCache<ColorKey, ID2D1SolidColorBrush>,
     text_formats: BoundedResourceCache<TextFormatKey, IDWriteTextFormat>,
     assets: EmbeddedIconCache,
@@ -85,6 +89,8 @@ impl PresentationRenderer {
         let brand_collection = bundled_fonts.collection().clone();
         let modern_symbol_font =
             system_font_family_exists(&write_factory, w!("Segoe Fluent Icons"))?;
+        let default_interface_font_name =
+            resolve_interface_font(&write_factory, &InterfaceFont::Segoe);
         let mut renderer = Self {
             factory,
             _device: device,
@@ -95,6 +101,9 @@ impl PresentationRenderer {
             _bundled_fonts: bundled_fonts,
             brand_collection,
             modern_symbol_font,
+            interface_font: InterfaceFont::Segoe,
+            interface_font_name: default_interface_font_name.clone(),
+            default_interface_font_name,
             brushes: BoundedResourceCache::new(CacheClass::D2dBrushes, 64),
             text_formats: BoundedResourceCache::new(CacheClass::DwriteTextFormats, 32),
             assets: EmbeddedIconCache::create()?,
@@ -141,6 +150,7 @@ impl PresentationRenderer {
         presentation: &Presentation<EmbeddedIcon>,
     ) -> Result<PresentationDrawResult, PresentationRendererError> {
         debug_assert!(self.target.is_some());
+        self.set_interface_font(&presentation.interface_font);
         let clear = d2d(presentation.clear);
         unsafe {
             self.context.BeginDraw();
@@ -450,30 +460,38 @@ impl PresentationRenderer {
         if let Some(format) = self.text_formats.get(&key) {
             return Ok(format.clone());
         }
-        let format = if style.family == FontFamily::Brand {
+        let interface_font = utf16_z(&self.interface_font_name);
+        let default_interface_font = utf16_z(&self.default_interface_font_name);
+        let format = if style.family == FontFamily::Brand
+            || (style.family == FontFamily::Interface
+                && self.interface_font == InterfaceFont::Fraunces)
+        {
             self.brand_text_format(style)?
         } else {
+            let family = match style.family {
+                FontFamily::Interface => PCWSTR(interface_font.as_ptr()),
+                FontFamily::DefaultInterface => PCWSTR(default_interface_font.as_ptr()),
+                FontFamily::SystemSymbols if self.modern_symbol_font => {
+                    w!("Segoe Fluent Icons")
+                }
+                FontFamily::SystemSymbols => w!("Segoe MDL2 Assets"),
+                FontFamily::Brand => unreachable!(),
+            };
+            let weight = match style.weight {
+                FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
+                FontWeight::Semibold => {
+                    windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_SEMI_BOLD
+                }
+            };
             unsafe {
                 self.write_factory.CreateTextFormat(
-                match style.family {
-                    FontFamily::Interface => w!("Segoe UI Variable Text"),
-                    FontFamily::SystemSymbols if self.modern_symbol_font => {
-                        w!("Segoe Fluent Icons")
-                    }
-                    FontFamily::SystemSymbols => w!("Segoe MDL2 Assets"),
-                    FontFamily::Brand => unreachable!(),
-                },
-                None,
-                match style.weight {
-                    FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
-                    FontWeight::Semibold => {
-                        windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_SEMI_BOLD
-                    }
-                },
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                style.size,
-                w!("en-us"),
+                    family,
+                    None,
+                    weight,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    style.size,
+                    w!("en-us"),
                 )?
             }
         };
@@ -492,6 +510,17 @@ impl PresentationRenderer {
         }
         self.text_formats.insert(key, format.clone(), 1);
         Ok(format)
+    }
+
+    fn set_interface_font(&mut self, interface_font: &InterfaceFont) {
+        if self.interface_font == *interface_font {
+            return;
+        }
+
+        self.interface_font.clone_from(interface_font);
+        self.interface_font_name =
+            resolve_interface_font(&self.write_factory, interface_font);
+        self.text_formats.clear();
     }
 
     fn brand_text_format(
@@ -606,7 +635,7 @@ struct TextFormatKey {
     horizontal: u8,
     vertical: u8,
     weight: u8,
-    family: u8,
+    family: FontFamily,
 }
 
 impl From<TextStyle> for TextFormatKey {
@@ -617,11 +646,7 @@ impl From<TextStyle> for TextFormatKey {
                 FontWeight::Normal => 0,
                 FontWeight::Semibold => 1,
             },
-            family: match style.family {
-                FontFamily::Interface => 0,
-                FontFamily::SystemSymbols => 1,
-                FontFamily::Brand => 2,
-            },
+            family: style.family,
             horizontal: match style.horizontal {
                 HorizontalAlignment::Leading => 0,
                 HorizontalAlignment::Center => 1,
@@ -715,7 +740,7 @@ fn bitmap_bytes(size: RasterSize) -> usize {
 
 fn system_font_family_exists(
     factory: &IDWriteFactory,
-    family: windows::core::PCWSTR,
+    family: PCWSTR,
 ) -> Result<bool, WindowsError> {
     let mut collection = None;
     unsafe { factory.GetSystemFontCollection(&raw mut collection, false)? };
@@ -726,4 +751,25 @@ fn system_font_family_exists(
     let mut exists = windows::core::BOOL(0);
     unsafe { collection.FindFamilyName(family, &raw mut index, &raw mut exists)? };
     Ok(exists.as_bool())
+}
+
+fn resolve_interface_font(factory: &IDWriteFactory, font: &InterfaceFont) -> String {
+    let requested = match font {
+        InterfaceFont::Segoe => "Segoe UI Variable Text",
+        InterfaceFont::Fraunces => return "Fraunces".into(),
+        InterfaceFont::System(name) => name,
+    };
+    let requested_wide = utf16_z(requested);
+    if system_font_family_exists(factory, PCWSTR(requested_wide.as_ptr())).unwrap_or(false)
+    {
+        return requested.to_owned();
+    }
+    if system_font_family_exists(factory, w!("Segoe UI Variable Text")).unwrap_or(false) {
+        return "Segoe UI Variable Text".into();
+    }
+    "Segoe UI".into()
+}
+
+fn utf16_z(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(once(0)).collect()
 }

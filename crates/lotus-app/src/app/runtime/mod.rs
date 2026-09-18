@@ -3,6 +3,7 @@ mod dock_events;
 mod message_loop;
 mod popup_events;
 mod presentation;
+pub(super) use presentation::AutoHideTransition;
 mod search_events;
 mod settings_actions;
 mod settings_commit;

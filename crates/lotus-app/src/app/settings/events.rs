@@ -102,38 +102,20 @@ impl SettingsRuntime {
                 });
             }
             SettingsEvent::TextInput(character) => {
-                if self.scene.update_prompt().is_some() {
-                    return Ok(SettingsInteraction::default());
-                }
-                if self.append_query(character) {
-                    return Ok(SettingsInteraction::refresh(
-                        ApplicationPreviewRefresh::Hydrate,
-                    ));
-                }
-                return Ok(SettingsInteraction::default());
+                return Ok(self.text_input(character));
             }
             SettingsEvent::KeyPressed(SettingsKey::Backspace) => {
-                if self.scene.update_prompt().is_some() {
-                    return Ok(SettingsInteraction::default());
-                }
-                if self.remove_query() {
-                    return Ok(SettingsInteraction::refresh(
-                        ApplicationPreviewRefresh::Hydrate,
-                    ));
-                }
-                return Ok(SettingsInteraction::default());
+                return Ok(self.backspace_input());
             }
             SettingsEvent::KeyPressed(SettingsKey::Paste) => {
-                return Ok(
-                    if self.scene.update_prompt().is_none() && self.page_is_apps() {
-                        SettingsInteraction {
-                            command: Some(SettingsCommand::PasteQuery),
-                            ..SettingsInteraction::default()
-                        }
-                    } else {
-                        SettingsInteraction::default()
-                    },
-                );
+                return Ok(if self.query_editable() {
+                    SettingsInteraction {
+                        command: Some(SettingsCommand::PasteQuery),
+                        ..SettingsInteraction::default()
+                    }
+                } else {
+                    SettingsInteraction::default()
+                });
             }
             SettingsEvent::CloseRequested => SettingsAction::Close,
             SettingsEvent::KeyPressed(key) => self.translated_key(key),
@@ -155,6 +137,16 @@ impl SettingsRuntime {
     }
 
     pub(in crate::app) fn paste_query(&mut self, clipboard: &str) -> bool {
+        if !self.query_editable() {
+            return false;
+        }
+        if self.scene.font_picker_open() {
+            let changed = self.scene.append_font_query(clipboard);
+            if changed {
+                self.invalidate();
+            }
+            return changed;
+        }
         if !self.page_is_apps() {
             return false;
         }
@@ -164,6 +156,39 @@ impl SettingsRuntime {
             .collect::<String>();
         !pasted.is_empty()
             && self.update_query(&format!("{}{pasted}", self.application_query()))
+    }
+
+    fn query_editable(&self) -> bool {
+        self.scene.update_prompt().is_none()
+            && (self.scene.font_picker_open() || self.page_is_apps())
+    }
+
+    fn text_input(&mut self, character: char) -> SettingsInteraction {
+        if !self.query_editable() || character.is_control() {
+            return SettingsInteraction::default();
+        }
+        if self.scene.font_picker_open() {
+            if self.scene.append_font_query(&character.to_string()) {
+                self.invalidate();
+            }
+        } else if self.append_query(character) {
+            return SettingsInteraction::refresh(ApplicationPreviewRefresh::Hydrate);
+        }
+        SettingsInteraction::default()
+    }
+
+    fn backspace_input(&mut self) -> SettingsInteraction {
+        if !self.query_editable() {
+            return SettingsInteraction::default();
+        }
+        if self.scene.font_picker_open() {
+            if self.scene.backspace_font_query() {
+                self.invalidate();
+            }
+        } else if self.remove_query() {
+            return SettingsInteraction::refresh(ApplicationPreviewRefresh::Hydrate);
+        }
+        SettingsInteraction::default()
     }
 
     fn append_query(&mut self, character: char) -> bool {

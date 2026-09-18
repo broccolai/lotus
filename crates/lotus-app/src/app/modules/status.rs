@@ -34,6 +34,23 @@ impl ModuleHost {
         self.status.set_visible(visible);
     }
 
+    pub(in crate::app) fn set_status_auto_hidden(&mut self, hidden: bool) {
+        self.status.set_auto_hidden(hidden);
+    }
+
+    pub(in crate::app) fn set_status_auto_hide_progress(
+        &mut self,
+        progress: f32,
+    ) -> Result<(), AppError> {
+        self.status.set_auto_hide_progress(progress)
+    }
+
+    pub(in crate::app) fn pointer_in_status_reveal_corridor(
+        &self,
+    ) -> Result<bool, AppError> {
+        self.status.pointer_in_reveal_corridor()
+    }
+
     pub(in crate::app) fn set_status_fullscreen_occluded(
         &mut self,
         occluded: bool,

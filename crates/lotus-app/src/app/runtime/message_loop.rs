@@ -33,6 +33,8 @@ pub(crate) fn run_message_loop(
     let heartbeat = UiHeartbeatTimer::start(
         auxiliary.input_enabled(),
         runtime.integration.requires_maintenance(),
+        runtime.startup_mode.allows_shell_integration()
+            && dock_model.settings().auto_hide_dock,
     )?;
     MessageLoop {
         heartbeat,
@@ -47,6 +49,7 @@ pub(crate) fn run_message_loop(
         continuation_queued: false,
         pending_tracker_monitor_sync: false,
         pending_tracker_frame: false,
+        auto_hide: presentation::AutoHideDock::new(),
     }
     .run()
 }
@@ -74,6 +77,7 @@ struct MessageLoop<'a, 'runtime> {
     continuation_queued: bool,
     pending_tracker_monitor_sync: bool,
     pending_tracker_frame: bool,
+    auto_hide: presentation::AutoHideDock,
 }
 
 impl MessageLoop<'_, '_> {
@@ -276,6 +280,7 @@ impl MessageLoop<'_, '_> {
     }
 
     fn handle_heartbeat(&mut self, timing: &mut MessageTiming) -> Result<(), AppError> {
+        let auto_hide_changed = self.sync_auto_hide()?;
         self.auxiliary.heartbeat_input();
         let integration_started = std::time::Instant::now();
         let integration_changed = self
@@ -287,12 +292,17 @@ impl MessageLoop<'_, '_> {
             self.heartbeat.set_modes(
                 self.auxiliary.input_enabled(),
                 self.runtime.integration.requires_maintenance(),
+                self.runtime.startup_mode.allows_shell_integration()
+                    && self.dock_model.settings().auto_hide_dock,
             )?;
         }
         let started = std::time::Instant::now();
-        let frame = self.handle_input_wake()
+        let input_changed = self.handle_input_wake();
+        let persistence_changed = self.apply_pending_persistence(timing)?;
+        let frame = auto_hide_changed
+            || input_changed
             || integration_changed
-            || self.apply_pending_persistence(timing)?;
+            || persistence_changed;
         timing.record(UiMessagePhase::Wake, started.elapsed());
         let frame = self.flush_pending_tracker_work(frame, timing)?;
         self.runtime.integration.report_ui_progress(
@@ -302,6 +312,29 @@ impl MessageLoop<'_, '_> {
         );
         METRICS.record_ui_work(false, false, frame);
         Ok(())
+    }
+
+    fn sync_auto_hide(&mut self) -> Result<bool, AppError> {
+        let auto_hide_changed = self.auto_hide.sync(
+            self.primary_dock,
+            self.dock_model,
+            self.auxiliary,
+            self.runtime.startup_mode.allows_shell_integration()
+                && self.dock_model.settings().auto_hide_dock,
+        )?;
+        let monitor_auto_hide_changed = self.auxiliary.sync_monitor_auto_hide(
+            self.runtime.startup_mode.allows_shell_integration()
+                && self.dock_model.settings().auto_hide_dock,
+        )?;
+        let transitioning = auto_hide_changed || monitor_auto_hide_changed;
+        self.heartbeat.set_transition_active(
+            self.auxiliary.input_enabled(),
+            self.runtime.integration.requires_maintenance(),
+            self.runtime.startup_mode.allows_shell_integration()
+                && self.dock_model.settings().auto_hide_dock,
+            transitioning.then_some(16),
+        )?;
+        Ok(transitioning)
     }
 
     fn refresh_tracked_windows(
@@ -528,6 +561,8 @@ impl MessageLoop<'_, '_> {
         self.heartbeat.set_modes(
             self.auxiliary.input_enabled(),
             self.runtime.integration.requires_maintenance(),
+            self.runtime.startup_mode.allows_shell_integration()
+                && self.dock_model.settings().auto_hide_dock,
         )?;
         Ok(drained)
     }
@@ -536,6 +571,7 @@ impl MessageLoop<'_, '_> {
         &mut self,
         timing: &mut MessageTiming,
     ) -> Result<bool, AppError> {
+        let previous_auto_hide = self.dock_model.settings().auto_hide_dock;
         let started = std::time::Instant::now();
         let changed = settings_events::apply_persistence_completion(
             &mut settings_events::SettingsEventContext {
@@ -551,6 +587,23 @@ impl MessageLoop<'_, '_> {
             },
         )?;
         timing.record(UiMessagePhase::Persistence, started.elapsed());
+        if changed {
+            if previous_auto_hide != self.dock_model.settings().auto_hide_dock {
+                let mut work = RuntimeWork::default();
+                self.recover_integration(
+                    crate::app::integration::IntegrationRecoverySource::Settings,
+                    &mut work,
+                    timing,
+                );
+            }
+            self.sync_auto_hide()?;
+            self.heartbeat.set_modes(
+                self.auxiliary.input_enabled(),
+                self.runtime.integration.requires_maintenance(),
+                self.runtime.startup_mode.allows_shell_integration()
+                    && self.dock_model.settings().auto_hide_dock,
+            )?;
+        }
         Ok(changed)
     }
 

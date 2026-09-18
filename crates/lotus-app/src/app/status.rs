@@ -67,6 +67,28 @@ impl StatusRuntime {
         }
     }
 
+    pub(super) fn set_auto_hidden(&self, hidden: bool) {
+        for zone in &self.zones {
+            zone.set_auto_hidden(hidden);
+        }
+    }
+
+    pub(super) fn set_auto_hide_progress(&self, progress: f32) -> Result<(), AppError> {
+        for zone in &self.zones {
+            zone.set_auto_hide_progress(progress)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn pointer_in_reveal_corridor(&self) -> Result<bool, AppError> {
+        for zone in &self.zones {
+            if zone.pointer_in_reveal_corridor()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn set_fullscreen_occluded(
         &mut self,
         occluded: bool,

@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use lotus_windows::graphics::{DeviceState, SurfaceError, SurfaceSize};
 use lotus_windows::window_tracker::WindowTracker;
 
@@ -11,6 +13,164 @@ pub(super) struct MonitorPresentationKey {
     dock: u64,
     topology: u64,
     launcher_visible: bool,
+}
+
+pub(super) struct AutoHideDock {
+    engaged: bool,
+    hidden: bool,
+    last_interaction: Instant,
+    transition: AutoHideTransition,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AutoHideTransition {
+    from: f32,
+    target: f32,
+    started: Instant,
+}
+
+impl AutoHideTransition {
+    const DURATION: Duration = Duration::from_millis(200);
+
+    pub(crate) fn visible() -> Self {
+        Self::settled(true)
+    }
+
+    pub(crate) fn settled(visible: bool) -> Self {
+        Self {
+            from: f32::from(visible),
+            target: f32::from(visible),
+            started: Instant::now(),
+        }
+    }
+
+    pub(crate) fn retarget(&mut self, visible: bool) -> bool {
+        let target = f32::from(visible);
+        if (self.target - target).abs() < f32::EPSILON {
+            return false;
+        }
+        let current = self.progress();
+        self.from = current;
+        self.target = target;
+        self.started = Instant::now();
+        true
+    }
+
+    pub(crate) fn progress(&self) -> f32 {
+        let distance = (self.target - self.from).abs();
+        if distance < f32::EPSILON {
+            return self.target;
+        }
+        let duration = Self::DURATION.mul_f32(distance);
+        let fraction =
+            (self.started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0);
+        let eased = 1.0 - (1.0 - fraction).powi(3);
+        self.from + (self.target - self.from) * eased
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        (self.progress() - self.target).abs() >= f32::EPSILON
+    }
+}
+
+impl AutoHideDock {
+    pub(super) fn new() -> Self {
+        Self {
+            engaged: false,
+            hidden: false,
+            last_interaction: Instant::now(),
+            transition: AutoHideTransition::visible(),
+        }
+    }
+
+    pub(super) fn sync(
+        &mut self,
+        primary_dock: &mut PrimaryDock,
+        model: &DockRuntime,
+        auxiliary: &mut ModuleHost,
+        enabled: bool,
+    ) -> Result<bool, AppError> {
+        if !enabled || primary_dock.window().is_fullscreen_occluded() {
+            if !self.engaged {
+                return Ok(false);
+            }
+            let changed = self.transition.is_active() || (!enabled && self.hidden);
+            self.transition = AutoHideTransition::settled(!enabled || !self.hidden);
+            primary_dock.window().set_auto_hide_progress(1.0)?;
+            auxiliary.set_status_auto_hide_progress(1.0)?;
+            if !enabled {
+                self.hidden = false;
+                primary_dock.window().set_auto_hidden(false);
+                primary_dock.window().set_visible(true);
+                auxiliary.set_status_auto_hidden(false);
+                self.engaged = false;
+            }
+            self.last_interaction = Instant::now();
+            return Ok(changed);
+        }
+
+        self.engaged = true;
+        let at_edge = primary_dock.window().pointer_at_monitor_bottom_edge()?;
+        let interacting = at_edge
+            || (!self.hidden && primary_dock.window().pointer_in_reveal_corridor()?)
+            || (!self.hidden && auxiliary.pointer_in_status_reveal_corridor()?)
+            || model.scene().drag().is_some()
+            || auxiliary.launcher_is_visible()
+            || (!self.hidden && auxiliary.context_menu_is_visible());
+        if interacting {
+            self.last_interaction = Instant::now();
+            return self.set_visible(primary_dock, auxiliary, true);
+        }
+        if self.last_interaction.elapsed() >= Duration::from_millis(450) {
+            return self.set_visible(primary_dock, auxiliary, false);
+        }
+        self.advance(primary_dock, auxiliary)
+    }
+
+    fn set_visible(
+        &mut self,
+        primary_dock: &mut PrimaryDock,
+        auxiliary: &mut ModuleHost,
+        visible: bool,
+    ) -> Result<bool, AppError> {
+        if !self.transition.retarget(visible) {
+            return self.advance(primary_dock, auxiliary);
+        }
+        if visible {
+            self.hidden = false;
+            primary_dock
+                .window()
+                .set_auto_hide_progress(self.transition.progress())?;
+            auxiliary.set_status_auto_hide_progress(self.transition.progress())?;
+            primary_dock.window().set_auto_hidden(false);
+            primary_dock.window().set_visible(true);
+            auxiliary.set_status_auto_hidden(false);
+            primary_dock.invalidate();
+            return Ok(true);
+        }
+        self.advance(primary_dock, auxiliary)
+    }
+
+    fn advance(
+        &mut self,
+        primary_dock: &mut PrimaryDock,
+        auxiliary: &mut ModuleHost,
+    ) -> Result<bool, AppError> {
+        let progress = self.transition.progress();
+        primary_dock.window().set_auto_hide_progress(progress)?;
+        auxiliary.set_status_auto_hide_progress(progress)?;
+        if self.transition.is_active() {
+            return Ok(true);
+        }
+        if progress > 0.0 || self.hidden {
+            return Ok(false);
+        }
+        self.hidden = true;
+        let changed = primary_dock.window().set_auto_hidden(true);
+        auxiliary.set_status_auto_hidden(true);
+        primary_dock.stop_animation();
+        Ok(changed)
+    }
 }
 
 pub(super) fn monitor_presentation_key(

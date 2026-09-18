@@ -208,6 +208,14 @@ impl<State> NativeWindow<State> {
     }
 
     pub(crate) fn present_at_layer(&self, layer: WindowLayer) -> Result<()> {
+        self.update_layer(layer, true)
+    }
+
+    pub(crate) fn set_layer(&self, layer: WindowLayer) -> Result<()> {
+        self.update_layer(layer, false)
+    }
+
+    fn update_layer(&self, layer: WindowLayer, show: bool) -> Result<()> {
         let insert_after = match layer {
             WindowLayer::Bottom => HWND_BOTTOM,
             WindowLayer::Topmost => HWND_TOPMOST,
@@ -220,7 +228,14 @@ impl<State> NativeWindow<State> {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | if show {
+                        SWP_SHOWWINDOW
+                    } else {
+                        SET_WINDOW_POS_FLAGS::default()
+                    },
             )?;
         }
         Ok(())

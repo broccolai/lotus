@@ -63,7 +63,7 @@ impl SwitcherRuntime {
             name_overrides: BTreeMap::new(),
             applications,
             recent_windows: RecentOrder::default(),
-            theme: *theme,
+            theme: theme.clone(),
         }
     }
 
@@ -373,7 +373,7 @@ impl SwitcherRuntime {
             .collect();
         self.scene = SwitcherScene::new(dpi, items, session.selected_index());
         if let Some(scene) = &mut self.scene {
-            let _ = scene.set_theme(self.theme);
+            let _ = scene.set_theme(self.theme.clone());
         }
         if self.scene.is_none() {
             return Err(AppError::InvalidSwitcherScene);
@@ -386,7 +386,7 @@ impl SwitcherRuntime {
         self.assets.apply_settings(settings);
         lotus_windows::backdrop::apply_popup_settings(self.window.handle(), settings);
         if let Some(scene) = &mut self.scene {
-            let _ = scene.set_theme(self.theme);
+            let _ = scene.set_theme(self.theme.clone());
         }
         self.request_visible_icons();
     }

@@ -563,6 +563,7 @@ impl ActiveShellIntegration {
         source: ShellRecoverySource,
     ) -> Result<bool, ShellIntegrationError> {
         if source == ShellRecoverySource::AppBarPositionChanged
+            && !settings.auto_hide_dock
             && let Some(appbar) = self.appbar.as_ref()
         {
             appbar.refresh_position(dock, settings)?;
@@ -597,7 +598,12 @@ impl ActiveShellIntegration {
         } else {
             self.is_healthy()
         };
-        self.appbar = Some(AppBarController::register(dock, settings)?);
+        if settings.auto_hide_dock {
+            dock.clear_appbar_ownership();
+            dock.refresh_placement(settings)?;
+        } else {
+            self.appbar = Some(AppBarController::register(dock, settings)?);
+        }
         Ok(ownership_healthy)
     }
 }

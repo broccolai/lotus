@@ -243,6 +243,7 @@ impl SettingsScene {
                     vec![
                         SettingsControl::Toggle(SettingsToggle::ShowAppDock),
                         SettingsControl::Toggle(SettingsToggle::HideWhenFullscreen),
+                        SettingsControl::Toggle(SettingsToggle::AutoHideDock),
                         SettingsControl::Toggle(SettingsToggle::ShowOnAllMonitors),
                     ],
                 ),

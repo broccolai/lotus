@@ -19,7 +19,7 @@ pub mod dpi;
 pub mod dwm_thumbnail;
 pub mod exclusive_taskbar;
 mod explorer_bridge;
-mod font;
+pub mod font;
 pub mod graphics;
 pub mod icon_hydrator;
 pub mod image_picker;

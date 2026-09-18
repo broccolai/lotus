@@ -89,7 +89,7 @@ impl LauncherRuntime {
             catalog_projection: None,
             scene: None,
             presentation: SearchPresentation::default(),
-            theme: *theme,
+            theme: theme.clone(),
             use_24_hour_time: settings.use_24_hour_time,
             settings,
         }
@@ -273,7 +273,7 @@ impl LauncherRuntime {
             self.controller.selected_index(),
         )
         .ok_or(AppError::InvalidLauncherScene)?;
-        let _ = scene.set_theme(self.theme);
+        let _ = scene.set_theme(self.theme.clone());
         scene.set_result_viewport(
             self.controller.visible_start(),
             self.controller.total_results(),

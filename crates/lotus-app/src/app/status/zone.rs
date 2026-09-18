@@ -104,6 +104,24 @@ impl StatusZone {
         self.window.set_visible(dock_visible && self.zone.is_some());
     }
 
+    pub(super) fn set_auto_hidden(&self, hidden: bool) {
+        self.window.set_auto_hidden(hidden);
+        if !hidden {
+            self.window.set_visible(self.zone.is_some());
+        }
+    }
+
+    pub(super) fn set_auto_hide_progress(&self, progress: f32) -> Result<(), AppError> {
+        if self.zone.is_some() {
+            self.window.set_auto_hide_progress(progress)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn pointer_in_reveal_corridor(&self) -> Result<bool, AppError> {
+        Ok(self.zone.is_some() && self.window.pointer_in_reveal_corridor()?)
+    }
+
     pub(super) fn set_fullscreen_occluded(
         &mut self,
         occluded: bool,
@@ -205,7 +223,8 @@ impl StatusZone {
             return Ok(());
         };
 
-        let animation_allowed = !self.window.is_fullscreen_occluded();
+        let animation_allowed =
+            self.window.is_visible() && !self.window.is_fullscreen_occluded();
         let size = self.scene.desired_size();
         let (presentation, animating) =
             self.presenter

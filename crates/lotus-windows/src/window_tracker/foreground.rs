@@ -3,12 +3,14 @@ use std::mem::size_of;
 
 use lotus_core::fullscreen::{ScreenRect, is_fullscreen_foreground};
 use lotus_core::window::WindowId;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW,
+    GetWindowThreadProcessId, IsIconic, IsZoomed, WS_CAPTION,
 };
 
 use super::enumeration::should_include_window;
@@ -24,7 +26,11 @@ pub(super) fn is_fullscreen_window(id: WindowId) -> bool {
     if unsafe { IsIconic(hwnd) }.as_bool() || !should_include_window(hwnd) {
         return false;
     }
-    let Some(window) = window_bounds(hwnd) else {
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) }.cast_unsigned();
+    if unsafe { IsZoomed(hwnd) }.as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0 {
+        return false;
+    }
+    let Some(window) = content_bounds(hwnd) else {
         return false;
     };
     let Some(monitor) = monitor_bounds(hwnd) else {
@@ -45,10 +51,19 @@ pub(super) fn observe_foreground_window(own_process_id: u32) -> Option<WindowId>
     (process_id != 0 && process_id != own_process_id && should_include_window(hwnd))
         .then_some(id)
 }
-fn window_bounds(hwnd: HWND) -> Option<RECT> {
+fn content_bounds(hwnd: HWND) -> Option<RECT> {
     let mut bounds = RECT::default();
-    unsafe { GetWindowRect(hwnd, &raw mut bounds) }.ok()?;
-    Some(bounds)
+    unsafe { GetClientRect(hwnd, &raw mut bounds) }.ok()?;
+    let mut origin = POINT::default();
+    unsafe { ClientToScreen(hwnd, &raw mut origin) }
+        .as_bool()
+        .then_some(())?;
+    Some(RECT {
+        left: origin.x.checked_add(bounds.left)?,
+        top: origin.y.checked_add(bounds.top)?,
+        right: origin.x.checked_add(bounds.right)?,
+        bottom: origin.y.checked_add(bounds.bottom)?,
+    })
 }
 fn monitor_bounds(hwnd: HWND) -> Option<RECT> {
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };

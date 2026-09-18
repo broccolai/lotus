@@ -33,16 +33,14 @@ pub(super) fn execute_settings_action(
             context.auxiliary.invalidate_settings();
             Ok(())
         }
-        SettingsAction::ChooseBackgroundColor => {
-            apply_color_outcome(ColorTarget::Background, context.auxiliary);
+        action @ (SettingsAction::ChooseBackgroundColor
+        | SettingsAction::ChooseAccentColor
+        | SettingsAction::ChooseForegroundColor) => {
+            choose_color(&action, context.auxiliary);
             Ok(())
         }
-        SettingsAction::ChooseAccentColor => {
-            apply_color_outcome(ColorTarget::Accent, context.auxiliary);
-            Ok(())
-        }
-        SettingsAction::ChooseForegroundColor => {
-            apply_color_outcome(ColorTarget::Foreground, context.auxiliary);
+        SettingsAction::ChooseInterfaceFont => {
+            context.auxiliary.open_settings_font_picker();
             Ok(())
         }
         SettingsAction::ChooseMascotImage => {
@@ -135,6 +133,16 @@ pub(super) fn execute_settings_action(
             Ok(())
         }
     }
+}
+
+fn choose_color(action: &SettingsAction, auxiliary: &mut ModuleHost) {
+    let target = match action {
+        SettingsAction::ChooseBackgroundColor => ColorTarget::Background,
+        SettingsAction::ChooseAccentColor => ColorTarget::Accent,
+        SettingsAction::ChooseForegroundColor => ColorTarget::Foreground,
+        _ => return,
+    };
+    apply_color_outcome(target, auxiliary);
 }
 
 fn open_update_notes(auxiliary: &ModuleHost) {

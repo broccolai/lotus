@@ -1,6 +1,4 @@
-use lotus_core::settings::{
-    DockZone, InterfaceFont, NotificationBadgeStyle, UpdateChannel,
-};
+use lotus_core::settings::{DockZone, NotificationBadgeStyle, UpdateChannel};
 use lotus_ui::icon::Icon;
 use lotus_ui::presentation::{
     FontFamily, FontWeight, HorizontalAlignment, ImageSampling, Presentation,
@@ -15,6 +13,9 @@ use super::{
     update_prompt_left_dip,
 };
 use crate::appearance::{AccentPreset, ForegroundPreset, SurfacePreset};
+
+mod font_picker;
+use font_picker::present_font_picker;
 
 #[derive(Clone)]
 pub struct SettingsAssets<Asset> {
@@ -53,6 +54,9 @@ impl SettingsScene {
         }
         if self.update_prompt().is_some() {
             self.present_update_prompt(&mut output, &layout);
+        }
+        if self.font_picker_open() {
+            present_font_picker(self, &mut output, &layout);
         }
         output.with_interface_font(theme.interface_font)
     }
@@ -447,22 +451,9 @@ impl SettingsScene {
                     ("Alpha", self.draft().update_channel == UpdateChannel::Alpha),
                 ],
             ),
-            SettingsControl::InterfaceFont => self.present_segments(
-                output,
-                bounds,
-                control,
-                "Interface font",
-                vec![
-                    (
-                        "Segoe UI",
-                        self.draft().interface_font == InterfaceFont::Segoe,
-                    ),
-                    (
-                        "Fraunces",
-                        self.draft().interface_font == InterfaceFont::Fraunces,
-                    ),
-                ],
-            ),
+            SettingsControl::InterfaceFont => {
+                self.present_font_field(output, bounds, control);
+            }
             SettingsControl::SurfacePreset => self.present_surface_picker(output, bounds),
             SettingsControl::AccentPreset => self.present_accent_picker(output, bounds),
             SettingsControl::ForegroundPreset => {
@@ -581,7 +572,10 @@ impl SettingsScene {
             | SettingsControl::OnboardingZone(_)
             | SettingsControl::OnboardingBack
             | SettingsControl::OnboardingNext
-            | SettingsControl::OnboardingFinish => {}
+            | SettingsControl::OnboardingFinish
+            | SettingsControl::FontSearch
+            | SettingsControl::FontRow(_)
+            | SettingsControl::CloseFontPicker => {}
         }
     }
 
@@ -957,6 +951,71 @@ impl SettingsScene {
                 self.theme().accent,
             ));
         }
+        self.present_focus(output, control, bounds);
+    }
+
+    fn present_font_field<Asset>(
+        &self,
+        output: &mut Presentation<Asset>,
+        bounds: SettingsRect,
+        control: SettingsControl,
+    ) {
+        let theme = self.theme();
+        output.push(text(
+            "Interface font",
+            settings_rect(inset(bounds, scale(self, 16), 0)),
+            style(
+                scaled(self, 14.0),
+                FontFamily::DefaultInterface,
+                FontWeight::Normal,
+                false,
+            ),
+            theme.text,
+        ));
+        let value = self.draft().interface_font.label();
+        let column = self.control_column(bounds);
+        let field = inset_all(column, scale(self, 2));
+        output.push(fill(
+            settings_rect(field),
+            scaled(self, theme.radii.compact),
+            if self.hovered == Some(control) {
+                theme.control_hover
+            } else {
+                theme.control
+            },
+        ));
+        output.push(text(
+            value,
+            rect(
+                field.left + scale(self, 12),
+                field.top,
+                field.width.saturating_sub(scale(self, 44)),
+                field.height,
+            ),
+            style(
+                scaled(self, 13.0),
+                FontFamily::DefaultInterface,
+                FontWeight::Normal,
+                false,
+            ),
+            theme.text,
+        ));
+        output.push(text(
+            "⌄",
+            rect(
+                field.left + field.width.saturating_sub(scale(self, 28)),
+                field.top,
+                scale(self, 24),
+                field.height,
+            ),
+            style(
+                scaled(self, 14.0),
+                FontFamily::DefaultInterface,
+                FontWeight::Normal,
+                true,
+            ),
+            theme.text_muted,
+        ));
         self.present_focus(output, control, bounds);
     }
 
@@ -1528,6 +1587,7 @@ fn toggle_label(value: SettingsToggle) -> &'static str {
         SettingsToggle::StartWithWindows => "Start lotus when you sign in",
         SettingsToggle::ReplaceWindowsTaskbar => "Replace the Windows taskbar",
         SettingsToggle::HideWhenFullscreen => "Hide while an app is fullscreen",
+        SettingsToggle::AutoHideDock => "Automatically hide the dock",
         SettingsToggle::SearchEnabled => "Application search",
         SettingsToggle::SearchOpenWithWindowsKey => "Open search with the Windows key",
         SettingsToggle::AltTabEnabled => "Replace Alt+Tab with lotus",

@@ -80,7 +80,8 @@ impl PrimaryDock {
         graphics: &mut DeviceState,
         model: &mut DockRuntime,
     ) -> Result<(), AppError> {
-        let animation_allowed = !self.window.is_fullscreen_occluded();
+        let animation_allowed =
+            self.window.is_visible() && !self.window.is_fullscreen_occluded();
         pass.render(&mut self.surface, |surface| {
             let (presentation, needs_animation) = model.presentation();
             frame_outcome(

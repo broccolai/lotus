@@ -93,7 +93,7 @@ impl DockPresenter {
         }
 
         (
-            output.with_interface_font(scene.theme().interface_font),
+            output.with_interface_font(scene.theme().interface_font.clone()),
             interaction_animating
                 || reorder_animating
                 || chrome_animating

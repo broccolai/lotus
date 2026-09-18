@@ -1,7 +1,8 @@
 use lotus_ui::geometry::DpiScale;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, HGDIOBJ, ScreenToClient, SetWindowRgn,
+    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HGDIOBJ, RGN_AND,
+    ScreenToClient, SetWindowRgn,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
@@ -325,7 +326,11 @@ fn context_request(hwnd: HWND, lparam: LPARAM) -> DockContextRequest {
 }
 
 pub fn apply_rounded_region(hwnd: HWND, radius_dips: u32) {
-    if radius_dips == 0 {
+    apply_auto_hide_region(hwnd, radius_dips, i32::MAX);
+}
+
+pub fn apply_auto_hide_region(hwnd: HWND, radius_dips: u32, visible_height: i32) {
+    if radius_dips == 0 && visible_height == i32::MAX {
         let _ = unsafe { SetWindowRgn(hwnd, None, true) };
         return;
     }
@@ -333,22 +338,44 @@ pub fn apply_rounded_region(hwnd: HWND, radius_dips: u32) {
     if unsafe { GetWindowRect(hwnd, &raw mut bounds) }.is_err() {
         return;
     }
-    let diameter = DpiScale::from_system(unsafe { GetDpiForWindow(hwnd) })
-        .physical_i32(radius_dips)
-        .max(1)
-        * 2;
-    let region = unsafe {
-        CreateRoundRectRgn(
-            0,
-            0,
-            bounds.right - bounds.left + 1,
-            bounds.bottom - bounds.top + 1,
-            diameter,
-            diameter,
-        )
+    let region = if radius_dips == 0 {
+        unsafe {
+            CreateRectRgn(
+                0,
+                0,
+                bounds.right - bounds.left + 1,
+                bounds.bottom - bounds.top + 1,
+            )
+        }
+    } else {
+        let diameter = DpiScale::from_system(unsafe { GetDpiForWindow(hwnd) })
+            .physical_i32(radius_dips)
+            .max(1)
+            * 2;
+        unsafe {
+            CreateRoundRectRgn(
+                0,
+                0,
+                bounds.right - bounds.left + 1,
+                bounds.bottom - bounds.top + 1,
+                diameter,
+                diameter,
+            )
+        }
     };
     if region.is_invalid() {
         return;
+    }
+    if visible_height != i32::MAX {
+        let clip = unsafe {
+            CreateRectRgn(0, 0, bounds.right - bounds.left + 1, visible_height.max(0))
+        };
+        if clip.is_invalid() {
+            let _ = unsafe { DeleteObject(HGDIOBJ::from(region)) };
+            return;
+        }
+        let _ = unsafe { CombineRgn(Some(region), Some(region), Some(clip), RGN_AND) };
+        let _ = unsafe { DeleteObject(HGDIOBJ::from(clip)) };
     }
     if unsafe { SetWindowRgn(hwnd, Some(region), true) } == 0 {
         let _ = unsafe { DeleteObject(HGDIOBJ::from(region)) };

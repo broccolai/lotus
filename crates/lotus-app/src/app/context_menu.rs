@@ -94,12 +94,12 @@ impl ContextMenuRuntime {
     pub(super) fn new(window: ContextMenuWindow, theme: &Theme) -> Result<Self, AppError> {
         let mut scene = ContextMenuScene::system(window.dpi())
             .ok_or(AppError::InvalidContextMenuScene)?;
-        let _ = scene.set_theme(*theme);
+        let _ = scene.set_theme(theme.clone());
         Ok(Self {
             surface: ContextMenuSurface::new(window),
             scene,
             visible: false,
-            theme: *theme,
+            theme: theme.clone(),
             anchor: None,
             alignment: PopupAlignment::Center,
             picker_identity: None,
@@ -121,7 +121,7 @@ impl ContextMenuRuntime {
     ) -> Result<(), AppError> {
         let mut scene = ContextMenuScene::system(self.surface.dpi())
             .ok_or(AppError::InvalidContextMenuScene)?;
-        let _ = scene.set_theme(self.theme);
+        let _ = scene.set_theme(self.theme.clone());
         self.scene = scene;
         self.picker_identity = None;
         self.alignment = alignment;
@@ -147,7 +147,7 @@ impl ContextMenuRuntime {
             options.shift_held,
         )
         .ok_or(AppError::InvalidContextMenuScene)?;
-        let _ = scene.set_theme(self.theme);
+        let _ = scene.set_theme(self.theme.clone());
         self.scene = scene;
         self.picker_identity = None;
         self.alignment = PopupAlignment::Center;
@@ -166,7 +166,7 @@ impl ContextMenuRuntime {
     ) -> Result<(), AppError> {
         let mut scene = ContextMenuScene::file_location(self.surface.dpi(), path)
             .ok_or(AppError::InvalidContextMenuScene)?;
-        let _ = scene.set_theme(self.theme);
+        let _ = scene.set_theme(self.theme.clone());
         self.scene = scene;
         self.picker_identity = None;
         self.alignment = PopupAlignment::Start;
@@ -184,7 +184,7 @@ impl ContextMenuRuntime {
         let anchor = self.anchor.ok_or(AppError::InvalidContextMenuScene)?;
         let mut scene = ContextMenuScene::power(self.surface.dpi())
             .ok_or(AppError::InvalidContextMenuScene)?;
-        let _ = scene.set_theme(self.theme);
+        let _ = scene.set_theme(self.theme.clone());
         self.scene = scene;
         self.picker_identity = None;
         self.open_current(anchor, ContextMenuSessionTransition::Preserve, graphics)
@@ -200,7 +200,7 @@ impl ContextMenuRuntime {
     ) -> Result<(), AppError> {
         let mut scene = ContextMenuScene::picker(self.surface.dpi(), style, windows)
             .ok_or(AppError::InvalidContextMenuScene)?;
-        let _ = scene.set_theme(self.theme);
+        let _ = scene.set_theme(self.theme.clone());
         self.scene = scene;
         self.picker_identity = Some(identity);
         self.alignment = PopupAlignment::Center;
@@ -241,7 +241,7 @@ impl ContextMenuRuntime {
         };
         let mut scene = ContextMenuScene::picker(self.surface.dpi(), style, windows)
             .ok_or(AppError::InvalidContextMenuScene)?;
-        let _ = scene.set_theme(self.theme);
+        let _ = scene.set_theme(self.theme.clone());
         self.scene = scene;
         self.surface
             .prepare(anchor, self.alignment, &mut self.scene, graphics)?;

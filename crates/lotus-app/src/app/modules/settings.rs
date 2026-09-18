@@ -133,6 +133,10 @@ impl ModuleHost {
         self.settings.choose_color(target)
     }
 
+    pub(in crate::app) fn open_settings_font_picker(&mut self) {
+        self.settings.open_font_picker();
+    }
+
     pub(in crate::app) fn choose_settings_mascot_image(
         &mut self,
         settings_directory: &std::path::Path,
@@ -235,7 +239,7 @@ impl ModuleHost {
         clipboard: &str,
         dock_items: &[DockItem],
     ) {
-        if self.settings.paste_query(clipboard) {
+        if self.settings.paste_query(clipboard) && self.settings.page_is_apps() {
             let application_catalog = self.applications.snapshot();
             self.settings
                 .hydrate_application_previews(&application_catalog, dock_items);

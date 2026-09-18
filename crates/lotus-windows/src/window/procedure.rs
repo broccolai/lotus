@@ -9,7 +9,7 @@ use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use event_queue::{EventQueue, QueuedEvent};
-pub use lifecycle::apply_rounded_region;
+pub use lifecycle::{apply_auto_hide_region, apply_rounded_region};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW, GWLP_USERDATA,

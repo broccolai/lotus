@@ -3,6 +3,28 @@ use lotus_settings::scene::SettingsScene;
 use lotus_windows::WindowHandle;
 use lotus_windows::dialog::show_error;
 
+use super::SettingsRuntime;
+
+impl SettingsRuntime {
+    pub(in crate::app) fn open_font_picker(&mut self) {
+        self.pointer_cancelled();
+        let families = match lotus_windows::font::installed_font_families() {
+            Ok(families) => families,
+            Err(error) => {
+                lotus_windows::diagnostics::record_error("settings.font_catalog", &error);
+                show_error(
+                    self.owner(),
+                    "Lotus Settings",
+                    "Installed fonts could not be loaded. The recommended fonts are still available.",
+                );
+                Vec::new()
+            }
+        };
+        self.scene.show_font_picker(families);
+        self.invalidate();
+    }
+}
+
 pub(in crate::app) enum MascotImageOutcome {
     Updated,
     Unchanged,

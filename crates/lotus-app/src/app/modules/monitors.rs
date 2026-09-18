@@ -84,6 +84,14 @@ impl ModuleHost {
         self.monitors.has_visible_dock()
     }
 
+    pub(in crate::app) fn sync_monitor_auto_hide(
+        &mut self,
+        enabled: bool,
+    ) -> Result<bool, AppError> {
+        let popup_open = self.context_menu_is_visible();
+        self.monitors.sync_auto_hide(enabled, popup_open)
+    }
+
     pub(in crate::app) fn monitor_docks_own_window(
         &self,
         window: lotus_windows::WindowHandle,

@@ -58,8 +58,8 @@ impl<Asset> SwitcherScene<Asset> {
         self.selected
     }
 
-    pub const fn theme(&self) -> Theme {
-        self.theme
+    pub const fn theme(&self) -> &Theme {
+        &self.theme
     }
 
     pub const fn hovered(&self) -> Option<SwitcherHitTarget> {
@@ -227,7 +227,7 @@ impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
         for item in self.layout().items {
             self.present_item(&mut presentation, &item, dismiss.clone());
         }
-        presentation.with_interface_font(theme.interface_font)
+        presentation.with_interface_font(theme.interface_font.clone())
     }
 
     fn present_item(

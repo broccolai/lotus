@@ -70,14 +70,15 @@ pub struct CornerRadii {
     pub compact: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum InterfaceFont {
     #[default]
     Segoe,
     Fraunces,
+    System(std::sync::Arc<str>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub canvas: Color,
     pub acrylic_tint: Color,
@@ -161,7 +162,7 @@ impl Theme {
     }
 
     #[must_use]
-    pub const fn with_interface_font(mut self, interface_font: InterfaceFont) -> Self {
+    pub fn with_interface_font(mut self, interface_font: InterfaceFont) -> Self {
         self.interface_font = interface_font;
         self
     }
