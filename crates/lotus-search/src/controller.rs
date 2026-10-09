@@ -213,8 +213,8 @@ impl SearchController {
             .flatten()
     }
 
-    pub fn record_launch(&mut self, launch_target: &str) -> bool {
-        self.model.record_launch(launch_target)
+    pub fn record_launch(&mut self, entry: &ApplicationEntry) -> bool {
+        self.model.record_launch(entry)
     }
 
     pub fn usage(&self) -> &SearchUsage {

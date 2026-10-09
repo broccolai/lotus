@@ -127,7 +127,7 @@ fn execute_search_submission(
         }
         LauncherSubmission::Application(entry) => {
             match launch_target(&entry.launch_target, entry.invocation_arguments()) {
-                Ok(()) => auxiliary.record_successful_launcher_launch(&entry.launch_target),
+                Ok(()) => auxiliary.record_successful_launcher_launch(&entry),
                 Err(error) => show_error(
                     dock.handle(),
                     "Lotus Search",

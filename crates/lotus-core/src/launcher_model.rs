@@ -145,8 +145,8 @@ impl LauncherModel {
         self.selected.and_then(|index| self.results.get(index))
     }
 
-    pub fn record_launch(&mut self, launch_target: &str) -> bool {
-        let changed = self.usage.record_launch(launch_target);
+    pub fn record_launch(&mut self, entry: &ApplicationEntry) -> bool {
+        let changed = self.usage.record_launch(entry);
         if changed && self.query.is_empty() {
             self.refresh_results();
         }

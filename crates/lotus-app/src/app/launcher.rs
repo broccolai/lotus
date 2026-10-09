@@ -597,8 +597,8 @@ impl LauncherRuntime {
         submission
     }
 
-    pub(super) fn record_successful_launch(&mut self, launch_target: &str) {
-        if self.controller.record_launch(launch_target) {
+    pub(super) fn record_successful_launch(&mut self, entry: &ApplicationEntry) {
+        if self.controller.record_launch(entry) {
             let _ = self.usage_store.save(self.controller.usage());
         }
     }
