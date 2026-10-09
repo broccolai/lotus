@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 
 use minhook::{MH_STATUS, MinHook};
 use windows::Win32::Foundation::HWND;
@@ -10,7 +10,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-use crate::protocol::{DISABLE_SENTINEL, acknowledge, config_message, decode_anchor};
+use crate::protocol::{
+    DISABLE_SENTINEL, acknowledge, config_message, configuration_anchor, decode_anchor,
+    encode_anchor,
+};
 use crate::{target, worker};
 
 const LEASE_MILLISECONDS: u64 = 1_500;
@@ -20,8 +23,7 @@ type SetWindowPosFn =
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static HOOK_CREATED: AtomicBool = AtomicBool::new(false);
-static ANCHOR_X: AtomicI32 = AtomicI32::new(0);
-static ANCHOR_Y: AtomicI32 = AtomicI32::new(0);
+static ANCHOR: AtomicIsize = AtomicIsize::new(0);
 static LEASE_DEADLINE: AtomicU64 = AtomicU64::new(0);
 static ORIGINAL_SET_WINDOW_POS: AtomicUsize = AtomicUsize::new(0);
 
@@ -32,24 +34,27 @@ pub(crate) fn handle_message(message: &CWPSTRUCT) {
     if message.lParam.0 == DISABLE_SENTINEL {
         ENABLED.store(false, Ordering::Release);
         LEASE_DEADLINE.store(0, Ordering::Release);
-        acknowledge(message.wParam, true);
         return;
     }
 
-    let (anchor_x, anchor_y) = decode_anchor(message.lParam.0);
-    ANCHOR_X.store(anchor_x, Ordering::Release);
-    ANCHOR_Y.store(anchor_y, Ordering::Release);
-    LEASE_DEADLINE.store(
-        tick_count().saturating_add(LEASE_MILLISECONDS),
-        Ordering::Release,
-    );
-
-    let Some(_configuration) = worker::begin_configuration() else {
-        acknowledge(message.wParam, false);
+    let Some((anchor_x, anchor_y)) = configuration_anchor(message.wParam, message.lParam)
+    else {
         return;
     };
+    let Some(_configuration) = worker::begin_configuration() else {
+        acknowledge(message.wParam, message.lParam, false);
+        return;
+    };
+    // A previous timed-out configuration can still be finishing in ShellHost.
+    // Validate again after acquiring the hook's configuration guard.
+    if configuration_anchor(message.wParam, message.lParam) != Some((anchor_x, anchor_y)) {
+        return;
+    }
+    ANCHOR.store(encode_anchor(anchor_x, anchor_y), Ordering::Release);
 
-    let active = install();
+    let active = install()
+        && configuration_anchor(message.wParam, message.lParam)
+            == Some((anchor_x, anchor_y));
     if active {
         LEASE_DEADLINE.store(
             tick_count().saturating_add(LEASE_MILLISECONDS),
@@ -57,7 +62,7 @@ pub(crate) fn handle_message(message: &CWPSTRUCT) {
         );
     }
     ENABLED.store(active, Ordering::Release);
-    acknowledge(message.wParam, active);
+    acknowledge(message.wParam, message.lParam, active);
 }
 
 fn install() -> bool {
@@ -158,10 +163,7 @@ unsafe extern "system" fn hooked_set_window_pos(
             width,
             height,
             flags,
-            (
-                ANCHOR_X.load(Ordering::Acquire),
-                ANCHOR_Y.load(Ordering::Acquire),
-            ),
+            decode_anchor(ANCHOR.load(Ordering::Acquire)),
         )
     {
         x = position.0;

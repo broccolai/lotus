@@ -17,8 +17,8 @@ mod target;
 mod worker;
 
 pub use protocol::{
-    ACK_MESSAGE_NAME, CONFIG_MESSAGE_NAME, DISABLE_SENTINEL, HOOK_EXPORT_NAME,
-    encode_anchor,
+    CONFIG_MESSAGE_NAME, DISABLE_SENTINEL, HOOK_EXPORT_NAME, clear_configuration,
+    configuration_acknowledged, encode_anchor, prepare_configuration,
 };
 
 #[unsafe(no_mangle)]
