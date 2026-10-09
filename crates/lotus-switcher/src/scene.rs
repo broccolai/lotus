@@ -78,8 +78,31 @@ impl<Asset> SwitcherScene<Asset> {
         if selected >= self.items.len() || selected == self.selected {
             return false;
         }
+        let previous_range = self.visible_range();
         self.selected = selected;
+        if self.visible_range() != previous_range {
+            self.hovered = None;
+        }
         true
+    }
+
+    pub fn preserve_hover_from(&mut self, previous: &Self) {
+        self.hovered = previous.hovered.filter(|target| {
+            self.dpi == previous.dpi
+                && previous.hit_bounds(*target).is_some()
+                && self.hit_bounds(*target) == previous.hit_bounds(*target)
+        });
+    }
+
+    fn hit_bounds(&self, target: SwitcherHitTarget) -> Option<PhysicalRect> {
+        self.layout()
+            .items
+            .into_iter()
+            .find_map(|item| match target {
+                SwitcherHitTarget::Item(key) if key == item.item.key => Some(item.bounds),
+                SwitcherHitTarget::Close(key) if key == item.item.key => Some(item.close),
+                _ => None,
+            })
     }
 
     pub fn set_icon(&mut self, window: TrackedWindowKey, icon: Option<Asset>) -> bool {
@@ -102,6 +125,7 @@ impl<Asset> SwitcherScene<Asset> {
             return false;
         }
         self.dpi = dpi;
+        self.hovered = None;
         true
     }
 

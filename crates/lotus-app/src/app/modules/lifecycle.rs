@@ -140,7 +140,7 @@ impl ModuleHost {
     ) -> Result<(), AppError> {
         self.launcher.apply_settings(settings, dock, graphics)?;
         self.context_menu.apply_settings(settings);
-        self.switcher.apply_settings(settings);
+        self.switcher.apply_settings(settings, graphics)?;
         Ok(())
     }
 }

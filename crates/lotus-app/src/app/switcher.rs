@@ -128,6 +128,7 @@ impl SwitcherRuntime {
         applications: Arc<ApplicationView>,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        let applications_changed = !Arc::ptr_eq(&self.applications, &applications);
         self.applications = applications;
         let live_windows = windows.iter().map(WindowInfo::key).collect::<BTreeSet<_>>();
         self.assets.retain_live_windows(&live_windows);
@@ -145,7 +146,7 @@ impl SwitcherRuntime {
             .collect::<Vec<_>>();
         let outcome = session.reconcile(&latest, WindowInfo::key);
         match outcome {
-            ReconcileOutcome::Unchanged => {}
+            ReconcileOutcome::Unchanged if !applications_changed => {}
             ReconcileOutcome::Empty { removed } => {
                 lotus_windows::diagnostics::record_diagnostic(
                     "activation.switcher_entries_pruned",
@@ -160,22 +161,22 @@ impl SwitcherRuntime {
                         "{removed} Alt+Tab entries disappeared during an active session"
                     ),
                 );
-                self.assets.next_generation();
-                self.rebuild_scene(self.window.dpi())?;
-                self.recenter_visible_window()?;
-                self.ensure_surface(graphics)?;
-                self.request_visible_icons();
-                self.invalidate();
+                self.refresh_scene(graphics)?;
             }
-            ReconcileOutcome::Refreshed => {
-                self.assets.next_generation();
-                self.rebuild_scene(self.window.dpi())?;
-                self.recenter_visible_window()?;
-                self.ensure_surface(graphics)?;
-                self.request_visible_icons();
-                self.invalidate();
+            ReconcileOutcome::Unchanged | ReconcileOutcome::Refreshed => {
+                self.refresh_scene(graphics)?;
             }
         }
+        Ok(())
+    }
+
+    fn refresh_scene(&mut self, graphics: &mut DeviceState) -> Result<(), AppError> {
+        self.assets.next_generation();
+        self.rebuild_scene(self.window.dpi())?;
+        self.recenter_visible_window()?;
+        self.ensure_surface(graphics)?;
+        self.request_visible_icons();
+        self.invalidate();
         Ok(())
     }
 
@@ -338,7 +339,11 @@ impl SwitcherRuntime {
             }
             SwitcherEvent::DpiChanged { dpi } => {
                 self.rebuild_scene(dpi)?;
+                if self.scene.is_some() {
+                    self.ensure_surface(graphics)?;
+                }
                 self.request_visible_icons();
+                self.invalidate();
             }
             SwitcherEvent::RenderRequested => self.invalidate(),
         }
@@ -371,24 +376,49 @@ impl SwitcherRuntime {
                 }
             })
             .collect();
-        self.scene = SwitcherScene::new(dpi, items, session.selected_index());
-        if let Some(scene) = &mut self.scene {
+        let mut next = SwitcherScene::new(dpi, items, session.selected_index());
+        if let Some(scene) = &mut next {
             let _ = scene.set_theme(self.theme.clone());
+            if let Some(previous) = &self.scene {
+                scene.preserve_hover_from(previous);
+            }
         }
+        self.scene = next;
         if self.scene.is_none() {
             return Err(AppError::InvalidSwitcherScene);
         }
         Ok(())
     }
 
-    pub(super) fn apply_settings(&mut self, settings: &DockSettings) {
+    pub(super) fn apply_settings(
+        &mut self,
+        settings: &DockSettings,
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
         self.theme = theme_for(settings);
+        self.name_overrides
+            .clone_from(&settings.application_name_overrides);
         self.assets.apply_settings(settings);
         lotus_windows::backdrop::apply_popup_settings(self.window.handle(), settings);
-        if let Some(scene) = &mut self.scene {
-            let _ = scene.set_theme(self.theme.clone());
+        if let Some(session) = &mut self.session {
+            let visible = session
+                .items()
+                .iter()
+                .filter(|window| {
+                    !executable_is_hidden(window, &settings.hidden_executables)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if matches!(
+                session.reconcile(&visible, WindowInfo::key),
+                ReconcileOutcome::Empty { .. }
+            ) {
+                self.hide();
+            } else {
+                self.refresh_scene(graphics)?;
+            }
         }
-        self.request_visible_icons();
+        Ok(())
     }
 
     pub(super) fn drain_hydrated_icons(
