@@ -261,13 +261,11 @@ fn native_close(
     force: bool,
 ) -> Result<NativeOutcome, ActivationError> {
     let result = if force {
-        force_window_close(key)
+        force_window_close(key).map(native_completion)
     } else {
-        request_window_close(key)
+        request_window_close(key).map(|()| NativeOutcome::Completed)
     };
-    result
-        .map(|()| NativeOutcome::Completed)
-        .or_else(classify_native_error)
+    result.or_else(classify_native_error)
 }
 
 fn classify_native_error(error: ActivationError) -> Result<NativeOutcome, ActivationError> {

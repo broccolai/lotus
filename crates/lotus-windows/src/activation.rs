@@ -19,6 +19,8 @@ use super::launch::expand_environment_variables;
 use crate::NativeError;
 use crate::interaction::{FocusClaim, activate_exact_window};
 
+mod force_close;
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn EndTask(window: HWND, shutdown: BOOL, force: BOOL) -> BOOL;
@@ -45,6 +47,10 @@ pub enum ActivationError {
     },
     #[error("Windows refused to force close {0:?}")]
     ForceCloseDenied(WindowId),
+    #[error("the force-close worker is busy or unavailable; try again")]
+    ForceCloseBusy,
+    #[error("could not start the force-close worker: {0}")]
+    ForceCloseWorker(#[source] std::io::Error),
     #[error("Windows denied foreground activation for {0:?}")]
     ForegroundDenied(WindowId),
     #[error("Windows refused the {operation} request for {window:?}")]
@@ -165,8 +171,10 @@ fn request_window_close_inner(window: TrackedWindowKey) -> Result<(), Activation
     }
 }
 
-pub fn force_window_close(window: TrackedWindowKey) -> Result<(), ActivationError> {
-    measure_activation(|| force_window_close_inner(window))
+pub fn force_window_close(
+    window: TrackedWindowKey,
+) -> Result<ActivationCompletion, ActivationError> {
+    measure_activation(|| force_close::request(window))
 }
 
 fn force_window_close_inner(window: TrackedWindowKey) -> Result<(), ActivationError> {
