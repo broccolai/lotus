@@ -470,12 +470,12 @@ impl DockRuntime {
         self.media.as_ref()
     }
 
-    pub(super) fn mascot_animation_delay(&self) -> Option<Duration> {
-        self.mascot.delay()
+    pub(super) fn mascot_animation_deadline(&mut self, visible: bool) -> Option<Instant> {
+        self.mascot.deadline(visible, Instant::now())
     }
 
     pub(super) fn advance_mascot_animation(&mut self) -> bool {
-        let Some(icon) = self.mascot.next_frame() else {
+        let Some(icon) = self.mascot.next_frame(Instant::now()) else {
             return false;
         };
         self.scene.set_mascot(DockIcon::Raster(icon));

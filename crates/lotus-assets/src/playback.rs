@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{MascotAnimation, MascotFrame, MascotLoopCount};
 
@@ -8,6 +8,7 @@ pub struct MascotPlayback {
     frame_index: usize,
     completed_loops: u32,
     finished: bool,
+    deadline: Option<Instant>,
 }
 
 impl MascotPlayback {
@@ -22,6 +23,7 @@ impl MascotPlayback {
             frame_index: 0,
             completed_loops: 0,
             finished: false,
+            deadline: None,
         })
     }
 
@@ -34,8 +36,30 @@ impl MascotPlayback {
         (!self.finished).then(|| self.current_frame().delay)
     }
 
+    /// Keeps the current frame's deadline stable across presentation refreshes.
+    /// Pausing discards the deadline; resuming displays the frame for its full delay.
+    pub fn deadline(&mut self, visible: bool, now: Instant) -> Option<Instant> {
+        if !visible || self.finished {
+            self.deadline = None;
+        } else if self.deadline.is_none() {
+            self.deadline = now.checked_add(self.current_frame().delay);
+        }
+        self.deadline
+    }
+
+    /// Ignores cancelled, early and already-consumed timer notifications.
+    pub fn advance_if_due(&mut self, now: Instant) -> bool {
+        if self.deadline.is_none_or(|deadline| now < deadline) {
+            return false;
+        }
+        let advanced = self.advance();
+        self.deadline(true, now);
+        advanced
+    }
+
     /// Advances at a frame deadline. Returns whether a frame was selected.
     pub fn advance(&mut self) -> bool {
+        self.deadline = None;
         if self.finished {
             return false;
         }

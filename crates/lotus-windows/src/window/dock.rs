@@ -342,11 +342,11 @@ impl DockWindow {
             .set_animation_active(self.hwnd(), active)
     }
 
-    pub fn set_mascot_animation_delay(
+    pub fn set_mascot_animation_deadline(
         &self,
-        delay: Option<std::time::Duration>,
+        deadline: Option<std::time::Instant>,
     ) -> Result<()> {
-        super::procedure::set_dock_mascot_animation_delay(self.hwnd(), delay)
+        super::procedure::set_dock_mascot_animation_deadline(self.hwnd(), deadline)
     }
 
     pub fn set_status_refresh_active(&self, active: bool) -> Result<()> {

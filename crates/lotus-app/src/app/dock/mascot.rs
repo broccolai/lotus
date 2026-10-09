@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::Duration;
+use std::time::Instant;
 
 use lotus_assets::{MascotPlayback, load_mascot_image};
 use lotus_ui::embedded_icon::EmbeddedIcon;
@@ -42,17 +42,19 @@ impl Mascot {
         )
     }
 
-    pub(super) fn delay(&self) -> Option<Duration> {
-        self.playback.as_ref().and_then(MascotPlayback::delay)
+    pub(super) fn deadline(&mut self, visible: bool, now: Instant) -> Option<Instant> {
+        self.playback.as_mut()?.deadline(visible, now)
     }
 
-    pub(super) fn next_frame(&mut self) -> Option<RasterIcon> {
+    pub(super) fn next_frame(&mut self, now: Instant) -> Option<RasterIcon> {
         let playback = self.playback.as_mut()?;
-        if playback.advance() {
+        if playback.advance_if_due(now) {
             return Some(playback.current_frame().icon.clone());
         }
-        self.icon = DockIcon::Raster(playback.current_frame().icon.clone());
-        self.playback = None;
+        if playback.delay().is_none() {
+            self.icon = DockIcon::Raster(playback.current_frame().icon.clone());
+            self.playback = None;
+        }
         None
     }
 }

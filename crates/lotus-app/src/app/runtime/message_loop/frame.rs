@@ -41,10 +41,8 @@ pub(super) fn flush_frame(
     let mascot_visible = (primary_dock.window().is_visible()
         && !primary_dock.window().is_fullscreen_occluded())
         || auxiliary.has_visible_monitor_dock();
-    primary_dock.window().set_mascot_animation_delay(
-        mascot_visible
-            .then(|| dock_model.mascot_animation_delay())
-            .flatten(),
+    primary_dock.window().set_mascot_animation_deadline(
+        dock_model.mascot_animation_deadline(mascot_visible),
     )?;
     Ok(())
 }

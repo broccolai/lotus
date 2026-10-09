@@ -1,9 +1,10 @@
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::LPARAM;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWLP_USERDATA, SetWindowLongPtrW, WINDOW_EX_STYLE,
-    WM_CANCELMODE, WM_LBUTTONDOWN, WM_LBUTTONUP, WS_POPUP,
+    WM_CANCELMODE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_TIMER, WS_POPUP,
 };
 use windows::core::w;
 
@@ -107,4 +108,50 @@ fn popup_clicks_require_a_press_that_survives_cancellation_and_event_clearing() 
         super::pointer_capture::dispatch(hwnd, WM_LBUTTONUP, LPARAM(0));
         assert!(window.state().has_pending_events());
     }
+}
+
+#[test]
+fn queued_mascot_timer_messages_cannot_consume_a_replacement_deadline() {
+    let _class_test = CLASS_TESTS.lock().unwrap();
+    let class = WindowClass::register(current_instance().unwrap()).unwrap();
+    let window = class
+        .create_window(
+            WindowCreation {
+                title: "mascot deadline regression",
+                extended_style: WINDOW_EX_STYLE::default(),
+                style: WS_POPUP,
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+                owner: None,
+            },
+            Box::default(),
+        )
+        .unwrap();
+    let hwnd = window.hwnd();
+    let state = window.state();
+    state.clear_events();
+    let timer_message = WPARAM(0x4C4F_544D);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    state
+        .set_mascot_animation_deadline(hwnd, Some(deadline))
+        .unwrap();
+    super::timer_paint::dispatch_timer(hwnd, WM_TIMER, timer_message);
+    assert_eq!(state.mascot_animation_deadline.get(), Some(deadline));
+    assert!(!state.has_pending_events());
+
+    state.set_mascot_animation_deadline(hwnd, None).unwrap();
+    super::timer_paint::dispatch_timer(hwnd, WM_TIMER, timer_message);
+    assert!(!state.has_pending_events());
+
+    state
+        .set_mascot_animation_deadline(hwnd, Some(Instant::now()))
+        .unwrap();
+    super::timer_paint::dispatch_timer(hwnd, WM_TIMER, timer_message);
+    assert_eq!(state.mascot_animation_deadline.get(), None);
+    assert!(state.has_pending_events());
+    state.clear_events();
+    super::timer_paint::dispatch_timer(hwnd, WM_TIMER, timer_message);
+    assert!(!state.has_pending_events());
 }

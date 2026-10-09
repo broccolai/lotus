@@ -66,7 +66,7 @@ pub struct WindowState {
     pub(super) tracking_mouse_leave: Cell<bool>,
     pub(super) left_button_pressed: Cell<bool>,
     pub(super) animation_active: Cell<bool>,
-    pub(super) mascot_animation_delay_ms: Cell<Option<u32>>,
+    pub(super) mascot_animation_deadline: Cell<Option<std::time::Instant>>,
     pub(super) text_input: RefCell<Utf16TextInput>,
     pub(super) pointer_cursor: Cell<PointerCursor>,
     pub(super) settings_layout_dpi: Cell<u32>,
@@ -81,7 +81,7 @@ impl WindowState {
             tracking_mouse_leave: Cell::new(false),
             left_button_pressed: Cell::new(false),
             animation_active: Cell::new(false),
-            mascot_animation_delay_ms: Cell::new(None),
+            mascot_animation_deadline: Cell::new(None),
             text_input: RefCell::default(),
             pointer_cursor: Cell::new(PointerCursor::Arrow),
             settings_layout_dpi: Cell::new(0),
@@ -243,22 +243,24 @@ impl WindowState {
         Ok(())
     }
 
-    pub fn set_mascot_animation_delay(
+    pub fn set_mascot_animation_deadline(
         &self,
         hwnd: HWND,
-        delay: Option<std::time::Duration>,
+        deadline: Option<std::time::Instant>,
     ) -> Result<()> {
-        let delay =
-            delay.map(|delay| u32::try_from(delay.as_millis()).unwrap_or(u32::MAX).max(1));
-        if self.mascot_animation_delay_ms.get() == delay {
+        if self.mascot_animation_deadline.get() == deadline {
             return Ok(());
         }
-        if let Some(delay) = delay {
-            MASCOT_ANIMATION_TIMER.start_with_interval(hwnd, delay)?;
+        if let Some(deadline) = deadline {
+            let delay = deadline.saturating_duration_since(std::time::Instant::now());
+            let millis = delay.as_millis()
+                + u128::from(!delay.subsec_nanos().is_multiple_of(1_000_000));
+            let interval = u32::try_from(millis).unwrap_or(u32::MAX).max(1);
+            MASCOT_ANIMATION_TIMER.start_with_interval(hwnd, interval)?;
         } else {
             MASCOT_ANIMATION_TIMER.stop(hwnd);
         }
-        self.mascot_animation_delay_ms.set(delay);
+        self.mascot_animation_deadline.set(deadline);
         Ok(())
     }
 }
@@ -465,13 +467,13 @@ pub fn set_dock_status_timer(hwnd: HWND, active: bool) -> Result<()> {
         Ok(())
     }
 }
-pub fn set_dock_mascot_animation_delay(
+pub fn set_dock_mascot_animation_deadline(
     hwnd: HWND,
-    delay: Option<std::time::Duration>,
+    deadline: Option<std::time::Instant>,
 ) -> Result<()> {
     let mut result = Ok(());
     with_window_state(hwnd, |state| {
-        result = state.set_mascot_animation_delay(hwnd, delay);
+        result = state.set_mascot_animation_deadline(hwnd, deadline);
     });
     result
 }

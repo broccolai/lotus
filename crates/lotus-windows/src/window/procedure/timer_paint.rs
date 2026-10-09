@@ -21,9 +21,19 @@ pub(super) fn dispatch_timer(hwnd: HWND, message: u32, wparam: WPARAM) -> Option
         return Some(LRESULT(0));
     }
     if MASCOT_ANIMATION_TIMER.matches(wparam.0) && is_dock_window(hwnd) {
-        with_window_state(hwnd, |state| state.mascot_animation_delay_ms.set(None));
-        MASCOT_ANIMATION_TIMER.stop(hwnd);
-        push_event(hwnd, DockEvent::MascotAnimationDeadline);
+        with_window_state(hwnd, |state| {
+            // KillTimer cannot remove an already queued WM_TIMER. An old message
+            // may satisfy a current deadline, but must never consume it early.
+            if state
+                .mascot_animation_deadline
+                .get()
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            {
+                state.mascot_animation_deadline.set(None);
+                MASCOT_ANIMATION_TIMER.stop(hwnd);
+                state.push_event(DockEvent::MascotAnimationDeadline);
+            }
+        });
         return Some(LRESULT(0));
     }
     if DOCK_STATUS_TIMER.matches(wparam.0) && is_dock_window(hwnd) {
