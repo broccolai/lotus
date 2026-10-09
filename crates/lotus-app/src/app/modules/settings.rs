@@ -277,16 +277,11 @@ impl ModuleHost {
     }
 
     fn refresh_application_records(&mut self, dock_items: &[DockItem]) {
-        let selected = self.settings.selected_application_id().clone();
         let settings = self.settings.draft().clone();
         let application_catalog = self.applications.snapshot();
         let applications = application_records(&application_catalog, dock_items, &settings);
 
         self.settings.set_applications(applications);
-        if let Some(selected) = selected {
-            self.settings.open_application_manager(&selected);
-        }
-
         self.settings
             .hydrate_application_previews(&application_catalog, dock_items);
     }

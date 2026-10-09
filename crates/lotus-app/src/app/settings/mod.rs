@@ -125,12 +125,6 @@ impl SettingsRuntime {
         self.scene.draft()
     }
 
-    pub(in crate::app) fn selected_application_id(&self) -> Option<String> {
-        self.scene
-            .selected_application()
-            .map(|application| application.id.clone())
-    }
-
     pub(in crate::app) fn set_applications(
         &mut self,
         applications: Vec<lotus_settings::scene::SettingsApplicationRecord>,
