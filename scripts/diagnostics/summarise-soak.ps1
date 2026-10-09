@@ -9,24 +9,24 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 if (-not (Test-Path -LiteralPath $InputPath -PathType Leaf)) { throw "InputPath does not exist: $InputPath" }
-$lines = Get-Content -LiteralPath $InputPath
-$dataLines = $lines | Where-Object { $_ -and -not $_.StartsWith("#") }
+$lines = @(Get-Content -LiteralPath $InputPath)
+$dataLines = @($lines | Where-Object { $_ -and -not $_.StartsWith("#") })
 if ($dataLines.Count -lt 2) { throw "The capture contains no samples." }
 $rows = $dataLines | ConvertFrom-Csv
 $groups = $rows | Group-Object ProcessName
 $summary = foreach ($group in $groups) {
-    $cpu = @($group.Group | Where-Object { $_.CpuPercent -ne "" } | ForEach-Object { [double]$_.CpuPercent })
-    $private = @($group.Group | Where-Object { $_.PrivateBytes -ne "" } | ForEach-Object { [double]$_.PrivateBytes })
-    $handles = @($group.Group | Where-Object { $_.HandleCount -ne "" } | ForEach-Object { [double]$_.HandleCount })
+    $cpu = @($group.Group | Where-Object { -not [string]::IsNullOrWhiteSpace($_.CpuPercent) } | ForEach-Object { [double]$_.CpuPercent })
+    $private = @($group.Group | Where-Object { -not [string]::IsNullOrWhiteSpace($_.PrivateBytes) } | ForEach-Object { [double]$_.PrivateBytes })
+    $handles = @($group.Group | Where-Object { -not [string]::IsNullOrWhiteSpace($_.HandleCount) } | ForEach-Object { [double]$_.HandleCount })
     [pscustomobject]@{
         ProcessName = $group.Name
         Samples = $group.Count
-        CpuAveragePercent = if ($cpu) { [math]::Round(($cpu | Measure-Object -Average).Average, 2) } else { $null }
-        CpuMaximumPercent = if ($cpu) { [math]::Round(($cpu | Measure-Object -Maximum).Maximum, 2) } else { $null }
-        PrivateBytesMinimum = if ($private) { ($private | Measure-Object -Minimum).Minimum } else { $null }
-        PrivateBytesMaximum = if ($private) { ($private | Measure-Object -Maximum).Maximum } else { $null }
-        HandleMinimum = if ($handles) { ($handles | Measure-Object -Minimum).Minimum } else { $null }
-        HandleMaximum = if ($handles) { ($handles | Measure-Object -Maximum).Maximum } else { $null }
+        CpuAveragePercent = if ($cpu.Count -gt 0) { [math]::Round(($cpu | Measure-Object -Average).Average, 2) } else { $null }
+        CpuMaximumPercent = if ($cpu.Count -gt 0) { [math]::Round(($cpu | Measure-Object -Maximum).Maximum, 2) } else { $null }
+        PrivateBytesMinimum = if ($private.Count -gt 0) { ($private | Measure-Object -Minimum).Minimum } else { $null }
+        PrivateBytesMaximum = if ($private.Count -gt 0) { ($private | Measure-Object -Maximum).Maximum } else { $null }
+        HandleMinimum = if ($handles.Count -gt 0) { ($handles | Measure-Object -Minimum).Minimum } else { $null }
+        HandleMaximum = if ($handles.Count -gt 0) { ($handles | Measure-Object -Maximum).Maximum } else { $null }
     }
 }
 
