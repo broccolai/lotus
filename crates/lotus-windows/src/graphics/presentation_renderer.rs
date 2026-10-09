@@ -156,6 +156,13 @@ impl PresentationRenderer {
         }
         let drawing = self.draw_primitives(&presentation.primitives);
         let result = unsafe { self.context.EndDraw(None, None) };
+        // EndDraw must finish the batch and retain precedence for GPU recovery.
+        // Report a simultaneous primitive failure so recovery cannot hide it.
+        if result.is_err()
+            && let Err(error) = &drawing
+        {
+            crate::diagnostics::record_error("graphics.draw_primitives", error);
+        }
         match result {
             Ok(()) => drawing.map(|()| PresentationDrawResult::Complete),
             Err(error) if error.code() == D2DERR_RECREATE_TARGET => {

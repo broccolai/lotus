@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth};
+use lotus_windows::graphics::DeviceState;
 use lotus_windows::responsiveness::{METRICS, TrackerUiPhase};
 use lotus_windows::window::DockEvent;
 use lotus_windows::window_tracker::{WindowTracker, WindowTrackerEvent};
@@ -126,12 +126,7 @@ fn complete_after_graphics_loss<T>(
 ) -> Result<Option<T>, AppError> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(error)
-            if error.mark_graphics_lost(graphics)
-                || graphics.health() == GraphicsDeviceHealth::Lost =>
-        {
-            Ok(None)
-        }
+        Err(error) if error.defer_for_graphics_recovery(graphics) => Ok(None),
         Err(error) => Err(error),
     }
 }

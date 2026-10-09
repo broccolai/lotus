@@ -3,7 +3,7 @@ use lotus_search::command::CommandId;
 use lotus_windows::activation::launch_target;
 use lotus_windows::clipboard::{read_text, write_text};
 use lotus_windows::dialog::show_error;
-use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth};
+use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::DockWindow;
 
 use super::presentation::present_dock_change;
@@ -57,10 +57,7 @@ pub(super) fn drain_search_events_up_to(
         let outcome =
             match auxiliary.handle_launcher_event(event, dock, graphics, dock_model) {
                 Ok(outcome) => outcome,
-                Err(error)
-                    if error.mark_graphics_lost(graphics)
-                        || graphics.health() == GraphicsDeviceHealth::Lost =>
-                {
+                Err(error) if error.defer_for_graphics_recovery(graphics) => {
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -94,12 +91,7 @@ fn paste_search_clipboard(
 
     match auxiliary.paste_into_launcher(&text, dock, graphics) {
         Ok(()) => Ok(()),
-        Err(error)
-            if error.mark_graphics_lost(graphics)
-                || graphics.health() == GraphicsDeviceHealth::Lost =>
-        {
-            Ok(())
-        }
+        Err(error) if error.defer_for_graphics_recovery(graphics) => Ok(()),
         Err(error) => Err(error),
     }
 }

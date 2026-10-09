@@ -49,7 +49,7 @@ use lotus_core::settings::{
 };
 use lotus_windows::activation::ActivationError;
 use lotus_windows::dpi::enable_per_monitor_v2;
-use lotus_windows::graphics::{DeviceState, SurfaceError};
+use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth, SurfaceError};
 use lotus_windows::single_instance::SingleInstance;
 use lotus_windows::startup::{
     self as startup_registration, RestartWaitError, StartupArgsError, StartupMode,
@@ -105,6 +105,22 @@ pub enum AppError {
 }
 
 impl AppError {
+    pub(super) fn defer_for_graphics_recovery(&self, graphics: &mut DeviceState) -> bool {
+        let recoverable = self.is_graphics_recoverable(graphics.health());
+        if recoverable {
+            self.mark_graphics_lost(graphics);
+        }
+        recoverable
+    }
+
+    fn is_graphics_recoverable(&self, health: GraphicsDeviceHealth) -> bool {
+        match self {
+            Self::Surface(SurfaceError::DeviceLost(_)) => true,
+            Self::GraphicsUnavailable => health == GraphicsDeviceHealth::Lost,
+            _ => false,
+        }
+    }
+
     pub(super) fn mark_graphics_lost(&self, graphics: &mut DeviceState) -> bool {
         match self {
             Self::Surface(SurfaceError::DeviceLost(loss)) => {
@@ -113,6 +129,44 @@ impl AppError {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod graphics_error_tests {
+    use super::{AppError, GraphicsDeviceHealth, SurfaceError};
+
+    #[test]
+    fn unavailable_graphics_requires_an_active_recovery() {
+        assert!(
+            AppError::GraphicsUnavailable
+                .is_graphics_recoverable(GraphicsDeviceHealth::Lost)
+        );
+        assert!(
+            !AppError::GraphicsUnavailable
+                .is_graphics_recoverable(GraphicsDeviceHealth::Healthy)
+        );
+    }
+
+    #[test]
+    fn graphics_loss_does_not_hide_scene_or_surface_invariants() {
+        for error in [
+            AppError::InvalidScene,
+            AppError::InvalidLauncherScene,
+            AppError::InvalidSettingsScene,
+            AppError::Surface(SurfaceError::BitmapCacheInvariant),
+            AppError::Surface(SurfaceError::InvalidWindowDpi),
+        ] {
+            assert!(!error.is_graphics_recoverable(GraphicsDeviceHealth::Lost));
+        }
+    }
+
+    #[test]
+    fn graphics_loss_does_not_hide_persistence_worker_failures() {
+        let error = AppError::SettingsPersistenceWorker(std::io::Error::other(
+            "worker startup failed",
+        ));
+        assert!(!error.is_graphics_recoverable(GraphicsDeviceHealth::Lost));
     }
 }
 

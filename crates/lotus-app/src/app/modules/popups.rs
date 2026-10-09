@@ -1,6 +1,6 @@
 use lotus_core::window::{WindowId, WindowInfo};
 use lotus_windows::WindowHandle;
-use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth};
+use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::{DismissReason, PopupAlignment, SignedPoint};
 
 use super::ModuleHost;
@@ -50,9 +50,7 @@ impl ModuleHost {
         let drained = events.len();
         for event in events {
             if let Err(error) = self.switcher.handle_window_event(event, graphics) {
-                if error.mark_graphics_lost(graphics)
-                    || graphics.health() == GraphicsDeviceHealth::Lost
-                {
+                if error.defer_for_graphics_recovery(graphics) {
                     continue;
                 }
                 lotus_windows::diagnostics::record_error("alt_tab.event", &error);

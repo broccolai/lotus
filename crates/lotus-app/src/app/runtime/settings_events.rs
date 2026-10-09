@@ -1,4 +1,4 @@
-use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth};
+use lotus_windows::graphics::DeviceState;
 use lotus_windows::startup::StartupMode;
 use lotus_windows::window_tracker::WindowTracker;
 
@@ -57,9 +57,7 @@ pub(super) fn drain_settings_events_up_to(
         })();
         match result {
             Ok(()) => {}
-            Err(error)
-                if error.mark_graphics_lost(context.graphics)
-                    || context.graphics.health() == GraphicsDeviceHealth::Lost => {}
+            Err(error) if error.defer_for_graphics_recovery(context.graphics) => {}
             Err(error) => return Err(error),
         }
     }
