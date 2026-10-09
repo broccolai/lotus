@@ -120,10 +120,12 @@ impl<Asset: Clone> DockScene<Asset> {
                 };
                 let laid_out = LaidOutItem {
                     source_index: item.source_index,
+                    identity: item.identity.clone(),
                     icon: item.icon.clone(),
                     badge: item.badge,
                     running: item.running,
-                    exiting: item.exiting,
+                    exiting: item.is_exiting(),
+                    exit_started: item.exit_started,
                     bounds: PixelRect::square(
                         cursor.saturating_add(metrics.spacing),
                         icon_top,

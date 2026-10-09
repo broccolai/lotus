@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use lotus_core::application::{
     PinnedApplicationAssignment, RegisteredApplication, WindowApplicationAssignments,
 };
@@ -46,6 +44,7 @@ pub(in crate::app) fn scene_items(
                 source_index,
                 DockIcon::Raster(icon.clone()?),
             );
+            item.set_identity(source.id.as_str());
             let notification_count = count_for_item(
                 source,
                 notifications,
@@ -92,63 +91,6 @@ pub(in crate::app) fn media_item(
             next: EmbeddedIcon::FluentNext,
         },
     }
-}
-
-pub(in crate::app) fn departure_transition(
-    previous_model: &[DockItem],
-    previous_scene: &[SceneDockItem],
-    current_model: &[DockItem],
-    current_scene: &[SceneDockItem],
-) -> Option<Vec<SceneDockItem>> {
-    let current_indices = current_model
-        .iter()
-        .enumerate()
-        .map(|(index, item)| (item.id.as_str(), index))
-        .collect::<HashMap<_, _>>();
-    let mut current_visuals = current_scene.iter().cloned().map(Some).collect::<Vec<_>>();
-    let current_visual_positions = current_scene.iter().enumerate().fold(
-        HashMap::<usize, Vec<usize>>::new(),
-        |mut positions, (position, item)| {
-            positions
-                .entry(item.source_index())
-                .or_default()
-                .push(position);
-            positions
-        },
-    );
-    let mut next_visual_positions = HashMap::<usize, usize>::new();
-    let mut transition = Vec::with_capacity(previous_scene.len().max(current_scene.len()));
-    let mut departing = false;
-
-    for previous in previous_scene {
-        let Some(identity) = previous_model
-            .get(previous.source_index())
-            .map(|item| item.id.as_str())
-        else {
-            continue;
-        };
-        let position = current_indices.get(identity).and_then(|&current_index| {
-            let positions = current_visual_positions.get(&current_index)?;
-            let position_index = next_visual_positions.entry(current_index).or_default();
-            let position = positions.get(*position_index).copied();
-            *position_index = (*position_index).saturating_add(1);
-            position
-        });
-        if let Some(position) = position
-            && current_visuals[position].is_some()
-        {
-            transition.push(current_visuals[position].take().expect("item is present"));
-        } else {
-            let mut exiting = previous.clone();
-            exiting.set_source_index(usize::MAX);
-            exiting.set_exiting(true);
-            transition.push(exiting);
-            departing = true;
-        }
-    }
-
-    transition.extend(current_visuals.into_iter().flatten());
-    departing.then_some(transition)
 }
 
 pub(in crate::app) fn status_items(

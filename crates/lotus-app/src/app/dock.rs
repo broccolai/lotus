@@ -7,7 +7,7 @@ mod status_observation;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use assets::DockAssets;
 use lotus_core::application::{ApplicationKey, PinnedApplicationAssignment};
@@ -25,7 +25,7 @@ use lotus_windows::WindowHandle;
 use lotus_windows::icon_hydrator::{DockIconClient, HydratedDockIcon};
 use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 use mascot::Mascot;
-use projection::{departure_transition, projected_items};
+use projection::projected_items;
 pub(super) use projection::{dock_anchor, metrics, popup_overlap, status_popup_center};
 pub(super) use status_observation::{docked_status_items, status_items};
 
@@ -39,7 +39,6 @@ use crate::app::visuals::{
 };
 
 const NATIVE_ICON_SAMPLE_SCALE: u32 = 2;
-const EXIT_DURATION: Duration = Duration::from_millis(80);
 
 pub(super) use lotus_dock::interaction::{DockInteractionIntent, DockInteractionOutcome};
 
@@ -50,8 +49,6 @@ pub(super) struct DockRuntime {
     assets: DockAssets,
     notifications: Vec<NotificationSource>,
     interaction: DockInteraction,
-    pending_items: Option<Vec<SceneDockItem>>,
-    exit_deadline: Option<Instant>,
     media: Option<MediaItem>,
     recent_windows: HashMap<String, Vec<TrackedWindowKey>>,
     transient_unpinned: HashMap<ApplicationKey, (usize, DockItem)>,
@@ -91,8 +88,6 @@ impl DockRuntime {
             assets: DockAssets::default(),
             notifications: Vec::new(),
             interaction: DockInteraction::new(drag_threshold),
-            pending_items: None,
-            exit_deadline: None,
             media: None,
             recent_windows: HashMap::new(),
             transient_unpinned: HashMap::new(),
@@ -131,8 +126,6 @@ impl DockRuntime {
         applications: Arc<ApplicationView>,
     ) {
         self.applications = applications;
-        let previous_model = self.model.items().to_vec();
-        let previous_scene = self.scene.items().to_vec();
         let mut items = self.projected_items(windows);
         self.merge_transient_unpinned(&mut items, windows);
         if self
@@ -144,20 +137,7 @@ impl DockRuntime {
         self.model.rebuild(items);
         self.retain_current_window_icons();
         let final_items = self.scene_items();
-        if let Some(transition) = departure_transition(
-            &previous_model,
-            &previous_scene,
-            self.model.items(),
-            &final_items,
-        ) {
-            self.scene.replace_items(transition);
-            self.pending_items = Some(final_items);
-            self.exit_deadline = Some(Instant::now() + EXIT_DURATION);
-        } else {
-            self.scene.replace_items(final_items);
-            self.pending_items = None;
-            self.exit_deadline = None;
-        }
+        self.scene.transition_items(final_items, Instant::now());
         self.mark_changed();
         self.request_native_window_icons();
     }
@@ -216,9 +196,11 @@ impl DockRuntime {
     pub(super) fn refresh_scene_items(&mut self) {
         self.retain_current_window_icons();
         let scene_items = self.scene_items();
-        self.scene.replace_items(scene_items);
-        self.pending_items = None;
-        self.exit_deadline = None;
+        if self.model.settings().show_app_dock && self.scene.has_departures() {
+            self.scene.transition_items(scene_items, Instant::now());
+        } else {
+            self.scene.replace_items(scene_items);
+        }
         self.mark_changed();
         self.request_native_window_icons();
     }
@@ -253,13 +235,9 @@ impl DockRuntime {
     }
 
     pub(super) fn advance_departure(&mut self, now: Instant) -> bool {
-        if self.exit_deadline.is_none_or(|deadline| now < deadline) {
+        if !self.scene.advance_departure(now) {
             return false;
         }
-        if let Some(items) = self.pending_items.take() {
-            self.scene.replace_items(items);
-        }
-        self.exit_deadline = None;
         self.mark_changed();
         true
     }
@@ -285,17 +263,25 @@ impl DockRuntime {
         target: MonitorReplicaTarget,
         settings: &DockSettings,
     ) -> Result<MonitorReplicaInput, AppError> {
-        let mut scene = Self::configured_scene(target.dpi, settings, metrics(settings)?)
-            .ok_or(AppError::InvalidScene)?;
+        if target.dpi == 0 {
+            return Err(AppError::InvalidScene);
+        }
+        let mut scene = self.scene.clone();
+        scene.set_dpi(target.dpi);
+        scene.set_hovered(None);
+        scene.set_pressed(None);
+        scene.cancel_drag();
         scene.set_mascot(self.mascot.icon());
         scene.replace_status_items(docked_status_items(settings, target.owner));
         if settings.show_media_controls && settings.media_zone == settings.dock_zone {
             scene.replace_media(self.media.clone());
+        } else {
+            scene.replace_media(None);
         }
         let icon_size = scene
             .icon_size_pixels()
             .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
-        scene.replace_items(self.scene_items_at_size(icon_size));
+        scene.transition_items(self.scene_items_at_size(icon_size), Instant::now());
         Ok(MonitorReplicaInput {
             owner: target.owner,
             scene,
@@ -352,7 +338,7 @@ impl DockRuntime {
         &mut self,
     ) -> (lotus_ui::presentation::Presentation<EmbeddedIcon>, bool) {
         let size = self.scene.desired_size();
-        let departure_pending = self.exit_deadline.is_some();
+        let departure_pending = self.scene.has_departures();
         let (presentation, needs_animation) =
             self.presenter
                 .present(&self.scene, size.width(), size.height());
