@@ -47,20 +47,36 @@ impl ModuleHost {
         source_index: usize,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        let Some(record) = application_icon_manager_record(dock_model, source_index) else {
+        let icon = dock_model.application_icon_preview(source_index);
+        let Some(item) = dock_model.item(source_index) else {
             return Ok(());
         };
-        let identity = record.id.clone();
         let application_catalog = self.applications.snapshot();
+        let mut record = application_catalog
+            .application_index_for_key(&item.application_key)
+            .and_then(|index| application_catalog.applications.get(index))
+            .map_or_else(
+                || SettingsApplicationRecord::from_dock(item, dock_model.settings()),
+                |application| {
+                    SettingsApplicationRecord::from_registered(
+                        application,
+                        dock_model.settings(),
+                    )
+                },
+            );
+        record.icon = icon;
+        let identity = record.id.clone();
         let mut applications = application_records(
             &application_catalog,
             dock_model.items(),
             dock_model.settings(),
         );
-        if !applications
-            .iter()
-            .any(|application| application.id == identity)
+        if let Some(application) = applications
+            .iter_mut()
+            .find(|application| application.id.eq_ignore_ascii_case(&identity))
         {
+            application.icon = record.icon;
+        } else {
             applications.push(record);
         }
 
@@ -295,29 +311,4 @@ impl ModuleHost {
         self.settings
             .hydrate_application_previews(&application_catalog, dock_items);
     }
-}
-
-fn application_icon_manager_record(
-    dock_model: &mut DockRuntime,
-    source_index: usize,
-) -> Option<SettingsApplicationRecord> {
-    let icon = dock_model.application_icon_preview(source_index);
-    let item = dock_model.item(source_index)?;
-    let custom = dock_model
-        .settings()
-        .application_icon_override_for(&item.application_identity());
-    let id = custom.map_or_else(|| item.id.clone(), |override_| override_.id.clone());
-    Some(SettingsApplicationRecord {
-        id: id.clone(),
-        name: item.display_name.clone(),
-        icon,
-        app_user_model_id: item.app_user_model_id.clone(),
-        match_executables: std::path::Path::new(&item.executable_path)
-            .file_name()
-            .and_then(|name| name.to_str().map(str::to_owned))
-            .into_iter()
-            .collect(),
-        customized: custom.is_some(),
-        missing_icon: false,
-    })
 }

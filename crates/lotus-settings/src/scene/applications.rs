@@ -1,9 +1,59 @@
+use lotus_core::application::{
+    ApplicationIdentity, RegisteredApplication, is_shared_host_executable,
+    normalized_executable_name,
+};
+use lotus_core::dock::DockItem;
 use lotus_ui::icon::RasterIcon;
 
 use super::{
     ApplicationIconOverride, DockSettings, SettingsApplicationRecord, SettingsControl,
     SettingsPage, SettingsScene,
 };
+
+impl SettingsApplicationRecord {
+    pub fn from_registered(
+        application: &RegisteredApplication,
+        settings: &DockSettings,
+    ) -> Self {
+        Self {
+            id: application.id.clone(),
+            name: application.name.clone(),
+            icon: None,
+            app_user_model_id: application.app_user_model_id.clone(),
+            match_executables: application.executable_aliases.clone(),
+            customized: settings
+                .application_icon_override_for(&application.application_identity())
+                .is_some(),
+            missing_icon: false,
+        }
+    }
+
+    pub fn from_dock(item: &DockItem, settings: &DockSettings) -> Self {
+        Self {
+            id: item.id.clone(),
+            name: item.display_name.clone(),
+            icon: None,
+            app_user_model_id: item.app_user_model_id.clone(),
+            match_executables: normalized_executable_name(&item.executable_path)
+                .filter(|name| !is_shared_host_executable(name))
+                .into_iter()
+                .collect(),
+            customized: settings
+                .application_icon_override_for(&item.application_identity())
+                .is_some(),
+            missing_icon: false,
+        }
+    }
+
+    pub fn application_identity(&self) -> ApplicationIdentity {
+        ApplicationIdentity::new(
+            self.app_user_model_id.as_deref(),
+            Some(&self.id),
+            None,
+            self.match_executables.iter().map(String::as_str),
+        )
+    }
+}
 
 impl SettingsScene {
     pub fn applications(&self) -> &[SettingsApplicationRecord] {

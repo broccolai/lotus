@@ -625,13 +625,20 @@ impl SettingsScene {
         &mut self,
         mut override_: ApplicationIconOverride,
     ) {
-        if let Some(existing) = self
-            .draft
-            .draft
-            .application_icon_overrides
-            .iter_mut()
-            .find(|existing| existing.id.eq_ignore_ascii_case(&override_.id))
+        let identity = override_.application_identity();
+        if let Some(existing) =
+            self.draft
+                .draft
+                .application_icon_overrides
+                .iter_mut()
+                .find(|existing| {
+                    existing.id.eq_ignore_ascii_case(&override_.id)
+                        || existing.matches_identity(&identity)
+                })
         {
+            // Keep persistence identity and extension fields when the UI row
+            // uses a newer catalog identity for the same application.
+            override_.id.clone_from(&existing.id);
             for (name, value) in std::mem::take(&mut existing.extra_fields) {
                 override_.extra_fields.entry(name).or_insert(value);
             }
@@ -641,10 +648,20 @@ impl SettingsScene {
         }
     }
     pub fn reset_application_icon_override(&mut self, id: &str) {
+        let identity = self
+            .applications
+            .iter()
+            .find(|application| application.id.eq_ignore_ascii_case(id))
+            .map(super::SettingsApplicationRecord::application_identity);
         self.draft
             .draft
             .application_icon_overrides
-            .retain(|override_| !override_.id.eq_ignore_ascii_case(id));
+            .retain(|override_| {
+                !override_.id.eq_ignore_ascii_case(id)
+                    && identity
+                        .as_ref()
+                        .is_none_or(|identity| !override_.matches_identity(identity))
+            });
     }
     pub fn set_background_color(&mut self, color: String) {
         self.draft.set_background_color(color);

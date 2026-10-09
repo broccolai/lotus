@@ -1,4 +1,8 @@
-use lotus_core::settings::DockSettings;
+use lotus_core::application::{
+    ApplicationKey, ApplicationPresentationIcon, LaunchSpec, RegisteredApplication,
+};
+use lotus_core::dock::DockItem;
+use lotus_core::settings::{ApplicationIconOverride, DockSettings};
 use lotus_settings::scene::{
     SettingsAction, SettingsApplicationRecord, SettingsControl, SettingsKey, SettingsScene,
 };
@@ -13,6 +17,120 @@ fn record(id: &str, name: &str) -> SettingsApplicationRecord {
         customized: false,
         missing_icon: false,
     }
+}
+
+fn override_for(id: &str, registered_id: &str) -> ApplicationIconOverride {
+    ApplicationIconOverride {
+        id: id.into(),
+        app_user_model_id: Some(registered_id.into()),
+        match_executables: vec!["browser.exe".into()],
+        image_path: "custom.png".into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn registered_rows_keep_catalog_identity_when_the_override_uses_an_old_id() {
+    let application = RegisteredApplication {
+        key: ApplicationKey::Registered("Browser.Profile".into()),
+        id: "catalog-browser".into(),
+        name: "Browser".into(),
+        launch: LaunchSpec::new("browser.exe", None).unwrap(),
+        launch_aliases: Vec::new(),
+        icon_source: "browser.exe".into(),
+        app_user_model_id: Some("Browser.Profile".into()),
+        canonical_executables: vec!["browser.exe".into()],
+        executable_aliases: vec!["browser.exe".into()],
+        provider_keys: Vec::new(),
+        is_host_app: false,
+    };
+    let settings = DockSettings {
+        application_icon_overrides: vec![override_for("legacy-browser", "Browser.Profile")],
+        ..Default::default()
+    };
+    let row = SettingsApplicationRecord::from_registered(&application, &settings);
+    assert_eq!(row.id, application.id);
+    assert!(row.customized);
+    assert!(
+        row.application_identity()
+            .match_strength(&application.application_identity())
+            .is_match()
+    );
+}
+
+#[test]
+fn resetting_a_canonical_row_removes_its_legacy_override_only() {
+    let settings = DockSettings {
+        application_icon_overrides: vec![
+            override_for("legacy-browser", "Browser.Profile"),
+            override_for("other-profile", "Browser.Other"),
+        ],
+        ..Default::default()
+    };
+    let mut scene = SettingsScene::new(96, settings, false).unwrap();
+    let mut row = record("catalog-browser", "Browser");
+    row.app_user_model_id = Some("Browser.Profile".into());
+    row.match_executables = vec!["browser.exe".into()];
+    row.customized = true;
+    scene.set_applications(vec![row]);
+    scene.reset_application_icon_override("catalog-browser");
+    assert_eq!(scene.draft().application_icon_overrides.len(), 1);
+    assert_eq!(
+        scene.draft().application_icon_overrides[0].id,
+        "other-profile"
+    );
+}
+
+#[test]
+fn changing_an_icon_through_a_new_row_id_preserves_saved_identity_and_extensions() {
+    let mut old = override_for("legacy-browser", "Browser.Profile");
+    old.extra_fields
+        .insert("futureField".into(), "retained".into());
+    let settings = DockSettings {
+        application_icon_overrides: vec![old.clone()],
+        ..Default::default()
+    };
+    let mut scene = SettingsScene::new(96, settings, false).unwrap();
+    let mut replacement = override_for("catalog-browser", "Browser.Profile");
+    replacement.image_path = "new.png".into();
+    scene.set_application_icon_override(replacement);
+    let overrides = &scene.draft().application_icon_overrides;
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(overrides[0].id, old.id);
+    assert_eq!(overrides[0].image_path, "new.png");
+    assert_eq!(overrides[0].extra_fields, old.extra_fields);
+}
+
+#[test]
+fn dock_rows_use_dock_identity_and_exclude_shared_host_aliases() {
+    let mut item = DockItem {
+        application_key: ApplicationKey::Registered("Browser.Profile".into()),
+        id: "dock-browser".into(),
+        display_name: "Browser".into(),
+        launch_target: "browser.exe".into(),
+        arguments: None,
+        executable_path: r"C:\Apps\Browser.exe".into(),
+        icon_source: "browser.exe".into(),
+        presentation_icon: ApplicationPresentationIcon::Source("browser.exe".into()),
+        app_user_model_id: Some("Browser.Profile".into()),
+        is_pinned: true,
+        pin_eligible: true,
+        pin_source: None,
+        windows: Vec::new(),
+    };
+    let settings = DockSettings {
+        application_icon_overrides: vec![override_for("legacy-browser", "Browser.Profile")],
+        ..Default::default()
+    };
+    let row = SettingsApplicationRecord::from_dock(&item, &settings);
+    assert_eq!(row.id, item.id);
+    assert_eq!(row.match_executables, ["browser.exe"]);
+    assert!(row.customized);
+    item.executable_path = r"C:\Windows\System32\ApplicationFrameHost.exe".into();
+    assert_eq!(
+        SettingsApplicationRecord::from_dock(&item, &settings).match_executables,
+        Vec::<String>::new()
+    );
 }
 
 fn scene() -> SettingsScene {

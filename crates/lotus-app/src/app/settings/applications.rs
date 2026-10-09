@@ -1,9 +1,5 @@
-use std::path::Path;
 use std::time::Instant;
 
-use lotus_core::application::{
-    ApplicationIdentity, RegisteredApplication, is_shared_host_executable,
-};
 use lotus_core::dock::DockItem;
 use lotus_core::settings::DockSettings;
 use lotus_settings::scene::{SettingsApplicationRecord, SettingsControl};
@@ -23,7 +19,9 @@ pub(in crate::app) fn application_records(
     let mut applications = snapshot
         .applications
         .iter()
-        .map(|application| registered_record(application, settings))
+        .map(|application| {
+            SettingsApplicationRecord::from_registered(application, settings)
+        })
         .collect::<Vec<_>>();
     applications.extend(
         dock_items
@@ -34,7 +32,7 @@ pub(in crate::app) fn application_records(
                     .application_index_for_key(&item.application_key)
                     .is_none()
             })
-            .map(|item| dock_record(item, settings)),
+            .map(|item| SettingsApplicationRecord::from_dock(item, settings)),
     );
 
     applications.sort_by_cached_key(|application| {
@@ -131,56 +129,4 @@ fn visible_application_ids(runtime: &SettingsRuntime) -> Vec<String> {
     }
 
     ids
-}
-
-fn registered_record(
-    application: &RegisteredApplication,
-    settings: &DockSettings,
-) -> SettingsApplicationRecord {
-    settings_record(
-        application.id.clone(),
-        application.name.clone(),
-        application.app_user_model_id.clone(),
-        application.executable_aliases.clone(),
-        &application.application_identity(),
-        settings,
-    )
-}
-
-fn dock_record(item: &DockItem, settings: &DockSettings) -> SettingsApplicationRecord {
-    let match_executables = Path::new(&item.executable_path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !is_shared_host_executable(name))
-        .map(str::to_owned)
-        .into_iter()
-        .collect();
-    settings_record(
-        item.id.clone(),
-        item.display_name.clone(),
-        item.app_user_model_id.clone(),
-        match_executables,
-        &item.application_identity(),
-        settings,
-    )
-}
-
-fn settings_record(
-    id: String,
-    name: String,
-    app_user_model_id: Option<String>,
-    match_executables: Vec<String>,
-    identity: &ApplicationIdentity,
-    settings: &DockSettings,
-) -> SettingsApplicationRecord {
-    let custom = settings.application_icon_override_for(identity);
-    SettingsApplicationRecord {
-        id,
-        name,
-        icon: None,
-        app_user_model_id,
-        match_executables,
-        customized: custom.is_some(),
-        missing_icon: false,
-    }
 }
