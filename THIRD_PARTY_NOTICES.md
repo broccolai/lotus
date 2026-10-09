@@ -14,7 +14,8 @@ The Lotus setup wordmark uses Fraunces from Google Fonts.
 
 Copyright 2020 The Fraunces Project Authors.
 
-Licensed under the SIL Open Font License, Version 1.1. The complete license is included at
+Licensed under the SIL Open Font License, Version 1.1. Distributed builds include the complete
+license at `licenses/Fraunces-OFL.txt`; the source copy is
 `crates/lotus-windows/assets/fonts/OFL.txt`.
 
 ## MinHook
