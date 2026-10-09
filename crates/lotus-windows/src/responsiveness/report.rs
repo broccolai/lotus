@@ -393,10 +393,6 @@ impl ResponsivenessSnapshot {
                 self.application.resolution_unregistered,
             ),
             (
-                "application_resolution_prevented",
-                self.application.resolution_prevented,
-            ),
-            (
                 "application_resolution_total_us",
                 self.application.resolution_total_us,
             ),
