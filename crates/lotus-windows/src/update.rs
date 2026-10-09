@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
 use crate::messages::UPDATE_WAKE as UPDATE_WAKE_MESSAGE;
-use crate::startup::{RestartWaitOutcome, parse_startup_args, wait_for_restart_source};
+use crate::startup::{parse_startup_args, wait_for_restart_source};
 
 const INSTALL_UPDATE_ARGUMENT: &str = "--install-update";
 const UPDATE_HELPER_NAME: &str = "lotus-update-helper.exe";
@@ -228,7 +228,7 @@ pub fn run_helper_if_requested() -> Result<bool, UpdateInstallError> {
         let _ = relaunch_source(&journal);
         return Err(error);
     }
-    match run_installer(&installer) {
+    match run_installer(&installer).and_then(|()| relaunch_installed(&journal)) {
         Ok(()) => Ok(true),
         Err(error) => {
             recover_failed_update(&journal, &error.to_string())?;
@@ -441,7 +441,7 @@ fn run_installer(installer: &Path) -> Result<(), UpdateInstallError> {
         .arg("/VERYSILENT")
         .arg("/SUPPRESSMSGBOXES")
         .arg("/NORESTART")
-        .arg("/RESTARTLOTUS=1")
+        .arg("/RESTARTLOTUS=0")
         .status()
         .map_err(UpdateInstallError::LaunchInstaller)?;
     if status.success() {
@@ -463,15 +463,40 @@ fn recover_failed_update(
     journal_result
 }
 fn relaunch_source(journal: &UpdateJournal) -> Result<(), UpdateInstallError> {
-    Command::new(&journal.source_executable)
+    restart_command(
+        &journal.source_executable,
+        &journal.staging_directory,
+        false,
+    )
+    .spawn()
+    .map_err(UpdateInstallError::LaunchSource)?;
+    Ok(())
+}
+fn relaunch_installed(journal: &UpdateJournal) -> Result<(), UpdateInstallError> {
+    let executable = installer_executable_from_metadata()
+        .ok_or(UpdateInstallError::InvalidInstallDirectory)?;
+    restart_command(&executable, &journal.staging_directory, true)
+        .spawn()
+        .map_err(UpdateInstallError::LaunchInstalled)?;
+    Ok(())
+}
+fn restart_command(
+    executable: &Path,
+    staging_directory: &Path,
+    post_install_health: bool,
+) -> Command {
+    let mut command = Command::new(executable);
+    // The helper owns a running executable inside staging until this process exits.
+    command
         .arg("--restart-after")
         .arg(std::process::id().to_string())
         .arg("--cleanup-update")
-        .arg(&journal.staging_directory)
-        .arg("--open-settings")
-        .spawn()
-        .map_err(UpdateInstallError::LaunchSource)?;
-    Ok(())
+        .arg(staging_directory)
+        .arg("--open-settings");
+    if post_install_health {
+        command.arg("--post-install-health");
+    }
+    command
 }
 fn abandon_prepared_update(journal: &UpdateJournal, diagnostic: &str) {
     if let Err(error) = fail_journal(journal, diagnostic) {
@@ -496,17 +521,9 @@ fn fail_journal(
     write_journal(&failed)
 }
 fn wait_for_update_source(restart_after: Option<u32>) -> Result<(), UpdateInstallError> {
-    let Some(process_id) = restart_after else {
-        return Ok(());
-    };
-    match wait_for_restart_source(Some(process_id))
-        .map_err(UpdateInstallError::RestartWait)?
-    {
-        RestartWaitOutcome::TimedOut => {
-            Err(UpdateInstallError::RestartTimedOut { process_id })
-        }
-        _ => Ok(()),
-    }
+    wait_for_restart_source(restart_after)
+        .map(|_| ())
+        .map_err(UpdateInstallError::RestartWait)
 }
 fn helper_target(
     arguments: &[OsString],
@@ -806,8 +823,6 @@ pub enum UpdateInstallError {
     StartupArguments(#[source] crate::startup::StartupArgsError),
     #[error("the update helper could not wait for Lotus: {0}")]
     RestartWait(#[source] crate::startup::RestartWaitError),
-    #[error("Lotus did not exit before the update timeout (process {process_id})")]
-    RestartTimedOut { process_id: u32 },
     #[error("Lotus could not stage its update helper: {0}")]
     CopyHelper(#[source] std::io::Error),
     #[error("Lotus could not launch its update helper: {0}")]
@@ -831,6 +846,8 @@ pub enum UpdateInstallError {
     InstallerExit(Option<i32>),
     #[error("Lotus could not relaunch its pre-update executable: {0}")]
     LaunchSource(#[source] std::io::Error),
+    #[error("Lotus could not launch its installed executable: {0}")]
+    LaunchInstalled(#[source] std::io::Error),
     #[error("refusing to clean an invalid update path: {0}")]
     InvalidCleanupPath(PathBuf),
     #[error("Lotus could not remove its staged update: {0}")]
@@ -857,4 +874,46 @@ pub enum UpdateInstallError {
     JournalBusy,
     #[error("Lotus could not start its runtime-readiness writer: {0}")]
     RuntimeReadinessThread(#[source] std::io::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_restart_waits_for_helper_before_cleanup_and_health() {
+        let executable = Path::new("installed/lotus.exe");
+        let staging = Path::new("temporary/lotus-update-1");
+        let command = restart_command(executable, staging, true);
+        assert_eq!(command.get_program(), executable.as_os_str());
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                OsStr::new("--restart-after"),
+                OsStr::new(&std::process::id().to_string()),
+                OsStr::new("--cleanup-update"),
+                staging.as_os_str(),
+                OsStr::new("--open-settings"),
+                OsStr::new("--post-install-health"),
+            ],
+        );
+    }
+
+    #[test]
+    fn failed_restart_preserves_source_and_omits_install_health() {
+        let executable = Path::new("portable/lotus.exe");
+        let staging = Path::new("temporary/lotus-update-1");
+        let command = restart_command(executable, staging, false);
+        assert_eq!(command.get_program(), executable.as_os_str());
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                OsStr::new("--restart-after"),
+                OsStr::new(&std::process::id().to_string()),
+                OsStr::new("--cleanup-update"),
+                staging.as_os_str(),
+                OsStr::new("--open-settings"),
+            ],
+        );
+    }
 }
