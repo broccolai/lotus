@@ -6,9 +6,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW,
-    HWND_BOTTOM, HWND_TOPMOST, IsWindowVisible, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    GetWindowRect, HWND_BOTTOM, HWND_TOPMOST, IsWindowVisible, SET_WINDOW_POS_FLAGS,
+    SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -131,6 +131,15 @@ impl<State> NativeWindow<State> {
             u32::try_from(bounds.right - bounds.left).unwrap_or_default(),
             u32::try_from(bounds.bottom - bounds.top).unwrap_or_default(),
         ))
+    }
+
+    pub fn matches_placement(&self, x: i32, y: i32, width: i32, height: i32) -> bool {
+        let mut bounds = RECT::default();
+        unsafe { GetWindowRect(self.hwnd, &raw mut bounds) }.is_ok()
+            && bounds.left == x
+            && bounds.top == y
+            && bounds.right.saturating_sub(bounds.left) == width
+            && bounds.bottom.saturating_sub(bounds.top) == height
     }
 
     pub fn place_topmost(

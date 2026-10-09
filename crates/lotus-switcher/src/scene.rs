@@ -113,7 +113,8 @@ impl<Asset> SwitcherScene<Asset> {
         true
     }
 
-    pub fn preserve_pointer_state_from(&mut self, previous: &Self) {
+    /// Retain pointer state and report whether queued input has identical targets.
+    pub fn preserve_pointer_state_from(&mut self, previous: &Self) -> bool {
         self.hovered = previous.hovered.filter(|target| {
             self.dpi == previous.dpi
                 && previous.hit_bounds(*target).is_some()
@@ -125,6 +126,14 @@ impl<Asset> SwitcherScene<Asset> {
                 && self.hit_bounds(SwitcherHitTarget::Close(pressed.window))
                     == Some(pressed.bounds)
         });
+        self.dpi == previous.dpi
+            && self.available_size == previous.available_size
+            && self.visible_range() == previous.visible_range()
+            && self
+                .items
+                .iter()
+                .map(|item| item.key)
+                .eq(previous.items.iter().map(|item| item.key))
     }
 
     fn hit_bounds(&self, target: SwitcherHitTarget) -> Option<PhysicalRect> {

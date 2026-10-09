@@ -107,7 +107,7 @@ impl SwitcherRuntime {
         self.session = Some(session);
         self.assets.next_generation();
         self.rebuild_scene(self.window.dpi())?;
-        self.show_centered_for_scene(foreground)?;
+        self.show_centered_for_scene(foreground, false)?;
         self.ensure_surface(graphics)?;
         self.request_visible_icons();
         self.invalidate();
@@ -178,24 +178,32 @@ impl SwitcherRuntime {
 
     fn refresh_scene(&mut self, graphics: &mut DeviceState) -> Result<(), AppError> {
         self.assets.next_generation();
-        self.rebuild_scene(self.window.dpi())?;
-        self.recenter_visible_window()?;
+        let preserve_input = self.rebuild_scene(self.window.dpi())?;
+        self.recenter_visible_window(preserve_input)?;
         self.ensure_surface(graphics)?;
         self.request_visible_icons();
         self.invalidate();
         Ok(())
     }
 
-    fn recenter_visible_window(&mut self) -> Result<(), AppError> {
+    fn recenter_visible_window(&mut self, preserve_input: bool) -> Result<(), AppError> {
         let foreground = lotus_windows::activation::foreground_window();
-        self.show_centered_for_scene(foreground)
+        self.show_centered_for_scene(foreground, preserve_input)
     }
 
     fn show_centered_for_scene(
         &mut self,
         foreground: Option<lotus_core::window::WindowId>,
+        mut preserve_input: bool,
     ) -> Result<(), AppError> {
-        let placement = SwitcherPlacement::for_window(foreground)?;
+        if !preserve_input {
+            self.window.invalidate_input();
+        }
+        let placement = SwitcherPlacement::for_window(foreground).inspect_err(|_| {
+            if preserve_input {
+                self.window.invalidate_input();
+            }
+        })?;
         let current_dpi = self
             .scene
             .as_ref()
@@ -203,11 +211,17 @@ impl SwitcherRuntime {
             .dpi();
         if placement.dpi() != current_dpi {
             self.rebuild_scene(placement.dpi())?;
+            preserve_input = false;
         }
         let scene = self.scene.as_mut().ok_or(AppError::InvalidSwitcherScene)?;
-        scene.set_available_size(Some(placement.maximum_size()));
-        self.window
-            .show_centered(&placement, scene.desired_size())?;
+        preserve_input &= !scene.set_available_size(Some(placement.maximum_size()));
+        if preserve_input {
+            self.window
+                .refresh_centered(&placement, scene.desired_size())?;
+        } else {
+            self.window
+                .show_centered(&placement, scene.desired_size())?;
+        }
         Ok(())
     }
 
@@ -359,7 +373,7 @@ impl SwitcherRuntime {
             SwitcherEvent::DpiChanged { dpi } => {
                 self.rebuild_scene(dpi)?;
                 if self.scene.is_some() {
-                    self.recenter_visible_window()?;
+                    self.recenter_visible_window(false)?;
                     self.ensure_surface(graphics)?;
                 }
                 self.request_visible_icons();
@@ -370,9 +384,9 @@ impl SwitcherRuntime {
         Ok(())
     }
 
-    pub(super) fn rebuild_scene(&mut self, dpi: u32) -> Result<(), AppError> {
+    pub(super) fn rebuild_scene(&mut self, dpi: u32) -> Result<bool, AppError> {
         let Some(session) = &self.session else {
-            return Ok(());
+            return Ok(false);
         };
         let pixel_size = sampled_icon_size(dpi);
         let items = session
@@ -397,18 +411,19 @@ impl SwitcherRuntime {
             })
             .collect();
         let mut next = SwitcherScene::new(dpi, items, session.selected_index());
+        let mut preserve_input = false;
         if let Some(scene) = &mut next {
             let _ = scene.set_theme(self.theme.clone());
             if let Some(previous) = &self.scene {
                 scene.set_available_size(previous.available_size());
-                scene.preserve_pointer_state_from(previous);
+                preserve_input = scene.preserve_pointer_state_from(previous);
             }
         }
         self.scene = next;
         if self.scene.is_none() {
             return Err(AppError::InvalidSwitcherScene);
         }
-        Ok(())
+        Ok(preserve_input)
     }
 
     pub(super) fn apply_settings(

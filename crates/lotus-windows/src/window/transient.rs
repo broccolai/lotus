@@ -33,6 +33,20 @@ impl TransientWindow {
         self.native.dpi().dpi()
     }
 
+    pub(super) fn is_visible(&self) -> bool {
+        self.native.is_visible()
+    }
+
+    pub(super) fn matches_placement(
+        &self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> bool {
+        self.native.matches_placement(x, y, width, height)
+    }
+
     pub(super) fn prepare_topmost(
         &mut self,
         x: i32,

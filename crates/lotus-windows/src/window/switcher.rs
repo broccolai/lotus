@@ -11,7 +11,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::procedure::{SwitcherEvent, WindowClass};
 use crate::NativeError;
 use crate::platform::windows::backdrop;
-use crate::platform::windows::display::{Display, nearest_display, primary_display};
+use crate::platform::windows::display::{
+    Display, ScreenArea, nearest_display, primary_display,
+};
 use crate::platform::windows::interaction::PointerCursor;
 use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
 use crate::window::procedure::WindowState;
@@ -53,6 +55,18 @@ impl SwitcherPlacement {
             display,
             maximum_size,
         })
+    }
+
+    fn bounds_for(&self, size: NonZeroPhysicalSize) -> ScreenArea {
+        let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
+        let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
+        let (x, y) = self.display.work_area.centered_origin(width, height);
+        ScreenArea {
+            left: x,
+            top: y,
+            right: x.saturating_add(width),
+            bottom: y.saturating_add(height),
+        }
     }
 
     pub const fn dpi(&self) -> u32 {
@@ -101,13 +115,41 @@ impl SwitcherWindow {
         placement: &SwitcherPlacement,
         size: NonZeroPhysicalSize,
     ) -> Result<()> {
-        let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
-        let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
-        let (x, y) = placement.display.work_area.centered_origin(width, height);
-        self.window
-            .prepare_and_show_topmost_inactive(x, y, width, height)?;
+        let bounds = placement.bounds_for(size);
+        self.window.prepare_and_show_topmost_inactive(
+            bounds.left,
+            bounds.top,
+            bounds.width(),
+            bounds.height(),
+        )?;
         super::procedure::apply_rounded_region(self.window.hwnd(), 0);
         Ok(())
+    }
+
+    /// Retain queued input for an unchanged scene only while native geometry and
+    /// DPI also match. Changed placement uses the complete preparation fence.
+    pub fn refresh_centered(
+        &mut self,
+        placement: &SwitcherPlacement,
+        size: NonZeroPhysicalSize,
+    ) -> Result<()> {
+        let bounds = placement.bounds_for(size);
+        if self.window.is_visible()
+            && self.window.dpi() == placement.dpi()
+            && self.window.matches_placement(
+                bounds.left,
+                bounds.top,
+                bounds.width(),
+                bounds.height(),
+            )
+        {
+            return Ok(());
+        }
+        self.show_centered(placement, size)
+    }
+
+    pub fn invalidate_input(&self) {
+        self.window.state().advance_interaction();
     }
 
     pub fn hide(&mut self) {

@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use lotus_ui::geometry::NonZeroPhysicalSize;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::NativeError;
@@ -103,7 +103,12 @@ impl ContextMenuWindow {
         };
         if preserve_input
             && self.window.dpi() == placement.dpi
-            && self.matches_placement(&placement)
+            && self.window.matches_placement(
+                placement.x,
+                placement.y,
+                placement.width,
+                placement.height,
+            )
         {
             return Ok(placement.dpi);
         }
@@ -117,15 +122,6 @@ impl ContextMenuWindow {
             placement.height,
         )?;
         Ok(placement.dpi)
-    }
-
-    fn matches_placement(&self, placement: &PopupPlacement) -> bool {
-        let mut bounds = RECT::default();
-        unsafe { GetWindowRect(self.window.hwnd(), &raw mut bounds) }.is_ok()
-            && bounds.left == placement.x
-            && bounds.top == placement.y
-            && bounds.right.saturating_sub(bounds.left) == placement.width
-            && bounds.bottom.saturating_sub(bounds.top) == placement.height
     }
 
     pub fn show(&mut self) {

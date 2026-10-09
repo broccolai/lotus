@@ -271,3 +271,55 @@ fn dpi_and_work_area_changes_cancel_a_press_even_when_later_restored() {
         assert_eq!(scene.pointer_release(point.0, point.1), None);
     }
 }
+
+#[test]
+fn queued_input_survives_presentation_and_selection_within_the_same_viewport() {
+    let previous = scene(1..=12, 0);
+    let items = (1..=12)
+        .map(|id| SwitcherItem {
+            key: key(id),
+            title: format!("Changed title {id}"),
+            icon: Some(()),
+        })
+        .collect();
+    let mut refreshed = SwitcherScene::new(96, items, 1).unwrap();
+    assert!(refreshed.preserve_pointer_state_from(&previous));
+}
+
+#[test]
+fn queued_input_requires_the_complete_ordered_target_list_including_hidden_windows() {
+    let previous = scene(1..=12, 0);
+    for change in 0..4 {
+        let mut items: Vec<_> = (1..=12)
+            .map(|id| SwitcherItem {
+                key: key(id),
+                title: format!("Window {id}"),
+                icon: None::<()>,
+            })
+            .collect();
+        match change {
+            0 => items.swap(10, 11),
+            1 => items[11].key.incarnation += 1,
+            2 => {
+                items.pop();
+            }
+            _ => items[11].key.process_id += 1,
+        }
+        let mut changed = SwitcherScene::new(96, items, 0).unwrap();
+        assert_eq!(changed.desired_size(), previous.desired_size());
+        assert!(!changed.preserve_pointer_state_from(&previous));
+    }
+}
+
+#[test]
+fn queued_input_is_invalidated_by_viewport_dpi_or_work_area_changes() {
+    let previous = scene(1..=12, 0);
+    let mut shifted = scene(1..=12, 8);
+    assert!(!shifted.preserve_pointer_state_from(&previous));
+    let mut scaled = scene(1..=12, 0);
+    scaled.set_dpi(144);
+    assert!(!scaled.preserve_pointer_state_from(&previous));
+    let mut constrained = scene(1..=12, 0);
+    constrained.set_available_size(NonZeroPhysicalSize::new(1600, 900));
+    assert!(!constrained.preserve_pointer_state_from(&previous));
+}
