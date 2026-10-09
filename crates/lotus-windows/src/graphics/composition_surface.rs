@@ -1,3 +1,5 @@
+use lotus_ui::embedded_icon::EmbeddedIcon;
+use lotus_ui::presentation::Presentation;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::DirectComposition::{
@@ -11,7 +13,10 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::{Error as WindowsError, Interface};
 
 use super::device::{DeviceLost, GraphicsDevice};
-use super::surface::{SurfaceError, SurfaceSize, swap_chain_description};
+use super::presentation_renderer::{
+    PresentationDrawResult, PresentationRenderer, PresentationRendererError,
+};
+use super::surface::{FrameResult, SurfaceError, SurfaceSize, swap_chain_description};
 
 pub(super) struct CompositionSurfaceCore {
     hwnd: HWND,
@@ -82,11 +87,49 @@ impl CompositionSurfaceCore {
         &self.visual
     }
 
-    pub(super) fn resize_buffers(&mut self, size: SurfaceSize) -> Result<(), WindowsError> {
-        if size == self.size {
-            return Ok(());
+    pub(super) fn resize(
+        &mut self,
+        renderer: &mut PresentationRenderer,
+        size: SurfaceSize,
+    ) -> Result<(), WindowsError> {
+        if size != self.size {
+            renderer.detach_target();
+            self.resize_buffers(size)?;
         }
+        self.attach_renderer(renderer)
+    }
 
+    pub(super) fn render(
+        &self,
+        renderer: &mut PresentationRenderer,
+        presentation: &Presentation<EmbeddedIcon>,
+        needs_animation: bool,
+    ) -> Result<FrameResult, PresentationRendererError> {
+        self.attach_renderer(renderer)?;
+        match renderer.draw(presentation)? {
+            PresentationDrawResult::Complete => {
+                self.present()?;
+                Ok(FrameResult::Presented { needs_animation })
+            }
+            PresentationDrawResult::RecreateTarget => {
+                self.ensure_device_available()?;
+                renderer.attach_target(&self.swap_chain)?;
+                Ok(FrameResult::TargetRecreated)
+            }
+        }
+    }
+
+    fn attach_renderer(
+        &self,
+        renderer: &mut PresentationRenderer,
+    ) -> Result<(), WindowsError> {
+        if !renderer.is_target_attached() {
+            renderer.attach_target(&self.swap_chain)?;
+        }
+        Ok(())
+    }
+
+    fn resize_buffers(&mut self, size: SurfaceSize) -> Result<(), WindowsError> {
         unsafe {
             self.swap_chain.ResizeBuffers(
                 0,
@@ -104,7 +147,7 @@ impl CompositionSurfaceCore {
         unsafe { self.swap_chain.Present(0, DXGI_PRESENT(0)).ok() }
     }
 
-    pub(super) fn ensure_device_available(&self) -> Result<(), WindowsError> {
+    fn ensure_device_available(&self) -> Result<(), WindowsError> {
         unsafe { self.d3d_device.GetDeviceRemovedReason() }
     }
 

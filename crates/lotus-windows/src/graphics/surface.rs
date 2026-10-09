@@ -17,9 +17,7 @@ use windows::core::Error as WindowsError;
 use super::assets::AssetError;
 use super::composition_surface::{CompositionSurfaceCore, RecoverableSurface};
 use super::device::{DeviceLost, GraphicsDevice};
-use super::presentation_renderer::{
-    PresentationDrawResult, PresentationRenderer, PresentationRendererError,
-};
+use super::presentation_renderer::{PresentationRenderer, PresentationRendererError};
 use crate::{NativeError, WindowHandle};
 
 const BUFFER_COUNT: u32 = 2;
@@ -71,21 +69,7 @@ impl CompositionSurface {
     }
 
     fn resize(&mut self, size: SurfaceSize) -> Result<(), WindowsError> {
-        if size == self.core.size() {
-            return if self.renderer_is_attached() {
-                Ok(())
-            } else {
-                self.renderer.attach_target(self.core.swap_chain())
-            };
-        }
-
-        self.renderer.detach_target();
-        self.core.resize_buffers(size)?;
-        self.renderer.attach_target(self.core.swap_chain())
-    }
-
-    fn renderer_is_attached(&self) -> bool {
-        self.renderer.is_target_attached()
+        self.core.resize(&mut self.renderer, size)
     }
 
     fn render(
@@ -93,24 +77,8 @@ impl CompositionSurface {
         presentation: &Presentation<EmbeddedIcon>,
         needs_animation: bool,
     ) -> Result<FrameResult, PresentationRendererError> {
-        if !self.renderer.is_target_attached() {
-            self.renderer.attach_target(self.core.swap_chain())?;
-        }
-        match self.renderer.draw(presentation)? {
-            PresentationDrawResult::Complete => {
-                self.present()?;
-                Ok(FrameResult::Presented { needs_animation })
-            }
-            PresentationDrawResult::RecreateTarget => {
-                self.ensure_device_available()?;
-                self.renderer.attach_target(self.core.swap_chain())?;
-                Ok(FrameResult::TargetRecreated)
-            }
-        }
-    }
-
-    fn ensure_device_available(&self) -> Result<(), WindowsError> {
-        self.core.ensure_device_available()
+        self.core
+            .render(&mut self.renderer, presentation, needs_animation)
     }
 
     fn present(&self) -> Result<(), WindowsError> {

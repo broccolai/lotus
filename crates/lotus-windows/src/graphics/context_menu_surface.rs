@@ -6,9 +6,7 @@ use windows::core::Error as WindowsError;
 
 use super::composition_surface::{CompositionSurfaceCore, RecoverableSurface};
 use super::device::{DeviceLost, GraphicsDevice};
-use super::presentation_renderer::{
-    PresentationDrawResult, PresentationRenderer, PresentationRendererError,
-};
+use super::presentation_renderer::{PresentationRenderer, PresentationRendererError};
 use super::surface::{FrameResult, SurfaceError, SurfaceSize};
 use crate::WindowHandle;
 
@@ -29,31 +27,14 @@ impl ContextMenuCompositionSurface {
     }
 
     fn resize(&mut self, size: SurfaceSize) -> Result<(), WindowsError> {
-        if size == self.core.size() {
-            return Ok(());
-        }
-        self.renderer.detach_target();
-        self.core.resize_buffers(size)?;
-        self.renderer.attach_target(self.core.swap_chain())
+        self.core.resize(&mut self.renderer, size)
     }
 
     fn render(
         &mut self,
         presentation: &Presentation<EmbeddedIcon>,
     ) -> Result<FrameResult, PresentationRendererError> {
-        match self.renderer.draw(presentation)? {
-            PresentationDrawResult::Complete => {
-                self.core.present()?;
-                Ok(FrameResult::Presented {
-                    needs_animation: false,
-                })
-            }
-            PresentationDrawResult::RecreateTarget => {
-                self.core.ensure_device_available()?;
-                self.renderer.attach_target(self.core.swap_chain())?;
-                Ok(FrameResult::TargetRecreated)
-            }
-        }
+        self.core.render(&mut self.renderer, presentation, false)
     }
 
     fn commit(&self) -> Result<(), WindowsError> {
