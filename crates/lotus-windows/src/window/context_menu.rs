@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use lotus_ui::geometry::NonZeroPhysicalSize;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowRect, WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::NativeError;
@@ -68,24 +68,64 @@ impl ContextMenuWindow {
         alignment: PopupAlignment,
         size: NonZeroPhysicalSize,
     ) -> Result<u32> {
-        let display = nearest_display_to_point(anchor.x, anchor.y)?;
-        let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
-        let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
-        let preferred_x = match alignment {
-            PopupAlignment::Start => anchor.x,
-            PopupAlignment::Center => anchor.x.saturating_sub(width / 2),
-            PopupAlignment::End => anchor.x.saturating_sub(width),
-        };
-        let preferred_y = anchor.y.saturating_sub(height);
-        let (x, y) = display.work_area.clamp_origin_for_size(
-            preferred_x,
-            preferred_y,
-            width,
-            height,
-        );
+        self.place_at(anchor, alignment, size, false)
+    }
 
-        self.window.prepare_topmost(x, y, width, height)?;
-        Ok(display.dpi()?.dpi())
+    /// Refresh a scene with unchanged input targets. Queued events survive only
+    /// when the resolved native position, size and DPI also remain unchanged.
+    pub fn refresh_at(
+        &mut self,
+        anchor: SignedPoint,
+        alignment: PopupAlignment,
+        size: NonZeroPhysicalSize,
+    ) -> Result<u32> {
+        self.place_at(anchor, alignment, size, true)
+    }
+
+    fn place_at(
+        &mut self,
+        anchor: SignedPoint,
+        alignment: PopupAlignment,
+        size: NonZeroPhysicalSize,
+        preserve_input: bool,
+    ) -> Result<u32> {
+        if !preserve_input {
+            self.window.state().clear_events();
+        }
+        let placement = match PopupPlacement::resolve(anchor, alignment, size) {
+            Ok(placement) => placement,
+            Err(error) => {
+                if preserve_input {
+                    self.window.state().clear_events();
+                }
+                return Err(error);
+            }
+        };
+        if preserve_input
+            && self.window.dpi() == placement.dpi
+            && self.matches_placement(&placement)
+        {
+            return Ok(placement.dpi);
+        }
+        if preserve_input {
+            self.window.state().clear_events();
+        }
+        self.window.update_topmost(
+            placement.x,
+            placement.y,
+            placement.width,
+            placement.height,
+        )?;
+        Ok(placement.dpi)
+    }
+
+    fn matches_placement(&self, placement: &PopupPlacement) -> bool {
+        let mut bounds = RECT::default();
+        unsafe { GetWindowRect(self.window.hwnd(), &raw mut bounds) }.is_ok()
+            && bounds.left == placement.x
+            && bounds.top == placement.y
+            && bounds.right.saturating_sub(bounds.left) == placement.width
+            && bounds.bottom.saturating_sub(bounds.top) == placement.height
     }
 
     pub fn show(&mut self) {
@@ -113,5 +153,44 @@ impl ContextMenuWindow {
 
     pub fn interaction_generation(&self) -> usize {
         self.window.state().interaction_generation()
+    }
+}
+
+struct PopupPlacement {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    dpi: u32,
+}
+
+impl PopupPlacement {
+    fn resolve(
+        anchor: SignedPoint,
+        alignment: PopupAlignment,
+        size: NonZeroPhysicalSize,
+    ) -> Result<Self> {
+        let display = nearest_display_to_point(anchor.x, anchor.y)?;
+        let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
+        let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
+        let preferred_x = match alignment {
+            PopupAlignment::Start => anchor.x,
+            PopupAlignment::Center => anchor.x.saturating_sub(width / 2),
+            PopupAlignment::End => anchor.x.saturating_sub(width),
+        };
+        let preferred_y = anchor.y.saturating_sub(height);
+        let (x, y) = display.work_area.clamp_origin_for_size(
+            preferred_x,
+            preferred_y,
+            width,
+            height,
+        );
+        Ok(Self {
+            x,
+            y,
+            width,
+            height,
+            dpi: display.dpi()?.dpi(),
+        })
     }
 }

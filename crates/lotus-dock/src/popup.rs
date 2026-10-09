@@ -297,8 +297,9 @@ impl<Asset: Clone> DockPopup<Asset> {
     }
 
     /// Retain the selected window and viewport across a refreshed picker snapshot.
+    /// Returns whether queued input still addresses the same targets and viewport.
     /// Pointer highlights survive only when the targets still occupy the same positions.
-    pub fn preserve_picker_state(&mut self, previous: &Self) {
+    pub fn preserve_picker_state(&mut self, previous: &Self) -> bool {
         let (
             PopupKind::Picker { style, entries },
             PopupKind::Picker {
@@ -307,7 +308,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             },
         ) = (&self.kind, &previous.kind)
         else {
-            return;
+            return false;
         };
         let targets_unchanged = self.scale == previous.scale
             && style == previous_style
@@ -333,7 +334,9 @@ impl<Asset: Clone> DockPopup<Asset> {
             .expect("both scenes are window pickers");
         self.offset = self.offset.min(total.saturating_sub(visible));
         self.keep_selection_visible();
-        self.hovered = targets_unchanged.then_some(previous.hovered).flatten();
+        let input_unchanged = targets_unchanged && self.offset == previous.offset;
+        self.hovered = input_unchanged.then_some(previous.hovered).flatten();
+        input_unchanged
     }
 
     pub const fn dpi(&self) -> u32 {

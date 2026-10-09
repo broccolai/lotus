@@ -52,13 +52,18 @@ impl ContextMenuSurface {
         alignment: PopupAlignment,
         scene: &mut ContextMenuScene,
         graphics: &mut DeviceState,
+        preserve_input: bool,
     ) -> Result<(), AppError> {
         if self.surface.is_none() && graphics.ready().is_none() {
             return Err(AppError::GraphicsUnavailable);
         }
 
         let mut desired = scene.desired_size();
-        let dpi = self.window.prepare_at(anchor, alignment, desired)?;
+        let dpi = if preserve_input {
+            self.window.refresh_at(anchor, alignment, desired)?
+        } else {
+            self.window.prepare_at(anchor, alignment, desired)?
+        };
         if scene.set_dpi(dpi) {
             desired = scene.desired_size();
             let _dpi = self.window.prepare_at(anchor, alignment, desired)?;

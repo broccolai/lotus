@@ -228,3 +228,83 @@ fn keyboard_navigation_after_scrolling_starts_in_the_visible_viewport() {
     popup.move_selection(true);
     assert_eq!(popup.selected_action(), Some(PopupAction::Activate(key(2))));
 }
+
+#[test]
+fn presentation_refresh_keeps_queued_pointer_and_keyboard_targets() {
+    for style in [WindowPickerStyle::Compact, WindowPickerStyle::Thumbnails] {
+        let mut popup = picker(style);
+        for _ in 0..9 {
+            popup.move_selection(true);
+        }
+        let old_actions = popup
+            .entries()
+            .into_iter()
+            .map(|entry| {
+                let x = i32::try_from(entry.bounds.min_x() + 2).unwrap();
+                let y = i32::try_from(entry.bounds.min_y() + 2).unwrap();
+                (x, y, popup.pointer_action(x, y))
+            })
+            .collect::<Vec<_>>();
+        let mut updated = refreshed(&popup, 0..10);
+        assert!(updated.preserve_picker_state(&popup));
+        assert_eq!(updated.desired_size(), popup.desired_size());
+        assert_eq!(updated.selected_action(), popup.selected_action());
+        for (x, y, action) in old_actions {
+            assert_eq!(updated.pointer_action(x, y), action);
+        }
+        let close = updated.entries()[0].close.unwrap();
+        let x = i32::try_from(close.min_x() + 1).unwrap();
+        let y = i32::try_from(close.min_y() + 1).unwrap();
+        assert_eq!(updated.pointer_action(x, y), popup.pointer_action(x, y));
+    }
+}
+
+#[test]
+fn changes_outside_the_visible_picker_still_invalidate_queued_input() {
+    let popup = picker(WindowPickerStyle::Compact);
+    // The first six rows and native dimensions stay identical, but keyboard
+    // navigation can reach these changed targets in the same drained batch.
+    for indices in [
+        (0..9).chain([99]).collect::<Vec<_>>(),
+        (0..9).collect(),
+        (0..10).chain([99]).collect(),
+        (0..6).chain((6..10).rev()).collect(),
+    ] {
+        let mut updated = refreshed(&popup, indices);
+        assert_eq!(updated.desired_size(), popup.desired_size());
+        assert!(!updated.preserve_picker_state(&popup));
+    }
+    let mut reused = picker(WindowPickerStyle::Compact);
+    let windows = (0..10)
+        .map(|index| {
+            let mut window = key(index);
+            if index == 9 {
+                window.incarnation += 1;
+            }
+            PickerWindow {
+                key: window,
+                title: String::new(),
+                icon: Icon::Embedded(0),
+                active: false,
+            }
+        })
+        .collect();
+    let mut replacement =
+        DockPopup::picker(96, WindowPickerStyle::Compact, windows).unwrap();
+    assert!(!replacement.preserve_picker_state(&reused));
+    // Hover remains attached to its original row for presentation-only updates.
+    reused.pointer_move(100, 54);
+    let mut presentation = refreshed(&reused, 0..10);
+    assert!(presentation.preserve_picker_state(&reused));
+    assert!(presentation.entries()[1].highlighted);
+}
+
+#[test]
+fn picker_style_or_dpi_changes_invalidate_old_coordinates() {
+    let original = picker(WindowPickerStyle::Compact);
+    let mut restyled = picker(WindowPickerStyle::Thumbnails);
+    assert!(!restyled.preserve_picker_state(&original));
+    let mut rescaled = picker(WindowPickerStyle::Compact);
+    assert!(rescaled.set_dpi(192));
+    assert!(!rescaled.preserve_picker_state(&original));
+}

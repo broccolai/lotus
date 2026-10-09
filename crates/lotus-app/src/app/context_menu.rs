@@ -242,10 +242,15 @@ impl ContextMenuRuntime {
         let mut scene = ContextMenuScene::picker(self.surface.dpi(), style, windows)
             .ok_or(AppError::InvalidContextMenuScene)?;
         let _ = scene.set_theme(self.theme.clone());
-        scene.preserve_picker_state(&self.scene);
+        let preserve_input = scene.preserve_picker_state(&self.scene) && self.visible;
         self.scene = scene;
-        self.surface
-            .prepare(anchor, self.alignment, &mut self.scene, graphics)?;
+        self.surface.prepare(
+            anchor,
+            self.alignment,
+            &mut self.scene,
+            graphics,
+            preserve_input,
+        )?;
         self.invalidate();
         Ok(())
     }
@@ -258,7 +263,7 @@ impl ContextMenuRuntime {
     ) -> Result<(), AppError> {
         self.anchor = Some(anchor);
         self.surface
-            .prepare(anchor, self.alignment, &mut self.scene, graphics)?;
+            .prepare(anchor, self.alignment, &mut self.scene, graphics, false)?;
         if let ContextMenuSessionTransition::Begin(owner) = session_transition {
             self.session.open(owner);
         }
