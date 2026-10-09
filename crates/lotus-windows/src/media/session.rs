@@ -17,11 +17,12 @@ use super::{MediaCommand, MediaEvent};
 const MAX_ARTWORK_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(super) struct MediaWorker {
-    _apartment: WinRtApartment,
     manager: GlobalSystemMediaTransportControlsSessionManager,
     _manager_events: ManagerEvents,
     session_events: Option<SessionEvents>,
     callback: RefreshCallback,
+    // Fields drop in declaration order: unsubscribe and release COM objects first.
+    _apartment: WinRtApartment,
 }
 
 impl MediaWorker {
@@ -32,11 +33,11 @@ impl MediaWorker {
         let manager_events = ManagerEvents::subscribe(manager.clone(), callback.clone())?;
 
         Ok(Self {
-            _apartment: apartment,
             manager,
             _manager_events: manager_events,
             session_events: None,
             callback,
+            _apartment: apartment,
         })
     }
 

@@ -4,6 +4,7 @@
 
 mod decode;
 mod identity;
+mod media;
 mod playback;
 mod store;
 
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 pub use decode::{load_custom_image, load_mascot_image};
 use lotus_ui::icon::{RasterIcon, RasterIconError};
+pub use media::decode_media_artwork;
 pub use playback::MascotPlayback;
 pub use store::{import_application_icon, import_custom_image};
 use thiserror::Error;

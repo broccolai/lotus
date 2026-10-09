@@ -48,21 +48,7 @@ impl ImageSource {
     }
 
     pub(crate) fn decode_static(&self) -> Result<RgbaImage, CustomImageError> {
-        let mut reader = ImageReader::with_format(Cursor::new(&self.bytes), self.format);
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(MAX_SOURCE_DIMENSION);
-        limits.max_image_height = Some(MAX_SOURCE_DIMENSION);
-        limits.max_alloc = Some(MAX_STATIC_DECODED_BYTES);
-        reader.limits(limits);
-        let mut decoder = reader.into_decoder()?;
-        if decoder.total_bytes() > MAX_STATIC_DECODED_BYTES {
-            return Err(CustomImageError::ImageTooLarge);
-        }
-        let orientation = decoder
-            .orientation()
-            .unwrap_or(image::metadata::Orientation::NoTransforms);
-        let mut image = DynamicImage::from_decoder(decoder)?;
-        image.apply_orientation(orientation);
+        let mut image = decode_static_image(&self.bytes, self.format)?;
         if image.width() > MAX_DIMENSION || image.height() > MAX_DIMENSION {
             image = image.thumbnail(MAX_DIMENSION, MAX_DIMENSION);
         }
@@ -119,6 +105,28 @@ impl ImageSource {
     }
 }
 
+pub(crate) fn decode_static_image(
+    encoded: &[u8],
+    format: ImageFormat,
+) -> Result<DynamicImage, CustomImageError> {
+    let mut reader = ImageReader::with_format(Cursor::new(encoded), format);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_SOURCE_DIMENSION);
+    limits.max_image_height = Some(MAX_SOURCE_DIMENSION);
+    limits.max_alloc = Some(MAX_STATIC_DECODED_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder()?;
+    if decoder.total_bytes() > MAX_STATIC_DECODED_BYTES {
+        return Err(CustomImageError::ImageTooLarge);
+    }
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image)
+}
+
 pub fn load_mascot_image(path: &Path) -> Result<MascotImage, CustomImageError> {
     let source = ImageSource::read(path)?;
     if source.format == ImageFormat::Gif {
@@ -143,7 +151,10 @@ fn load_static(source: &ImageSource, path: &Path) -> Result<RasterIcon, CustomIm
     )
 }
 
-fn raster(identity: String, image: RgbaImage) -> Result<RasterIcon, CustomImageError> {
+pub(crate) fn raster(
+    identity: String,
+    image: RgbaImage,
+) -> Result<RasterIcon, CustomImageError> {
     let (width, height) = image.dimensions();
     let mut pixels = image.into_raw();
     for pixel in pixels.chunks_exact_mut(4) {

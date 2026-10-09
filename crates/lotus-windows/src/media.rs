@@ -1,14 +1,15 @@
-mod artwork;
 mod session;
 mod worker;
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
+pub use lotus_assets::{
+    CustomImageError as MediaArtworkError, decode_media_artwork as decode_artwork,
+};
 use lotus_media::MediaSnapshot;
 use thiserror::Error;
 
-pub use self::artwork::{MediaArtworkError, decode_artwork};
 pub use self::worker::is_media_wake;
 use self::worker::{WorkerCommand, current_thread_id, run_worker};
 use crate::background_worker::{BackgroundWorker, WorkerJoinPolicy};
