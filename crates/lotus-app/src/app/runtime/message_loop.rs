@@ -47,8 +47,8 @@ pub(crate) fn run_message_loop(
         last_monitor_key: None,
         graphics_recovery: GraphicsRecoveryScheduler::new(),
         continuation_queued: false,
-        pending_tracker_monitor_sync: false,
-        pending_tracker_frame: false,
+        pending_monitor_sync: false,
+        pending_frame: false,
         auto_hide: presentation::AutoHideDock::new(),
     }
     .run()
@@ -75,8 +75,8 @@ struct MessageLoop<'a, 'runtime> {
     last_monitor_key: Option<presentation::MonitorPresentationKey>,
     graphics_recovery: GraphicsRecoveryScheduler,
     continuation_queued: bool,
-    pending_tracker_monitor_sync: bool,
-    pending_tracker_frame: bool,
+    pending_monitor_sync: bool,
+    pending_frame: bool,
     auto_hide: presentation::AutoHideDock,
 }
 
@@ -174,10 +174,10 @@ impl MessageLoop<'_, '_> {
 
         let recovery_started = std::time::Instant::now();
         if self.handle_graphics_recovery_wake(message)? {
-            if self.graphics.health() == GraphicsDeviceHealth::Healthy {
-                self.flush_pending_tracker_work(false, timing)?;
-            }
             timing.record(UiMessagePhase::GraphicsRecovery, recovery_started.elapsed());
+            if self.graphics.health() == GraphicsDeviceHealth::Healthy {
+                self.flush_pending_work(false, timing)?;
+            }
             return Ok(());
         }
         if message.is_thread_message()
@@ -196,9 +196,8 @@ impl MessageLoop<'_, '_> {
             timing.record(UiMessagePhase::Dispatch, started.elapsed());
             let started = std::time::Instant::now();
             let input_frame = self.handle_input_wake();
-            let frame = self.flush_pending_tracker_work(input_frame, timing)?;
             timing.record(UiMessagePhase::Wake, started.elapsed());
-            METRICS.record_ui_work(false, false, frame);
+            self.flush_pending_work(input_frame, timing)?;
             return Ok(());
         }
         let mut work =
@@ -217,10 +216,10 @@ impl MessageLoop<'_, '_> {
                 });
         self.handle_shell_fullscreen(message, &mut work);
 
-        if self.pending_tracker_monitor_sync {
+        if self.pending_monitor_sync {
             work.insert(RuntimeWork::MONITOR_SYNC);
         }
-        if self.pending_tracker_frame {
+        if self.pending_frame {
             work.insert(RuntimeWork::FRAME);
         }
 
@@ -257,7 +256,7 @@ impl MessageLoop<'_, '_> {
         if work.contains(RuntimeWork::MONITOR_SYNC)
             && self.graphics.health() == GraphicsDeviceHealth::Healthy
         {
-            self.pending_tracker_monitor_sync = false;
+            self.pending_monitor_sync = false;
         }
         if work.contains(RuntimeWork::FRAME) {
             let started = std::time::Instant::now();
@@ -268,7 +267,7 @@ impl MessageLoop<'_, '_> {
             })?;
             timing.record(UiMessagePhase::Frame, started.elapsed());
             if self.graphics.health() == GraphicsDeviceHealth::Healthy {
-                self.pending_tracker_frame = false;
+                self.pending_frame = false;
             }
         }
         METRICS.record_ui_work(
@@ -304,13 +303,12 @@ impl MessageLoop<'_, '_> {
             || integration_changed
             || persistence_changed;
         timing.record(UiMessagePhase::Wake, started.elapsed());
-        let frame = self.flush_pending_tracker_work(frame, timing)?;
+        self.flush_pending_work(frame, timing)?;
         self.runtime.integration.report_ui_progress(
             self.graphics.health() == GraphicsDeviceHealth::Healthy
                 && self.primary_dock.presentation_ready()
                 && self.auxiliary.runtime_capabilities_ready(),
         );
-        METRICS.record_ui_work(false, false, frame);
         Ok(())
     }
 
@@ -352,34 +350,38 @@ impl MessageLoop<'_, '_> {
             },
         )?;
 
-        self.pending_tracker_monitor_sync |= tracker.monitor_sync;
-        self.pending_tracker_frame |= tracker.frame;
+        self.pending_monitor_sync |= tracker.monitor_sync;
+        self.pending_frame |= tracker.frame;
         timing.record(UiMessagePhase::Tracker, started.elapsed());
         Ok(())
     }
 
-    fn flush_pending_tracker_work(
+    fn flush_pending_work(
         &mut self,
         additional_frame: bool,
         timing: &mut MessageTiming,
-    ) -> Result<bool, AppError> {
-        if self.pending_tracker_monitor_sync {
-            self.sync_monitor_presentation(RuntimeWork::MONITOR_SYNC, timing)?;
-            if self.graphics.health() == GraphicsDeviceHealth::Healthy {
-                self.pending_tracker_monitor_sync = false;
-            }
+    ) -> Result<(), AppError> {
+        let work = if self.pending_monitor_sync {
+            RuntimeWork::MONITOR_SYNC
+        } else {
+            RuntimeWork::default()
+        };
+        let monitor_sync = self.sync_monitor_presentation(work, timing)?;
+        if self.graphics.health() == GraphicsDeviceHealth::Healthy {
+            self.pending_monitor_sync = false;
         }
 
-        let frame = additional_frame || self.pending_tracker_frame;
+        let frame = additional_frame || self.pending_frame;
         if frame {
             let started = std::time::Instant::now();
             self.flush_frame(FrameTrigger::Changes)?;
             timing.record(UiMessagePhase::Frame, started.elapsed());
             if self.graphics.health() == GraphicsDeviceHealth::Healthy {
-                self.pending_tracker_frame = false;
+                self.pending_frame = false;
             }
         }
-        Ok(frame)
+        METRICS.record_ui_work(false, monitor_sync, frame);
+        Ok(())
     }
 
     fn include_pending_event_work(&self, work: &mut RuntimeWork) {
