@@ -18,7 +18,7 @@ use lotus_windows::graphics::DeviceState;
 use lotus_windows::graphics::switcher_surface::SwitcherCompositionSurfaceState;
 use lotus_windows::icon_hydrator::SwitcherIconClient;
 use lotus_windows::interaction::PointerCursor;
-use lotus_windows::window::{SwitcherEvent, SwitcherWindow};
+use lotus_windows::window::{SwitcherEvent, SwitcherPlacement, SwitcherWindow};
 
 use crate::app::applications::ApplicationView;
 use crate::app::visuals::{SwitcherHitTarget, SwitcherItem, SwitcherScene};
@@ -189,26 +189,19 @@ impl SwitcherRuntime {
         &mut self,
         foreground: Option<lotus_core::window::WindowId>,
     ) -> Result<(), AppError> {
-        let size = self
-            .scene
-            .as_ref()
-            .ok_or(AppError::InvalidSwitcherScene)?
-            .desired_size();
-        let dpi = self.window.show_centered(foreground, size)?;
+        let placement = SwitcherPlacement::for_window(foreground)?;
         let current_dpi = self
             .scene
             .as_ref()
             .ok_or(AppError::InvalidSwitcherScene)?
             .dpi();
-        if dpi != current_dpi {
-            self.rebuild_scene(dpi)?;
-            let size = self
-                .scene
-                .as_ref()
-                .ok_or(AppError::InvalidSwitcherScene)?
-                .desired_size();
-            let _ = self.window.show_centered(foreground, size)?;
+        if placement.dpi() != current_dpi {
+            self.rebuild_scene(placement.dpi())?;
         }
+        let scene = self.scene.as_mut().ok_or(AppError::InvalidSwitcherScene)?;
+        scene.set_available_size(Some(placement.maximum_size()));
+        self.window
+            .show_centered(&placement, scene.desired_size())?;
         Ok(())
     }
 
@@ -340,6 +333,7 @@ impl SwitcherRuntime {
             SwitcherEvent::DpiChanged { dpi } => {
                 self.rebuild_scene(dpi)?;
                 if self.scene.is_some() {
+                    self.recenter_visible_window()?;
                     self.ensure_surface(graphics)?;
                 }
                 self.request_visible_icons();
@@ -380,6 +374,7 @@ impl SwitcherRuntime {
         if let Some(scene) = &mut next {
             let _ = scene.set_theme(self.theme.clone());
             if let Some(previous) = &self.scene {
+                scene.set_available_size(previous.available_size());
                 scene.preserve_hover_from(previous);
             }
         }

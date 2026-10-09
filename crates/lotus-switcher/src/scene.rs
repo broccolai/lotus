@@ -36,6 +36,7 @@ pub struct SwitcherScene<Asset> {
     selected: usize,
     hovered: Option<SwitcherHitTarget>,
     theme: Theme,
+    available_size: Option<NonZeroPhysicalSize>,
 }
 
 impl<Asset> SwitcherScene<Asset> {
@@ -47,6 +48,7 @@ impl<Asset> SwitcherScene<Asset> {
             selected,
             hovered: None,
             theme: Theme::default(),
+            available_size: None,
         })
     }
 
@@ -64,6 +66,19 @@ impl<Asset> SwitcherScene<Asset> {
 
     pub const fn hovered(&self) -> Option<SwitcherHitTarget> {
         self.hovered
+    }
+
+    pub const fn available_size(&self) -> Option<NonZeroPhysicalSize> {
+        self.available_size
+    }
+
+    pub fn set_available_size(&mut self, size: Option<NonZeroPhysicalSize>) -> bool {
+        if self.available_size == size {
+            return false;
+        }
+        self.available_size = size;
+        self.hovered = None;
+        true
     }
 
     pub fn set_theme(&mut self, theme: Theme) -> bool {
@@ -160,39 +175,45 @@ impl<Asset> SwitcherScene<Asset> {
     }
 
     pub fn desired_size(&self) -> NonZeroPhysicalSize {
+        let metrics = self.metrics();
         let count = u32::try_from(self.visible_range().len()).unwrap_or(u32::MAX);
-        let width_dips = PADDING_DIP
+        let width = metrics
+            .padding_x
             .saturating_mul(2)
-            .saturating_add(ITEM_WIDTH_DIP.saturating_mul(count))
-            .saturating_add(ITEM_GAP_DIP.saturating_mul(count.saturating_sub(1)));
+            .saturating_add(metrics.width.saturating_mul(count))
+            .saturating_add(metrics.gap.saturating_mul(count.saturating_sub(1)));
         NonZeroPhysicalSize::new(
-            self.dpi.physical(width_dips),
-            self.dpi.physical(
-                PADDING_DIP
-                    .saturating_mul(2)
-                    .saturating_add(ITEM_HEIGHT_DIP),
-            ),
+            width,
+            metrics
+                .padding_y
+                .saturating_mul(2)
+                .saturating_add(metrics.height),
         )
         .expect("switcher dimensions are nonzero")
     }
 
     pub fn layout(&self) -> SwitcherLayout<'_, Asset> {
         let range = self.visible_range();
-        let padding = self.dpi.physical(PADDING_DIP);
-        let width = self.dpi.physical(ITEM_WIDTH_DIP);
-        let height = self.dpi.physical(ITEM_HEIGHT_DIP);
-        let gap = self.dpi.physical(ITEM_GAP_DIP);
-        let close_size = self.dpi.physical(CLOSE_SIZE_DIP);
-        let close_inset = self.dpi.physical(CLOSE_INSET_DIP);
+        let metrics = self.metrics();
+        let width = metrics.width;
+        let height = metrics.height;
+        let gap = metrics.gap;
+        let close_size = self.dpi.physical(CLOSE_SIZE_DIP).min(width).min(height);
+        let close_inset = self
+            .dpi
+            .physical(CLOSE_INSET_DIP)
+            .min(width.saturating_sub(close_size) / 2)
+            .min(height.saturating_sub(close_size) / 2);
         let items = self.items[range.clone()]
             .iter()
             .enumerate()
             .map(|(offset, item)| {
                 let offset = u32::try_from(offset).unwrap_or(u32::MAX);
                 let bounds = physical_rect(
-                    padding
+                    metrics
+                        .padding_x
                         .saturating_add(offset.saturating_mul(width.saturating_add(gap))),
-                    padding,
+                    metrics.padding_y,
                     width,
                     height,
                 );
@@ -224,13 +245,50 @@ impl<Asset> SwitcherScene<Asset> {
     }
 
     fn visible_range(&self) -> std::ops::Range<usize> {
-        let visible = self.items.len().min(MAX_VISIBLE_ITEMS);
+        let metrics = self.metrics();
+        let capacity = self.available_size.map_or(MAX_VISIBLE_ITEMS, |size| {
+            let content_width = size
+                .width()
+                .saturating_sub(metrics.padding_x.saturating_mul(2));
+            let count = content_width.saturating_add(metrics.gap)
+                / metrics.width.saturating_add(metrics.gap);
+            usize::try_from(count)
+                .unwrap_or(MAX_VISIBLE_ITEMS)
+                .clamp(1, MAX_VISIBLE_ITEMS)
+        });
+        let visible = self.items.len().min(capacity);
         let start = self
             .selected
             .saturating_sub(visible / 2)
             .min(self.items.len() - visible);
         start..start + visible
     }
+
+    fn metrics(&self) -> LayoutMetrics {
+        let padding = self.dpi.physical(PADDING_DIP);
+        let mut metrics = LayoutMetrics {
+            padding_x: padding,
+            padding_y: padding,
+            width: self.dpi.physical(ITEM_WIDTH_DIP).max(1),
+            height: self.dpi.physical(ITEM_HEIGHT_DIP).max(1),
+            gap: self.dpi.physical(ITEM_GAP_DIP),
+        };
+        if let Some(size) = self.available_size {
+            metrics.padding_x = padding.min(size.width().saturating_sub(1) / 2);
+            metrics.padding_y = padding.min(size.height().saturating_sub(1) / 2);
+            metrics.width = metrics.width.min(size.width() - metrics.padding_x * 2);
+            metrics.height = metrics.height.min(size.height() - metrics.padding_y * 2);
+        }
+        metrics
+    }
+}
+
+struct LayoutMetrics {
+    padding_x: u32,
+    padding_y: u32,
+    width: u32,
+    height: u32,
+    gap: u32,
 }
 
 impl<Asset: Clone> SwitcherScene<Icon<Asset>> {

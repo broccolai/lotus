@@ -1,15 +1,17 @@
+use std::ptr;
 use std::rc::Rc;
 
 use lotus_core::window::WindowId;
 use lotus_ui::geometry::NonZeroPhysicalSize;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IsWindow, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::procedure::{SwitcherEvent, WindowClass};
 use crate::NativeError;
 use crate::platform::windows::backdrop;
-use crate::platform::windows::display::primary_display;
+use crate::platform::windows::display::{Display, nearest_display, primary_display};
 use crate::platform::windows::interaction::PointerCursor;
 use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
 use crate::window::procedure::WindowState;
@@ -20,6 +22,46 @@ type Result<T> = std::result::Result<T, NativeError>;
 pub struct SwitcherWindow {
     window: TransientWindow,
     _class: Rc<WindowClass>,
+}
+
+/// A single monitor observation used for both scene sizing and native placement.
+pub struct SwitcherPlacement {
+    display: Display,
+    dpi: u32,
+    maximum_size: NonZeroPhysicalSize,
+}
+
+impl SwitcherPlacement {
+    pub fn for_window(anchor: Option<WindowId>) -> Result<Self> {
+        let anchor = anchor
+            .and_then(|id| usize::try_from(id.get()).ok())
+            .filter(|address| *address != 0)
+            .map(|address| HWND(ptr::with_exposed_provenance_mut(address)))
+            .filter(|hwnd| unsafe { IsWindow(Some(*hwnd)) }.as_bool());
+        let display = if let Some(anchor) = anchor {
+            nearest_display(anchor)?
+        } else {
+            primary_display()?
+        };
+        let maximum_size = NonZeroPhysicalSize::new(
+            u32::try_from(display.work_area.width().max(1)).unwrap_or(1),
+            u32::try_from(display.work_area.height().max(1)).unwrap_or(1),
+        )
+        .expect("monitor dimensions are nonzero");
+        Ok(Self {
+            dpi: display.dpi()?.dpi(),
+            display,
+            maximum_size,
+        })
+    }
+
+    pub const fn dpi(&self) -> u32 {
+        self.dpi
+    }
+
+    pub const fn maximum_size(&self) -> NonZeroPhysicalSize {
+        self.maximum_size
+    }
 }
 
 impl SwitcherWindow {
@@ -56,17 +98,16 @@ impl SwitcherWindow {
 
     pub fn show_centered(
         &mut self,
-        _anchor: Option<WindowId>,
+        placement: &SwitcherPlacement,
         size: NonZeroPhysicalSize,
-    ) -> Result<u32> {
-        let display = primary_display()?;
+    ) -> Result<()> {
         let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
         let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
-        let (x, y) = display.work_area.centered_origin(width, height);
+        let (x, y) = placement.display.work_area.centered_origin(width, height);
         self.window
             .prepare_and_show_topmost_inactive(x, y, width, height)?;
         super::procedure::apply_rounded_region(self.window.hwnd(), 0);
-        Ok(display.dpi()?.dpi())
+        Ok(())
     }
 
     pub fn hide(&mut self) {

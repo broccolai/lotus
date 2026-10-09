@@ -21,4 +21,4 @@ pub use lotus_dock::appbar::AppBarLayout;
 pub use search::SearchWindow;
 pub use settings::SettingsWindow;
 pub use status::{DockReplicaWindow, StatusWindow};
-pub use switcher::SwitcherWindow;
+pub use switcher::{SwitcherPlacement, SwitcherWindow};
