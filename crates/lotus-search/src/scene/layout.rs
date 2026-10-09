@@ -1,12 +1,13 @@
 use std::num::NonZeroU32;
 
+use lotus_ui::geometry::{DpiScale, NonZeroPhysicalSize};
+
 use super::{LauncherResultKind, LauncherScene};
 
 const DIPS_PER_INCH: u64 = 96;
 const PANEL_WIDTH_DIP: u32 = 560;
 const QUERY_LEFT_DIP: u32 = 12;
 const QUERY_TOP_DIP: u32 = 12;
-const QUERY_WIDTH_DIP: u32 = 536;
 const QUERY_HEIGHT_DIP: u32 = 50;
 const RESULTS_TOP_DIP: u32 = 68;
 const ROW_SLOT_HEIGHT_DIP: u32 = 58;
@@ -27,6 +28,23 @@ const COMMAND_BADGE_HEIGHT_DIP: u32 = 24;
 const COMMAND_BADGE_GAP_DIP: u32 = 8;
 
 impl<Asset> LauncherScene<Asset> {
+    /// The number of complete result rows that fit, retaining one row when the
+    /// work area is too small for the normal query and footer chrome.
+    pub fn result_capacity(dpi: u32, available: NonZeroPhysicalSize) -> usize {
+        let scale = DpiScale::from_system(dpi);
+        let chrome = scale
+            .physical(RESULTS_TOP_DIP)
+            .saturating_sub(scale.physical(ROW_MARGIN_Y_DIP))
+            .saturating_add(scale.physical(PANEL_BOTTOM_PADDING_DIP))
+            .saturating_add(scale.physical(FOOTER_HEIGHT_DIP));
+        usize::try_from(
+            available.height().saturating_sub(chrome)
+                / scale.physical(ROW_SLOT_HEIGHT_DIP).max(1),
+        )
+        .unwrap_or(usize::MAX)
+        .max(1)
+    }
+
     pub fn result_icon_size(&self) -> NonZeroU32 {
         nonzero(self.scale(RESULT_ICON_DIP))
     }
@@ -42,8 +60,18 @@ impl<Asset> LauncherScene<Asset> {
             .saturating_add(self.scale(FOOTER_HEIGHT_DIP));
 
         LauncherSize {
-            width: nonzero(self.scale(PANEL_WIDTH_DIP)),
-            height: nonzero(content_height),
+            width: nonzero(
+                self.scale(PANEL_WIDTH_DIP).min(
+                    self.available_size
+                        .map_or(u32::MAX, NonZeroPhysicalSize::width),
+                ),
+            ),
+            height: nonzero(
+                content_height.min(
+                    self.available_size
+                        .map_or(u32::MAX, NonZeroPhysicalSize::height),
+                ),
+            ),
         }
     }
 
@@ -52,14 +80,16 @@ impl<Asset> LauncherScene<Asset> {
         let query = PixelRect {
             left: self.scale(QUERY_LEFT_DIP),
             top: self.scale(QUERY_TOP_DIP),
-            width: self.scale(QUERY_WIDTH_DIP),
+            width: size
+                .width()
+                .saturating_sub(self.scale(QUERY_LEFT_DIP).saturating_mul(2)),
             height: self.scale(QUERY_HEIGHT_DIP),
         };
         let results_top = self.scale(RESULTS_TOP_DIP);
         let rows = self.result_rows(size, results_top);
         let footer = self.footer_layout(size);
 
-        LauncherLayout {
+        let mut layout = LauncherLayout {
             size,
             query,
             rows: rows.bounds,
@@ -76,7 +106,9 @@ impl<Asset> LauncherScene<Asset> {
             scrollbar_thumb: self.scrollbar_thumb(size, results_top, footer.separator.top),
             selected: self.selected,
             hovered: self.hovered,
-        }
+        };
+        layout.clip_to_size();
+        layout
     }
 
     fn result_rows(&self, size: LauncherSize, results_top: u32) -> LauncherRows {
@@ -330,6 +362,17 @@ pub struct PixelRect {
 }
 
 impl PixelRect {
+    fn clip_to(self, width: u32, height: u32) -> Self {
+        let left = self.left.min(width);
+        let top = self.top.min(height);
+        Self {
+            left,
+            top,
+            width: self.width.min(width.saturating_sub(left)),
+            height: self.height.min(height.saturating_sub(top)),
+        }
+    }
+
     fn contains(self, x: u32, y: u32) -> bool {
         x >= self.left
             && x < self.left.saturating_add(self.width)
@@ -359,6 +402,42 @@ pub struct LauncherLayout {
 }
 
 impl LauncherLayout {
+    fn clip_to_size(&mut self) {
+        let width = self.size.width();
+        let height = self.size.height();
+        self.query = self.query.clip_to(width, height);
+        let results_bottom = self.footer_separator.top.min(height);
+        for rectangles in [
+            &mut self.rows,
+            &mut self.row_surfaces,
+            &mut self.row_contents,
+            &mut self.row_icon_cells,
+            &mut self.row_texts,
+        ] {
+            for rectangle in rectangles {
+                *rectangle = rectangle.clip_to(width, results_bottom);
+            }
+        }
+        for rectangles in [&mut self.row_icons, &mut self.action_badges] {
+            for rectangle in rectangles.iter_mut().flatten() {
+                *rectangle = rectangle.clip_to(width, results_bottom);
+            }
+        }
+        for rectangle in [&mut self.empty_state, &mut self.scrollbar_thumb]
+            .into_iter()
+            .flatten()
+        {
+            *rectangle = rectangle.clip_to(width, results_bottom);
+        }
+        for rectangle in [
+            &mut self.footer_separator,
+            &mut self.footer_label,
+            &mut self.footer_time,
+        ] {
+            *rectangle = rectangle.clip_to(width, height);
+        }
+    }
+
     pub fn hit_test_result(&self, x: u32, y: u32) -> Option<usize> {
         self.rows.iter().position(|row| row.contains(x, y))
     }

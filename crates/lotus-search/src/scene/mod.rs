@@ -1,5 +1,6 @@
 use std::num::NonZeroU32;
 
+use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_ui::icon::Icon;
 use lotus_ui::theme::Theme;
 
@@ -70,6 +71,7 @@ impl<Asset> LauncherResult<Asset> {
 #[derive(Debug, PartialEq)]
 pub struct LauncherScene<Asset> {
     dpi: NonZeroU32,
+    available_size: Option<NonZeroPhysicalSize>,
     query: String,
     query_cursor: usize,
     mode: SearchMode,
@@ -98,6 +100,7 @@ impl<Asset> LauncherScene<Asset> {
         let total_results = results.len();
         Some(Self {
             dpi,
+            available_size: None,
             query,
             query_cursor,
             mode,
@@ -114,6 +117,13 @@ impl<Asset> LauncherScene<Asset> {
 
     pub const fn dpi(&self) -> u32 {
         self.dpi.get()
+    }
+
+    pub fn set_available_size(&mut self, size: Option<NonZeroPhysicalSize>) {
+        if self.available_size != size {
+            self.available_size = size;
+            self.hovered = None;
+        }
     }
 
     pub const fn theme(&self) -> &Theme {

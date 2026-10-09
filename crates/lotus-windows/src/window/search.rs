@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use lotus_ui::geometry::DpiScale;
+use lotus_ui::geometry::{DpiScale, NonZeroPhysicalSize};
 use windows::Win32::Foundation::{E_INVALIDARG, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -12,7 +12,7 @@ use crate::NativeError;
 type Result<T> = std::result::Result<T, NativeError>;
 
 use crate::platform::windows::backdrop;
-use crate::platform::windows::display::{ScreenArea, nearest_display};
+use crate::platform::windows::display::{ScreenArea, nearest_display, primary_display};
 use crate::platform::windows::interaction::{OutsideClickObserver, claim_keyboard_focus};
 use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
 use crate::window::procedure::{
@@ -21,6 +21,44 @@ use crate::window::procedure::{
 use crate::window::transient::TransientWindow;
 
 const NORMAL_TOP_MINIMUM_DIPS: u32 = 52;
+
+/// Uses one monitor observation for both Search layout and native placement.
+pub struct SearchPlacement {
+    work_area: ScreenArea,
+    dpi: DpiScale,
+    maximum_size: NonZeroPhysicalSize,
+}
+
+impl SearchPlacement {
+    pub fn for_window(anchor: WindowHandle) -> Result<Self> {
+        let display = if anchor.raw().is_invalid() {
+            primary_display()?
+        } else {
+            nearest_display(anchor.raw())?
+        };
+        Ok(Self {
+            work_area: display.work_area,
+            dpi: display.dpi()?,
+            maximum_size: NonZeroPhysicalSize::new(
+                u32::try_from(display.work_area.width().max(1)).unwrap_or(1),
+                u32::try_from(display.work_area.height().max(1)).unwrap_or(1),
+            )
+            .expect("monitor dimensions are nonzero"),
+        })
+    }
+
+    pub const fn dpi(&self) -> u32 {
+        self.dpi.dpi()
+    }
+
+    pub const fn maximum_size(&self) -> NonZeroPhysicalSize {
+        self.maximum_size
+    }
+
+    fn position(&self, size: PopupSize) -> (i32, i32) {
+        normal_position(self.work_area, size, self.dpi)
+    }
+}
 
 pub struct SearchWindow {
     window: TransientWindow,
@@ -77,9 +115,15 @@ impl SearchWindow {
         }
     }
 
-    pub fn open(&mut self, anchor: WindowHandle, width: u32, height: u32) -> Result<()> {
+    pub fn open(
+        &mut self,
+        placement: &SearchPlacement,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
         let size = PopupSize::new(width, height)?;
-        prepare_launcher(&mut self.window, anchor.raw(), size)?;
+        let (x, y) = placement.position(size);
+        self.window.prepare_topmost(x, y, size.width, size.height)?;
         super::procedure::apply_rounded_region(self.hwnd(), 0);
         super::procedure::start_search_clock_timer(self.hwnd())?;
         super::procedure::start_search_focus_timer(self.hwnd())?;
@@ -95,12 +139,13 @@ impl SearchWindow {
 
     pub fn apply_geometry(
         &self,
-        anchor: WindowHandle,
+        placement: &SearchPlacement,
         width: u32,
         height: u32,
     ) -> Result<()> {
         let size = PopupSize::new(width, height)?;
-        update_launcher_geometry(&self.window, anchor.raw(), size)?;
+        let (x, y) = placement.position(size);
+        self.window.update_topmost(x, y, size.width, size.height)?;
         super::procedure::apply_rounded_region(self.hwnd(), 0);
         Ok(())
     }
@@ -188,48 +233,38 @@ impl PopupSize {
     }
 }
 
-fn prepare_launcher(
-    window: &mut TransientWindow,
-    anchor: HWND,
-    size: PopupSize,
-) -> Result<()> {
-    let anchor = if anchor.is_invalid() {
-        window.hwnd()
-    } else {
-        anchor
-    };
-    let monitor = nearest_display(anchor)?;
-    let dpi = monitor.dpi()?;
-    let (x, y) = normal_position(monitor.work_area, size, dpi);
-    window.prepare_topmost(x, y, size.width, size.height)?;
-    Ok(())
-}
-
-fn update_launcher_geometry(
-    window: &TransientWindow,
-    anchor: HWND,
-    size: PopupSize,
-) -> Result<()> {
-    let anchor = if anchor.is_invalid() {
-        window.hwnd()
-    } else {
-        anchor
-    };
-    let monitor = nearest_display(anchor)?;
-    let dpi = monitor.dpi()?;
-    let (x, y) = normal_position(monitor.work_area, size, dpi);
-    window.update_topmost(x, y, size.width, size.height)?;
-    Ok(())
-}
-
 fn normal_position(work_area: ScreenArea, size: PopupSize, dpi: DpiScale) -> (i32, i32) {
     let work_height = work_area.height().max(0);
     let proportional_top = work_height.saturating_mul(12).saturating_add(50) / 100;
     let minimum_top = dpi.physical_i32(NORMAL_TOP_MINIMUM_DIPS);
-    (
+    work_area.clamp_origin_for_size(
         work_area.centered_origin(size.width, size.height).0,
         work_area
             .top
             .saturating_add(proportional_top.max(minimum_top)),
+        size.width,
+        size.height,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_origin_stays_inside_offset_work_areas() {
+        let work_area = ScreenArea {
+            left: -1280,
+            top: 40,
+            right: 0,
+            bottom: 640,
+        };
+        let dpi = DpiScale::from_system(192);
+        let short = PopupSize::new(1120, 348).unwrap();
+        assert_eq!(normal_position(work_area, short, dpi), (-1200, 144));
+        let tall = PopupSize::new(1120, 580).unwrap();
+        assert_eq!(normal_position(work_area, tall, dpi), (-1200, 60));
+        let full = PopupSize::new(1280, 600).unwrap();
+        assert_eq!(normal_position(work_area, full, dpi), (-1280, 40));
+    }
 }

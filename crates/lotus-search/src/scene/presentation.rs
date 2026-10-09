@@ -99,9 +99,9 @@ impl<Asset: Clone> LauncherScene<Asset> {
             before: self.display_query_before_cursor().to_owned(),
             bounds,
             style,
-            top_inset: self.scale_length(13.0),
-            bottom_inset: self.scale_length(13.0),
-            width: self.scale_length(1.0),
+            top_inset: self.scale_length(13.0).min(bounds.height() / 2.0),
+            bottom_inset: self.scale_length(13.0).min(bounds.height() / 2.0),
+            width: self.scale_length(1.0).min(bounds.width()),
             color: self.theme().accent,
         });
     }
@@ -303,33 +303,32 @@ fn rect(value: PixelRect) -> PresentationRect {
 }
 
 fn inset(mut rect: PresentationRect, amount: f32) -> PresentationRect {
-    rect.left += amount;
-    rect.top += amount;
-    rect.right -= amount;
-    rect.bottom -= amount;
+    let horizontal = amount.min(rect.width() / 2.0);
+    let vertical = amount.min(rect.height() / 2.0);
+    rect.left += horizontal;
+    rect.top += vertical;
+    rect.right -= horizontal;
+    rect.bottom -= vertical;
     rect
 }
 
 fn search_text_rect(query: PresentationRect) -> PresentationRect {
     let scale = query.height() / 50.0;
+    let left = (query.left + 44.0 * scale).min(query.right);
     PresentationRect::new(
-        query.left + 44.0 * scale,
+        left,
         query.top,
-        query.right - 14.0 * scale,
+        (query.right - 14.0 * scale).max(left),
         query.bottom,
     )
 }
 
 fn search_glyph_rect(query: PresentationRect) -> PresentationRect {
     let scale = query.height() / 50.0;
-    let size = 17.0 * scale;
+    let size = (17.0 * scale).min(query.width());
+    let left = (query.left + 14.0 * scale).min(query.right - size);
     let top = query.top + (query.height() - size) / 2.0;
-    PresentationRect::new(
-        query.left + 14.0 * scale,
-        top,
-        query.left + 14.0 * scale + size,
-        top + size,
-    )
+    PresentationRect::new(left, top, left + size, top + size)
 }
 
 #[allow(

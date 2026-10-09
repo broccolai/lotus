@@ -4,7 +4,7 @@ use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_windows::graphics::launcher_surface::LauncherCompositionSurfaceState;
 use lotus_windows::graphics::{DeviceState, GraphicsDevice, SurfaceError, SurfaceSize};
-use lotus_windows::window::{DismissRequest, DockWindow, SearchEvent, SearchWindow};
+use lotus_windows::window::{DismissRequest, SearchEvent, SearchPlacement, SearchWindow};
 
 use crate::app::AppError;
 use crate::app::surface_render::frame_outcome;
@@ -61,11 +61,10 @@ impl LauncherSurface {
 
     pub(super) fn open_window(
         &mut self,
-        dock: &DockWindow,
+        placement: &SearchPlacement,
         size: lotus_search::scene::LauncherSize,
     ) -> Result<(), AppError> {
-        self.window
-            .open(dock.handle(), size.width(), size.height())?;
+        self.window.open(placement, size.width(), size.height())?;
         Ok(())
     }
 
@@ -89,19 +88,9 @@ impl LauncherSurface {
         self.ensure_surface(surface_size(size)?, graphics)
     }
 
-    pub(super) fn correct_open_geometry(
-        &self,
-        dock: &DockWindow,
-        desired: lotus_search::scene::LauncherSize,
-    ) -> Result<(), AppError> {
-        self.window
-            .apply_geometry(dock.handle(), desired.width(), desired.height())?;
-        Ok(())
-    }
-
     pub(super) fn apply_geometry(
         &mut self,
-        dock: &DockWindow,
+        placement: &SearchPlacement,
         desired: lotus_search::scene::LauncherSize,
         graphics: &mut DeviceState,
         force_placement: bool,
@@ -110,7 +99,7 @@ impl LauncherSurface {
         let size_changed = self.last_applied_size != Some(size);
         if size_changed || force_placement {
             self.window
-                .apply_geometry(dock.handle(), desired.width(), desired.height())?;
+                .apply_geometry(placement, desired.width(), desired.height())?;
         }
         if size_changed && let Some(surface) = &mut self.surface {
             resize_surface(graphics, surface.value_mut(), size)?;
