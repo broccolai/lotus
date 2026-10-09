@@ -8,6 +8,14 @@ pub(in crate::app) fn status_items(
     if !settings.show_system_status {
         return Vec::new();
     }
+    let (mut date, time) = if settings.show_date_time_status {
+        lotus_windows::clock::local_date_time(settings.use_24_hour_time)
+    } else {
+        (String::new(), String::new())
+    };
+    if !settings.show_date_in_status {
+        date.clear();
+    }
     let snapshot = super::projection::StatusSnapshot {
         advanced_color_label: if settings.show_hdr_status {
             lotus_windows::advanced_color::state(owner)
@@ -22,14 +30,8 @@ pub(in crate::app) fn status_items(
                 lotus_windows::network::connection_kind(),
                 lotus_windows::network::NetworkConnectionKind::Ethernet
             ),
-        date: (settings.show_date_time_status && settings.show_date_in_status)
-            .then(lotus_windows::clock::local_date)
-            .unwrap_or_default(),
-        time: if settings.show_date_time_status {
-            lotus_windows::clock::local_time(settings.use_24_hour_time)
-        } else {
-            String::new()
-        },
+        date,
+        time,
     };
     super::projection::status_items(settings, &snapshot)
 }
