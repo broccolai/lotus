@@ -222,6 +222,7 @@ impl SwitcherRuntime {
             self.window
                 .show_centered(&placement, scene.desired_size())?;
         }
+        self.reconcile_pointer();
         Ok(())
     }
 
@@ -233,8 +234,29 @@ impl SwitcherRuntime {
         if let Some(scene) = &mut self.scene {
             let _changed = scene.set_selected(session.selected_index());
         }
+        self.reconcile_pointer();
         self.request_visible_icons();
         self.invalidate();
+    }
+
+    fn reconcile_pointer(&mut self) {
+        let Some(scene) = &mut self.scene else {
+            return;
+        };
+        let changed = match self.window.pointer_position() {
+            Some(point) => scene.pointer_move(point.x, point.y),
+            None => scene.pointer_left(),
+        };
+        self.window.set_pointer_cursor(
+            if matches!(scene.hovered(), Some(SwitcherHitTarget::Close(_))) {
+                PointerCursor::Hand
+            } else {
+                PointerCursor::Arrow
+            },
+        );
+        if changed {
+            self.invalidate();
+        }
     }
 
     pub(super) fn commit(&mut self) {

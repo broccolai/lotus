@@ -3,12 +3,14 @@ use std::rc::Rc;
 
 use lotus_core::window::WindowId;
 use lotus_ui::geometry::NonZeroPhysicalSize;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, IsWindow, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
 };
 
-use super::procedure::{SwitcherEvent, WindowClass};
+use super::procedure::{SignedPoint, SwitcherEvent, WindowClass};
 use crate::NativeError;
 use crate::platform::windows::backdrop;
 use crate::platform::windows::display::{
@@ -156,8 +158,25 @@ impl SwitcherWindow {
         self.window.hide();
     }
 
+    pub fn pointer_position(&self) -> Option<SignedPoint> {
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&raw mut point) }.ok()?;
+        if unsafe { WindowFromPoint(point) } != self.window.hwnd()
+            || !unsafe { ScreenToClient(self.window.hwnd(), &raw mut point) }.as_bool()
+        {
+            return None;
+        }
+        Some(SignedPoint {
+            x: point.x,
+            y: point.y,
+        })
+    }
+
     pub fn set_pointer_cursor(&self, cursor: PointerCursor) {
-        self.window.state().set_pointer_cursor(cursor);
+        self.window.state().pointer_cursor.set(cursor);
+        if self.pointer_position().is_some() {
+            let _ = cursor.apply();
+        }
     }
 
     pub fn drain_events_up_to(
