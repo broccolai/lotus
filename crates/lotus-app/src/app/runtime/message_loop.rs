@@ -34,7 +34,8 @@ pub(crate) fn run_message_loop(
     let heartbeat = UiHeartbeatTimer::start(
         auxiliary.input_enabled(),
         runtime.integration.requires_maintenance()
-            || badges::maintenance_required(runtime, dock_model),
+            || badges::maintenance_required(runtime, dock_model)
+            || !window_tracker.is_running(),
         runtime.startup_mode.allows_shell_integration()
             && dock_model.settings().auto_hide_dock,
     )?;
@@ -100,6 +101,9 @@ impl MessageLoop<'_, '_> {
             let mut timing = MessageTiming::default();
             let result = self.process_message(&message, &mut timing);
             if result.is_ok() {
+                if self.window_tracker.maintain() {
+                    self.schedule_event_continuation();
+                }
                 if self.maintain_notification_badges() {
                     self.primary_dock.invalidate();
                     self.pending_frame = true;
@@ -140,6 +144,7 @@ impl MessageLoop<'_, '_> {
     fn requires_maintenance(&self) -> bool {
         self.runtime.integration.requires_maintenance()
             || badges::maintenance_required(self.runtime, self.dock_model)
+            || !self.window_tracker.is_running()
     }
 
     fn prioritize_continuation_boundary(

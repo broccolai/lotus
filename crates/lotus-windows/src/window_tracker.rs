@@ -2,20 +2,20 @@ mod diagnostics;
 mod enumeration;
 mod events;
 mod foreground;
+mod lifecycle;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use lotus_core::application::{WindowApplicationFacts, is_reliable_registered_id};
 use lotus_core::window::{TrackedWindowKey, WindowId, WindowInfo};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, GetWindowThreadProcessId, IsWindow, KillTimer, MSG,
     PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, TranslateMessage, WM_QUIT,
@@ -195,6 +195,9 @@ fn tombstone_target(
 pub struct WindowTracker {
     shared: Arc<SharedState>,
     worker: BackgroundWorker,
+    startup: Option<lifecycle::WorkerStartup>,
+    next_worker_start: Instant,
+    mode: crate::startup::StartupMode,
     windows: Arc<[WindowInfo]>,
     own_process_id: u32,
     fullscreen_window: Option<WindowId>,
@@ -284,69 +287,10 @@ impl IdentityStabilization {
 }
 
 impl WindowTracker {
-    pub fn start(mode: crate::startup::StartupMode) -> Result<Self, NativeError> {
-        let (own_process_id, ui_thread) =
-            unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
-        let shared = Arc::new(SharedState {
-            latest: Mutex::new(PublishedSnapshot::default()),
-            ui_thread,
-            worker_thread: std::sync::atomic::AtomicU32::new(0),
-            snapshot_pending: AtomicBool::new(false),
-            running: AtomicBool::new(true),
-        });
-        let (startup_sender, startup_receiver) = mpsc::sync_channel(1);
-        let worker_shared = Arc::clone(&shared);
-        let worker = thread::Builder::new()
-            .name("lotus-window-tracker".to_owned())
-            .spawn(move || {
-                run_worker(
-                    own_process_id,
-                    worker_shared,
-                    startup_sender,
-                    mode.allows_shell_integration(),
-                );
-            })
-            .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
-
-        let stop_shared = Arc::clone(&shared);
-        let worker = BackgroundWorker::new(worker, move || {
-            stop_shared.running.store(false, AtomicOrdering::Release);
-            request_worker_stop(&stop_shared);
-        });
-
-        match startup_receiver.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(_)) => {}
-            Ok(Err(message)) => {
-                return Err(Error::new(E_FAIL, message).into());
-            }
-            Err(_) => {
-                return Err(Error::new(E_FAIL, "Lotus window tracker did not start").into());
-            }
-        }
-        let snapshot = {
-            let latest = shared.latest.lock().map_err(|_| {
-                Error::new(E_FAIL, "Lotus window tracker state is unavailable")
-            })?;
-            shared
-                .snapshot_pending
-                .store(false, AtomicOrdering::Release);
-            latest.clone()
-        };
-
-        Ok(Self {
-            shared,
-            worker,
-            windows: snapshot.windows,
-            own_process_id,
-            fullscreen_window: snapshot.fullscreen_window,
-            window_revision: snapshot.window_revision,
-            fullscreen_revision: snapshot.fullscreen_revision,
-            presentation_revision: 0,
-        })
-    }
-
     pub fn is_running(&self) -> bool {
-        self.shared.running.load(AtomicOrdering::Acquire) && self.worker.is_running()
+        self.startup.is_none()
+            && self.shared.running.load(AtomicOrdering::Acquire)
+            && self.worker_is_running()
     }
 
     pub fn current_windows(&self) -> &[WindowInfo] {
@@ -399,7 +343,9 @@ impl WindowTracker {
     pub fn drain_published_snapshot(
         &mut self,
     ) -> Result<Option<WindowTrackerEvent>, NativeError> {
-        let snapshot = if self.is_running() {
+        let snapshot = if self.shared.running.load(AtomicOrdering::Acquire)
+            && self.worker_is_running()
+        {
             if !self
                 .shared
                 .snapshot_pending
@@ -492,6 +438,7 @@ fn run_worker(
     shared: Arc<SharedState>,
     startup: mpsc::SyncSender<Result<PublishedSnapshot, String>>,
     hooks_allowed: bool,
+    initial: PublishedSnapshot,
 ) {
     let mut completion = TrackerWorkerCompletion {
         shared: Arc::clone(&shared),
@@ -541,10 +488,10 @@ fn run_worker(
     let mut state = WorkerState {
         own_process_id,
         shared,
-        windows: Arc::from([]),
-        fullscreen_window: None,
-        window_revision: 0,
-        fullscreen_revision: 0,
+        windows: initial.windows,
+        fullscreen_window: initial.fullscreen_window,
+        window_revision: initial.window_revision,
+        fullscreen_revision: initial.fullscreen_revision,
         failures: 0,
         debounce_timer: None,
         identity_timer: None,
@@ -563,6 +510,8 @@ fn run_worker(
     }
     let _ = startup.send(Ok(state.snapshot()));
     drop(startup);
+    // Empty discovery must also wake the UI to acknowledge replacement readiness.
+    state.publish();
     events::activate_callbacks();
 
     worker_message_loop(&mut state);
