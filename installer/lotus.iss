@@ -36,6 +36,7 @@ Source: "..\target\release\lotus_explorer_bridge.dll"; DestDir: "{app}"; Flags: 
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\crates\lotus-windows\assets\fonts\OFL.txt"; DestDir: "{app}\licenses"; DestName: "Fraunces-OFL.txt"; Flags: ignoreversion
+Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

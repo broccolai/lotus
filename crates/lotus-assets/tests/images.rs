@@ -75,6 +75,19 @@ fn gif_with_dimensions(
     fs::write(path, bytes).unwrap();
 }
 
+fn oriented_jpeg(jpeg: &[u8]) -> Vec<u8> {
+    // EXIF little-endian TIFF, one SHORT orientation tag with value 6 (90 degrees).
+    let exif = [
+        b'E', b'x', b'i', b'f', 0, 0, b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3,
+        0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let mut bytes = jpeg[..2].to_vec();
+    bytes.extend_from_slice(&[0xFF, 0xE1, 0, 34]);
+    bytes.extend_from_slice(&exif);
+    bytes.extend_from_slice(&jpeg[2..]);
+    bytes
+}
+
 #[test]
 fn static_images_convert_to_premultiplied_bgra() {
     let directory = TestDirectory::new();
@@ -280,17 +293,29 @@ fn jpeg_orientation_is_applied_before_asset_storage() {
         .write_to(&mut encoded, ImageFormat::Jpeg)
         .unwrap();
     let jpeg = encoded.into_inner();
-    // EXIF little-endian TIFF, one SHORT orientation tag with value 6 (90 degrees).
-    let exif = [
-        b'E', b'x', b'i', b'f', 0, 0, b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3,
-        0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
-    ];
-    let mut bytes = jpeg[..2].to_vec();
-    bytes.extend_from_slice(&[0xFF, 0xE1, 0, 34]);
-    bytes.extend_from_slice(&exif);
-    bytes.extend_from_slice(&jpeg[2..]);
-    fs::write(&source, bytes).unwrap();
+    fs::write(&source, oriented_jpeg(&jpeg)).unwrap();
     let imported = import_custom_image(&source, &directory.0).unwrap();
     let image = load_custom_image(&imported).unwrap();
     assert_eq!((image.width(), image.height()), (3, 2));
+}
+
+#[test]
+fn high_resolution_jpeg_imports_scale_during_decode_and_preserve_orientation() {
+    let directory = TestDirectory::new();
+    let source = directory.file("photo.jpg");
+    let mut encoded = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(6_000, 4_000, Rgb([220, 40, 20])))
+        .write_to(&mut encoded, ImageFormat::Jpeg)
+        .unwrap();
+    let jpeg = encoded.into_inner();
+    fs::write(&source, &jpeg).unwrap();
+    let image = load_custom_image(&source).unwrap();
+    assert_eq!((image.width(), image.height()), (512, 341));
+    for (actual, expected) in image.pixels()[..4].iter().zip([20_u8, 40, 220, 255]) {
+        assert!(actual.abs_diff(expected) <= 2);
+    }
+    fs::write(&source, oriented_jpeg(&jpeg)).unwrap();
+    let imported = import_custom_image(&source, &directory.0).unwrap();
+    let image = load_custom_image(&imported).unwrap();
+    assert_eq!((image.width(), image.height()), (341, 512));
 }

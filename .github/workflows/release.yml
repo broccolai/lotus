@@ -54,6 +54,7 @@ jobs:
           $licenses = Join-Path $stage "licenses"
           New-Item -ItemType Directory -Path $licenses | Out-Null
           Copy-Item crates\lotus-windows\assets\fonts\OFL.txt -Destination (Join-Path $licenses "Fraunces-OFL.txt")
+          Copy-Item licenses\*.txt -Destination $licenses
           Compress-Archive -Path "$stage\*" -DestinationPath $archive
           $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $archive" | Set-Content "$archive.sha256" -Encoding ascii

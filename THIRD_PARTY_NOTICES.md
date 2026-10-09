@@ -1,5 +1,14 @@
 # Third-party notices
 
+## jpeg-decoder
+
+High-resolution JPEG thumbnails use the `jpeg-decoder` Rust crate.
+
+Copyright (c) 2016 The jpeg-decoder Developers.
+
+Licensed under the MIT License. Distributed builds include the complete license at
+`licenses/jpeg-decoder-MIT.txt`; the source copy is in the same repository path.
+
 ## Fluent UI System Icons
 
 The menu icons in `crates/lotus-windows/assets/fluent` are derived from Microsoft Fluent UI System Icons.

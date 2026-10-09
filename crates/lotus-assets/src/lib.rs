@@ -4,6 +4,7 @@
 
 mod decode;
 mod identity;
+mod jpeg;
 mod media;
 mod playback;
 mod store;
@@ -27,6 +28,8 @@ pub enum CustomImageError {
     Image(#[from] image::ImageError),
     #[error("could not process the animated GIF: {0}")]
     Gif(#[from] gif::DecodingError),
+    #[error("could not process the selected JPEG: {0}")]
+    Jpeg(#[from] jpeg_decoder::Error),
     #[error("could not store the selected image at `{path}`: {source}")]
     Store {
         path: PathBuf,

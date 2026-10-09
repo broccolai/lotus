@@ -16,7 +16,7 @@ use crate::{
     MascotLoopCount,
 };
 
-const MAX_ENCODED_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_ENCODED_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SOURCE_DIMENSION: u32 = 8_192;
 const MAX_STATIC_DECODED_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_MASCOT_FRAMES: usize = 120;
@@ -117,6 +117,15 @@ pub(crate) fn decode_static_image(
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;
     if decoder.total_bytes() > MAX_STATIC_DECODED_BYTES {
+        if format == ImageFormat::Jpeg {
+            let orientation = decoder
+                .orientation()
+                .unwrap_or(image::metadata::Orientation::NoTransforms);
+            drop(decoder);
+            let mut image = crate::jpeg::decode_thumbnail(encoded)?;
+            image.apply_orientation(orientation);
+            return Ok(image);
+        }
         return Err(CustomImageError::ImageTooLarge);
     }
     let orientation = decoder
