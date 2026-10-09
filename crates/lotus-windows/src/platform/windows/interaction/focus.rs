@@ -1,11 +1,10 @@
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetFocus, SetActiveWindow, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IDC_ARROW, IDC_HAND,
-    IDC_SIZEWE, LoadCursorW, SetCursor, SetForegroundWindow,
+    BringWindowToTop, GetForegroundWindow, IDC_ARROW, IDC_HAND, IDC_SIZEWE, LoadCursorW,
+    SetCursor, SetForegroundWindow,
 };
 
 use crate::NativeError;
@@ -13,6 +12,7 @@ use crate::NativeError;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FocusClaim {
     Owned,
+    Requested,
     Denied,
 }
 
@@ -43,21 +43,13 @@ impl PointerCursor {
     }
 }
 
+/// Claim a Lotus window on this UI thread without joining a foreign input queue.
 pub(crate) fn claim_keyboard_focus(hwnd: HWND) -> FocusClaim {
     if owns_keyboard_focus(hwnd) || focus_once(hwnd) {
         return FocusClaim::Owned;
     }
 
-    let foreground = unsafe { GetForegroundWindow() };
-    let foreground_thread = window_thread(foreground);
-    let current_thread = unsafe { GetCurrentThreadId() };
-    let _attachment = InputQueueAttachment::new(current_thread, foreground_thread);
-
-    if focus_once(hwnd) {
-        FocusClaim::Owned
-    } else {
-        FocusClaim::Denied
-    }
+    FocusClaim::Denied
 }
 
 /// Claims a particular top-level window for delayed exact-window actions.
@@ -69,23 +61,17 @@ pub(crate) fn activate_exact_window(hwnd: HWND) -> FocusClaim {
         return FocusClaim::Owned;
     }
 
-    let foreground = unsafe { GetForegroundWindow() };
-    let foreground_thread = window_thread(foreground);
-    let target_thread = window_thread(hwnd);
-    let current_thread = unsafe { GetCurrentThreadId() };
-    let _foreground_attachment =
-        InputQueueAttachment::new(current_thread, foreground_thread);
-    let _target_attachment = InputQueueAttachment::new(current_thread, target_thread);
-
-    let _requested = request_activation(hwnd);
-    exact_foreground_claim(hwnd, unsafe { GetForegroundWindow() })
-}
-
-fn window_thread(hwnd: HWND) -> u32 {
-    if hwnd.is_invalid() {
-        return 0;
+    // With separate input queues, Windows dispatches foreign activation
+    // asynchronously. Attaching queues would make a hung target block Lotus.
+    let requested = unsafe { SetForegroundWindow(hwnd) }.as_bool();
+    let claim = exact_foreground_claim(hwnd, unsafe { GetForegroundWindow() });
+    if claim.is_owned() {
+        claim
+    } else if requested {
+        FocusClaim::Requested
+    } else {
+        FocusClaim::Denied
     }
-    unsafe { GetWindowThreadProcessId(hwnd, None) }
 }
 
 fn focus_once(hwnd: HWND) -> bool {
@@ -96,16 +82,6 @@ fn focus_once(hwnd: HWND) -> bool {
         let _ = SetFocus(Some(hwnd));
     }
     owns_keyboard_focus(hwnd)
-}
-
-fn request_activation(hwnd: HWND) -> bool {
-    unsafe {
-        let _ = BringWindowToTop(hwnd);
-        let requested = SetForegroundWindow(hwnd).as_bool();
-        let _ = SetActiveWindow(hwnd);
-        let _ = SetFocus(Some(hwnd));
-        requested
-    }
 }
 
 fn owns_exact_foreground(hwnd: HWND) -> bool {
@@ -123,33 +99,5 @@ fn exact_foreground_claim(requested: HWND, foreground: HWND) -> FocusClaim {
 fn owns_keyboard_focus(hwnd: HWND) -> bool {
     unsafe {
         GetForegroundWindow() == hwnd && GetActiveWindow() == hwnd && GetFocus() == hwnd
-    }
-}
-
-struct InputQueueAttachment {
-    source: u32,
-    target: u32,
-    attached: bool,
-}
-
-impl InputQueueAttachment {
-    fn new(source: u32, target: u32) -> Self {
-        let attached = source != 0
-            && target != 0
-            && source != target
-            && unsafe { AttachThreadInput(source, target, true) }.as_bool();
-        Self {
-            source,
-            target,
-            attached,
-        }
-    }
-}
-
-impl Drop for InputQueueAttachment {
-    fn drop(&mut self) {
-        if self.attached {
-            let _ = unsafe { AttachThreadInput(self.source, self.target, false) };
-        }
     }
 }
