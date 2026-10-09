@@ -12,6 +12,8 @@ pub const CURRENT_APPEARANCE_VERSION: u32 = 3;
 pub const CURRENT_ONBOARDING_VERSION: u32 = 1;
 pub const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 1;
 
+const DEFAULT_BACKGROUND_OPACITY: f64 = 0.56;
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NotificationBadgeStyle {
@@ -190,7 +192,7 @@ impl Default for DockSettings {
             screen_edge_inset: 12,
             corner_radius: 8,
             appearance_version: CURRENT_APPEARANCE_VERSION,
-            background_opacity: 0.56,
+            background_opacity: DEFAULT_BACKGROUND_OPACITY,
             use_acrylic: true,
             background_color: "#11141A".into(),
             accent_color: "#F5A5A5".into(),
@@ -278,7 +280,11 @@ impl DockSettings {
     }
 
     fn normalize_appearance(&mut self) {
-        self.background_opacity = self.background_opacity.clamp(0.08, 0.95);
+        self.background_opacity = if self.background_opacity.is_finite() {
+            self.background_opacity.clamp(0.08, 0.95)
+        } else {
+            DEFAULT_BACKGROUND_OPACITY
+        };
         self.window_picker_style = WindowPickerStyle::Thumbnails;
 
         if !is_hex_color(&self.background_color) {
@@ -522,7 +528,7 @@ pub fn merge_application_icon_overrides(
     let mut merged = draft
         .iter()
         .cloned()
-        .map(|mut staged| {
+        .filter_map(|mut staged| {
             let baseline = baseline
                 .iter()
                 .find(|saved| saved.id.eq_ignore_ascii_case(&staged.id));
@@ -530,7 +536,7 @@ pub fn merge_application_icon_overrides(
                 .iter()
                 .find(|saved| saved.id.eq_ignore_ascii_case(&staged.id));
             if baseline == Some(&staged) {
-                return current.cloned().unwrap_or(staged);
+                return current.cloned();
             }
             if let (Some(baseline), Some(current)) = (baseline, current) {
                 for alias in &current.match_executables {
@@ -547,7 +553,7 @@ pub fn merge_application_icon_overrides(
                     }
                 }
             }
-            staged
+            Some(staged)
         })
         .collect::<Vec<_>>();
     for live in current {

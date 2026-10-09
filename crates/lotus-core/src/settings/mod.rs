@@ -1,4 +1,5 @@
 mod codec;
+mod compatibility;
 mod model;
 mod store;
 
