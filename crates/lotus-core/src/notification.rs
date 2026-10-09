@@ -16,6 +16,29 @@ pub struct NotificationCount {
     pub is_lower_bound: bool,
 }
 
+/// Extracts taskbar evidence without inventing an exact count for unnumbered text.
+pub fn count_from_description(description: &str) -> Option<NotificationCount> {
+    let description = description.trim();
+    if description.is_empty() || description.eq_ignore_ascii_case("no notifications") {
+        return None;
+    }
+    let number = description
+        .split(|character: char| !character.is_ascii_digit())
+        .find(|part| !part.is_empty())
+        .and_then(|part| part.parse::<u32>().ok());
+    match number {
+        Some(0) => None,
+        Some(value) => Some(NotificationCount {
+            value,
+            is_lower_bound: description.contains('+'),
+        }),
+        None => Some(NotificationCount {
+            value: 1,
+            is_lower_bound: true,
+        }),
+    }
+}
+
 pub fn count_for_item(
     item: &DockItem,
     sources: &[NotificationSource],

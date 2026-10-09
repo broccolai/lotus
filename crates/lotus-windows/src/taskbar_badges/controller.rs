@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lotus_core::notification::NotificationSource;
+use lotus_core::notification::{NotificationCount, NotificationSource};
 use windows::Win32::Foundation::{E_FAIL, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -209,8 +209,12 @@ impl BadgeAutomation {
             let exact_count =
                 providers::discord_badge_count(&self.automation, &automation_id);
             provider_reads += 1;
-            let Some(count) =
-                exact_count.or_else(|| providers::badge_count(&automation_id, &help_text))
+            let Some(count) = exact_count
+                .map(|value| NotificationCount {
+                    value,
+                    is_lower_bound: false,
+                })
+                .or_else(|| providers::badge_count(&automation_id, &help_text))
             else {
                 continue;
             };
@@ -221,9 +225,8 @@ impl BadgeAutomation {
                     .unwrap_or(&automation_id)
                     .to_owned(),
                 package_family_name: String::new(),
-                count,
-                count_is_lower_bound: exact_count.is_none()
-                    && providers::is_discord(&automation_id),
+                count: count.value,
+                count_is_lower_bound: count.is_lower_bound,
             });
         }
         Ok(BadgeScan {

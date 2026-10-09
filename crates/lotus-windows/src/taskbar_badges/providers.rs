@@ -1,23 +1,14 @@
+use lotus_core::notification::{NotificationCount, count_from_description};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{IUIAutomation, TreeScope_Descendants};
 
 use super::discovery;
 
-pub fn badge_count(automation_id: &str, description: &str) -> Option<u32> {
-    if description.eq_ignore_ascii_case("no notifications") || description.trim().is_empty()
-    {
-        return None;
-    }
-    let number = description
-        .split(|character: char| !character.is_ascii_digit())
-        .find(|part| !part.is_empty())
-        .and_then(|part| part.parse::<u32>().ok());
-    match number {
-        Some(_) if is_discord(automation_id) => Some(10),
-        Some(0) => None,
-        Some(value) => Some(value),
-        None => Some(1),
-    }
+pub fn badge_count(automation_id: &str, description: &str) -> Option<NotificationCount> {
+    count_from_description(description).map(|mut count| {
+        count.is_lower_bound |= is_discord(automation_id);
+        count
+    })
 }
 
 pub fn discord_badge_count(automation: &IUIAutomation, automation_id: &str) -> Option<u32> {
