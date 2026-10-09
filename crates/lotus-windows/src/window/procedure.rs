@@ -186,6 +186,7 @@ impl WindowState {
     pub fn clear_events(&self) {
         self.pending.clear();
         self.text_input.borrow_mut().reset();
+        self.left_button_pressed.set(false);
     }
 
     pub(super) fn advance_interaction(&self) {

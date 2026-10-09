@@ -1,11 +1,17 @@
+use std::sync::Mutex;
+
+use windows::Win32::Foundation::LPARAM;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWLP_USERDATA, SetWindowLongPtrW, WINDOW_EX_STYLE,
-    WS_POPUP,
+    WM_CANCELMODE, WM_LBUTTONDOWN, WM_LBUTTONUP, WS_POPUP,
 };
 use windows::core::w;
 
 use super::{WindowClass, WindowKind, WindowState, window_kind, with_window_state};
 use crate::platform::windows::native_window::{WindowCreation, current_instance};
+
+// The native class has one process-wide name; serialize tests that own it.
+static CLASS_TESTS: Mutex<()> = Mutex::new(());
 
 #[test]
 fn foreign_window_userdata_is_never_interpreted_as_lotus_state() {
@@ -34,6 +40,7 @@ fn foreign_window_userdata_is_never_interpreted_as_lotus_state() {
 
 #[test]
 fn owned_state_survives_reentrant_destruction_and_leaves_the_registry() {
+    let _class_test = CLASS_TESTS.lock().unwrap();
     let class = WindowClass::register(current_instance().unwrap()).unwrap();
     let window = class
         .create_window(
@@ -58,4 +65,46 @@ fn owned_state_survives_reentrant_destruction_and_leaves_the_registry() {
         assert_eq!(state.kind(), WindowKind::Settings);
     });
     assert_eq!(window_kind(hwnd), None);
+}
+
+#[test]
+fn popup_clicks_require_a_press_that_survives_cancellation_and_event_clearing() {
+    let _class_test = CLASS_TESTS.lock().unwrap();
+    let class = WindowClass::register(current_instance().unwrap()).unwrap();
+    for state in [WindowState::search(), WindowState::switcher()] {
+        let window = class
+            .create_window(
+                WindowCreation {
+                    title: "popup click ownership regression",
+                    extended_style: WINDOW_EX_STYLE::default(),
+                    style: WS_POPUP,
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                    owner: None,
+                },
+                Box::new(state),
+            )
+            .unwrap();
+        let hwnd = window.hwnd();
+        // Clear resize and DPI events produced by creating the window.
+        window.state().clear_events();
+        super::pointer_capture::dispatch(hwnd, WM_LBUTTONUP, LPARAM(0));
+        assert!(!window.state().has_pending_events());
+
+        super::pointer_capture::dispatch(hwnd, WM_LBUTTONDOWN, LPARAM(0));
+        super::pointer_capture::dispatch(hwnd, WM_CANCELMODE, LPARAM(0));
+        super::pointer_capture::dispatch(hwnd, WM_LBUTTONUP, LPARAM(0));
+        assert!(!window.state().has_pending_events());
+
+        super::pointer_capture::dispatch(hwnd, WM_LBUTTONDOWN, LPARAM(0));
+        window.state().clear_events();
+        super::pointer_capture::dispatch(hwnd, WM_LBUTTONUP, LPARAM(0));
+        assert!(!window.state().has_pending_events());
+
+        super::pointer_capture::dispatch(hwnd, WM_LBUTTONDOWN, LPARAM(0));
+        super::pointer_capture::dispatch(hwnd, WM_LBUTTONUP, LPARAM(0));
+        assert!(window.state().has_pending_events());
+    }
 }

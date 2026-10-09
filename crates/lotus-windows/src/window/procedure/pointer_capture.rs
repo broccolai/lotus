@@ -27,8 +27,14 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, lparam: LPARAM) -> Option<LRESU
             PointerEvent::LeftButtonPressed { x, y }
         }
         WM_LBUTTONUP => {
-            with_window_state(hwnd, |state| state.left_button_pressed.set(false));
+            let mut was_pressed = false;
+            with_window_state(hwnd, |state| {
+                was_pressed = state.left_button_pressed.replace(false);
+            });
             release_pointer(hwnd);
+            if !was_pressed {
+                return Some(LRESULT(0));
+            }
             let (x, y) = client_point_from_lparam(lparam);
             PointerEvent::LeftButtonReleased { x, y }
         }
