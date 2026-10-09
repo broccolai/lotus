@@ -40,9 +40,7 @@ impl SearchController {
     }
 
     pub fn begin(&mut self, generation: Option<u64>, catalog: SearchCatalog) {
-        if let Some(generation) = generation {
-            self.catalog_generation = generation;
-        }
+        self.catalog_generation = generation.unwrap_or_default();
         self.model.reset(catalog);
         self.refresh_special_results();
     }
@@ -72,7 +70,7 @@ impl SearchController {
 
     pub fn edit_query(&mut self, edit: QueryEdit) -> bool {
         let changed = self.model.edit_query(edit);
-        if changed {
+        if changed && !matches!(edit, QueryEdit::MoveCursor(_) | QueryEdit::SelectAll) {
             self.refresh_special_results();
         }
         changed
@@ -113,6 +111,11 @@ impl SearchController {
         }
         self.result_limit = result_limit;
         let _changed = self.model.set_result_limit(result_limit);
+        self.command_selected = if result_limit == 0 || self.command_results.is_empty() {
+            None
+        } else {
+            Some(self.command_selected.unwrap_or(0))
+        };
         self.ensure_command_visible();
         true
     }
@@ -163,7 +166,7 @@ impl SearchController {
                 .filter(|index| *index < self.commands().len());
         }
         if self.is_calculator_mode() {
-            return Some(0);
+            return (self.result_limit != 0).then_some(0);
         }
         self.model.selected_index()
     }
@@ -205,7 +208,7 @@ impl SearchController {
     }
 
     pub fn selected_calculation(&self) -> Option<&Calculation> {
-        self.is_calculator_mode()
+        (self.is_calculator_mode() && self.result_limit != 0)
             .then_some(self.calculation.as_ref())
             .flatten()
     }
@@ -227,7 +230,8 @@ impl SearchController {
         };
 
         self.command_results = matching_commands(query);
-        self.command_selected = (!self.command_results.is_empty()).then_some(0);
+        self.command_selected =
+            (self.result_limit != 0 && !self.command_results.is_empty()).then_some(0);
         self.command_visible_start = 0;
     }
 
@@ -239,7 +243,7 @@ impl SearchController {
     }
 
     fn move_command_selection(&mut self, direction: SelectionMove) {
-        if self.command_results.is_empty() {
+        if self.result_limit == 0 || self.command_results.is_empty() {
             self.command_selected = None;
             return;
         }
@@ -255,6 +259,9 @@ impl SearchController {
     }
 
     fn select_command(&mut self, visible_index: usize) -> bool {
+        if visible_index >= self.commands().len() {
+            return false;
+        }
         let Some(index) = self.command_visible_start.checked_add(visible_index) else {
             return false;
         };

@@ -9,15 +9,14 @@ use lotus_core::application::{
     normalized_path,
 };
 use lotus_core::dock::DockItem;
-use lotus_core::search::{ApplicationEntry, SearchCatalog};
+use lotus_core::search::{ApplicationEntry, SearchCatalog, compose_catalog};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
-use super::identity::compose_catalog;
 use super::resolver::ApplicationCatalogSnapshot;
 use super::sources::discover_start_menu_entries;
-use crate::launch::{command_line_arguments, resolve_executable, shortcut_arguments};
+use crate::launch::{command_line_parameters, resolve_executable, shortcut_arguments};
 use crate::messages::SEARCH_CATALOG_WAKE as SEARCH_CATALOG_WAKE_MESSAGE;
 use crate::responsiveness::METRICS;
 
@@ -290,7 +289,11 @@ fn materialize_registered_application(entry: ApplicationEntry) -> Option<Catalog
         .or_else(|| entry.arguments.clone());
     let resolved_target = resolve_executable(&entry.launch_target);
     let preference = catalog_preference(arguments.as_deref(), resolved_target.as_deref());
-    let launch = LaunchSpec::new(&entry.launch_target, None)?;
+    let invocation_arguments = embedded_arguments
+        .is_none()
+        .then(|| entry.invocation_arguments())
+        .flatten();
+    let launch = LaunchSpec::new(&entry.launch_target, invocation_arguments)?;
     let canonical_launch = resolved_target
         .as_ref()
         .and_then(|target| LaunchSpec::new(target.to_string_lossy(), arguments.as_deref()));
@@ -304,7 +307,7 @@ fn materialize_registered_application(entry: ApplicationEntry) -> Option<Catalog
         .collect::<Vec<_>>();
     let parsed_arguments = arguments
         .as_deref()
-        .map(command_line_arguments)
+        .map(command_line_parameters)
         .unwrap_or_default();
     let provider_keys = application_provider_keys(
         entry.app_user_model_id.as_deref(),
@@ -386,7 +389,7 @@ fn catalog_preference(
     resolved_target: Option<&std::path::Path>,
 ) -> u8 {
     if arguments.is_some_and(|arguments| {
-        command_line_arguments(arguments)
+        command_line_parameters(arguments)
             .iter()
             .map(String::as_str)
             .any(|argument| argument.eq_ignore_ascii_case("--processStart"))

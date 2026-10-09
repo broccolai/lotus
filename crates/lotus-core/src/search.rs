@@ -1,9 +1,12 @@
+mod catalog;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 
+pub use catalog::compose_catalog;
 use serde::{Deserialize, Serialize};
 
-use crate::application::{ApplicationIdentity, LaunchSpec};
+use crate::application::{ApplicationIdentity, LaunchSpec, normalized_launch_target};
 
 const MAX_USAGE_ENTRIES: usize = 64;
 
@@ -456,7 +459,7 @@ fn normalize(value: &str) -> String {
     normalized
 }
 
-fn application_identity(entry: &ApplicationEntry) -> String {
+pub(crate) fn application_identity(entry: &ApplicationEntry) -> String {
     let identity = entry.application_identity();
     if entry.arguments.is_none() && identity.reliable_registered_id().is_some() {
         return identity
@@ -475,5 +478,5 @@ fn application_identity(entry: &ApplicationEntry) -> String {
 }
 
 fn normalize_target(value: &str) -> String {
-    value.trim().replace('/', "\\").to_lowercase()
+    normalized_launch_target(value).unwrap_or_default()
 }

@@ -101,28 +101,39 @@ pub(crate) fn shortcut_arguments(shortcut_path: &Path) -> Option<String> {
     (!arguments.is_empty()).then(|| arguments.to_owned())
 }
 
+/// Parses a complete command line, including Windows's special argv[0] rules.
 pub(crate) fn command_line_arguments(arguments: &str) -> Vec<String> {
-    if arguments.trim().is_empty() {
+    if arguments.trim().is_empty() || arguments.contains('\0') {
         return Vec::new();
     }
     let arguments = wide_null(arguments);
     let mut argument_count = 0;
     let raw =
         unsafe { CommandLineToArgvW(PCWSTR(arguments.as_ptr()), &raw mut argument_count) };
-    if raw.is_null() || argument_count <= 0 {
+    if raw.is_null() {
         return Vec::new();
     }
     let arguments = LocalArguments(raw);
-    unsafe {
-        std::slice::from_raw_parts(
-            arguments.0,
-            usize::try_from(argument_count).unwrap_or_default(),
-        )
+    let Ok(argument_count) = usize::try_from(argument_count) else {
+        return Vec::new();
+    };
+    unsafe { std::slice::from_raw_parts(arguments.0, argument_count) }
+        .iter()
+        .map(|value| unsafe { value.to_string() }.ok())
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
+/// Parses a parameter string without applying executable-name quoting rules
+/// to its first argument. The placeholder is never part of the returned values.
+pub(crate) fn command_line_parameters(parameters: &str) -> Vec<String> {
+    if parameters.trim().is_empty() {
+        return Vec::new();
     }
-    .iter()
-    .map(|value| unsafe { value.to_string() }.ok())
-    .collect::<Option<Vec<_>>>()
-    .unwrap_or_default()
+    command_line_arguments(&format!("lotus.exe {parameters}"))
+        .into_iter()
+        .skip(1)
+        .collect()
 }
 
 struct LocalArguments(*mut PWSTR);
@@ -225,6 +236,9 @@ fn has_extension(path: &Path, expected: &str) -> bool {
 }
 
 pub(super) fn expand_environment_variables(source: &str) -> Option<String> {
+    if source.contains('\0') {
+        return None;
+    }
     let source = wide_null(source);
     let required = unsafe { ExpandEnvironmentStringsW(PCWSTR(source.as_ptr()), None) };
     if required == 0 {
@@ -332,4 +346,46 @@ fn utf16_without_nul(value: &[u16]) -> &[u16] {
         .position(|unit| *unit == 0)
         .unwrap_or(value.len());
     &value[..length]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{command_line_arguments, command_line_parameters};
+
+    #[test]
+    fn inline_quotes_and_escaped_quotes_apply_to_the_first_parameter() {
+        assert_eq!(
+            command_line_parameters(
+                r#"--app="https://example.test/A\"B" --profile-directory="Profile 1""#,
+            ),
+            [
+                "--app=https://example.test/A\"B",
+                "--profile-directory=Profile 1"
+            ]
+        );
+    }
+
+    #[test]
+    fn leading_whitespace_does_not_create_a_placeholder_argument() {
+        assert_eq!(
+            command_line_parameters("  \t--flag \"a b\""),
+            ["--flag", "a b"]
+        );
+    }
+
+    #[test]
+    fn full_command_lines_keep_the_executable_name() {
+        assert_eq!(
+            command_line_arguments(r#""C:\Program Files\App.exe" --flag "a b""#),
+            [r"C:\Program Files\App.exe", "--flag", "a b"]
+        );
+    }
+
+    #[test]
+    fn empty_and_nul_containing_inputs_are_not_partially_parsed() {
+        for input in ["", " \t ", "--first\0 --second"] {
+            assert_eq!(command_line_arguments(input), Vec::<String>::new());
+            assert_eq!(command_line_parameters(input), Vec::<String>::new());
+        }
+    }
 }

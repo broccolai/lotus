@@ -203,7 +203,7 @@ fn chromium_context(pseudonymizer: &Pseudonymizer, arguments: Option<&str>) -> V
     let Some(arguments) = arguments else {
         return vec!["chromium_pwa=false".to_owned()];
     };
-    let arguments = crate::launch::command_line_arguments(arguments);
+    let arguments = crate::launch::command_line_parameters(arguments);
     let mut app_id = None;
     let mut app = None;
     let mut profile = None;

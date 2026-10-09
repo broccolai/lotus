@@ -1,13 +1,14 @@
 use std::path::Path;
 
-use lotus_core::application::RegisteredApplication;
-use lotus_core::dock::DockItem;
-use lotus_core::search::{ApplicationEntry, ApplicationSource, SearchCatalog};
+use super::{ApplicationEntry, ApplicationSource, SearchCatalog};
+use crate::application::RegisteredApplication;
+use crate::dock::DockItem;
 
 const WINDOWS_SETTINGS_NAME: &str = "Windows Settings";
 const WINDOWS_SETTINGS_TARGET: &str = "ms-settings:";
 
-pub(super) fn compose_catalog(
+/// Combines dock pins with parallel installed-application records and launchers.
+pub fn compose_catalog(
     dock_items: &[DockItem],
     applications: &[RegisteredApplication],
     discovered_entries: &[ApplicationEntry],
@@ -17,7 +18,7 @@ pub(super) fn compose_catalog(
         let entry = ApplicationEntry::new(
             item.display_name.clone(),
             item.launch_target.clone(),
-            Some(item.executable_path.clone()),
+            Some(item.icon_source.clone()),
         )
         .with_arguments(item.arguments.as_deref())
         .with_source(ApplicationSource::Pinned);
@@ -74,14 +75,15 @@ fn matches_hidden_executable(
 ) -> bool {
     let identity = application.application_identity();
     hidden_executables.iter().any(|hidden| {
-        let hidden = Path::new(hidden);
         let matches_path = [entry.launch_target.as_str(), entry.icon_source.as_str()]
             .into_iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(&hidden.to_string_lossy()));
+            .any(|candidate| candidate.eq_ignore_ascii_case(hidden));
         matches_path
-            || identity.has_executable_alias(&hidden.to_string_lossy())
+            || identity.has_executable_alias(hidden)
             || hidden
-                .file_stem()
+                .rsplit(['\\', '/'])
+                .next()
+                .and_then(|filename| Path::new(filename).file_stem())
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| entry.name.eq_ignore_ascii_case(name))
     })

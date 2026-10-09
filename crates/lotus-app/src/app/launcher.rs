@@ -687,19 +687,16 @@ impl LauncherRuntime {
         self.icon_settings_revision = self.icon_settings_revision.wrapping_add(1);
         self.icon_request_signature = None;
         self.catalog_projection = None;
-        let next_theme = theme_for(settings);
-        let theme_changed = self.theme != next_theme;
-        self.theme = next_theme;
-        let time_format_changed = self.use_24_hour_time != settings.use_24_hour_time;
+        self.theme = theme_for(settings);
         self.use_24_hour_time = settings.use_24_hour_time;
         let limit = usize::try_from(settings.search_result_limit).unwrap_or(8);
-        let result_limit_changed = self.controller.set_result_limit(limit);
-        if (result_limit_changed || theme_changed || time_format_changed)
-            && self.is_visible()
-        {
+        let _ = self.controller.set_result_limit(limit);
+        // Clearing the icon cache changes presentation even when the theme,
+        // clock format and result count stay the same.
+        if self.is_visible() {
             let size_before = self.desired_size();
             self.rebuild_scene(self.surface.dpi())?;
-            if result_limit_changed && self.desired_size() != size_before {
+            if self.desired_size() != size_before {
                 self.apply_geometry_if_changed(dock, graphics, false)?;
             }
             self.surface.invalidate();
@@ -752,10 +749,13 @@ impl LauncherIconKey {
 fn catalog_projection(dock_model: &DockRuntime) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for item in dock_model.items() {
+        item.application_key.hash(&mut hasher);
         item.id.hash(&mut hasher);
         item.display_name.hash(&mut hasher);
         item.launch_target.hash(&mut hasher);
+        item.arguments.hash(&mut hasher);
         item.executable_path.hash(&mut hasher);
+        item.icon_source.hash(&mut hasher);
         item.app_user_model_id.hash(&mut hasher);
         item.is_pinned.hash(&mut hasher);
     }
