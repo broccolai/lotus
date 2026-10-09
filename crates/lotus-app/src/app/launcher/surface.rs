@@ -59,24 +59,24 @@ impl LauncherSurface {
         self.window.dpi()
     }
 
-    pub(super) fn open_window(
+    pub(super) fn open(
         &mut self,
         placement: &SearchPlacement,
         size: lotus_search::scene::LauncherSize,
-    ) -> Result<(), AppError> {
-        self.window.open(placement, size.width(), size.height())?;
-        Ok(())
-    }
-
-    pub(super) fn commit_open(
-        &mut self,
-        size: lotus_search::scene::LauncherSize,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        let size = surface_size(size)?;
-        self.ensure_surface(size, graphics)?;
+        let surface_size = surface_size(size)?;
+        self.ensure_surface(surface_size, graphics)?;
+        if graphics.ready().is_none() {
+            return Err(AppError::GraphicsUnavailable);
+        }
+        if let Err(error) = self.window.open(placement, size.width(), size.height()) {
+            // Native preparation can start timers before a later step fails.
+            self.hide();
+            return Err(error.into());
+        }
         self.visible = true;
-        self.last_applied_size = Some(size);
+        self.last_applied_size = Some(surface_size);
         Ok(())
     }
 

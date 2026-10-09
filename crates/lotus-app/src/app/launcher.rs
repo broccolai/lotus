@@ -125,8 +125,7 @@ impl LauncherRuntime {
 
         let scene = self.scene.as_ref().ok_or(AppError::InvalidLauncherScene)?;
         let desired = scene.desired_size();
-        self.surface.open_window(&placement, desired)?;
-        self.surface.commit_open(desired, graphics)?;
+        self.surface.open(&placement, desired, graphics)?;
         Ok(())
     }
 
