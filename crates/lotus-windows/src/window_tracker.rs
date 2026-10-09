@@ -503,6 +503,7 @@ fn run_worker(
     events::activate_callbacks();
 
     worker_message_loop(&mut state);
+    state.shared.running.store(false, AtomicOrdering::Release);
     events::release_callback_thread(thread_id);
     state.shared.worker_thread.store(0, AtomicOrdering::Release);
     state.cancel_timers();
@@ -511,7 +512,17 @@ fn run_worker(
 
 fn worker_message_loop(state: &mut WorkerState) {
     let mut message = MSG::default();
-    while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.as_bool() {
+    loop {
+        let received = unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0;
+        if received <= 0 {
+            if received < 0 {
+                crate::diagnostics::record_error(
+                    "window_tracker.message_pump",
+                    &Error::from_thread(),
+                );
+            }
+            break;
+        }
         match message.message {
             events::REFRESH_MESSAGE => state.restart_debounce_timer(),
             WM_TIMER if state.debounce_timer == Some(message.wParam.0) => {
@@ -766,6 +777,10 @@ impl WorkerState {
     fn restart_debounce_timer(&mut self) {
         let timer = create_thread_timer(events::REFRESH_DELAY_MS);
         if timer == 0 {
+            if self.debounce_timer.is_none() {
+                events::clear_refresh_notification();
+                self.refresh();
+            }
             return;
         }
         self.cancel_debounce_timer();

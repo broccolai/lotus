@@ -146,6 +146,7 @@ fn run_worker(shared: Arc<SharedState>) {
     }
 
     worker_message_loop(&automation, &shared);
+    shared.running.store(false, Ordering::Release);
     shared.worker_thread.store(0, Ordering::Release);
     drop(shared);
 }
@@ -249,15 +250,31 @@ fn worker_message_loop(automation: &BadgeAutomation, shared: &SharedState) {
     let mut message = MSG::default();
     let mut debounce_timer = None;
     let mut last_scan = Instant::now();
-    while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.as_bool() {
+    loop {
+        let received = unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0;
+        if received <= 0 {
+            if received < 0 {
+                crate::diagnostics::record_error(
+                    "taskbar_badges.message_pump",
+                    &WindowsError::from_thread(),
+                );
+            }
+            break;
+        }
         match message.message {
-            BADGE_SCAN_MESSAGE => restart_debounce_timer(&mut debounce_timer),
+            BADGE_SCAN_MESSAGE => {
+                if !restart_debounce_timer(&mut debounce_timer) {
+                    shared.scan_queued.store(false, Ordering::Release);
+                    scan_and_publish(automation, shared);
+                    last_scan = Instant::now();
+                }
+            }
             WM_TIMER if debounce_timer == Some(message.wParam.0) => {
                 cancel_timer(&mut debounce_timer);
                 if let Some(remaining) =
                     BADGE_MIN_SCAN_INTERVAL.checked_sub(last_scan.elapsed())
+                    && restart_timer(&mut debounce_timer, remaining)
                 {
-                    restart_timer(&mut debounce_timer, remaining);
                     continue;
                 }
                 shared.scan_queued.store(false, Ordering::Release);
@@ -323,18 +340,19 @@ fn scan_and_publish(automation: &BadgeAutomation, shared: &SharedState) {
     }
 }
 
-fn restart_debounce_timer(timer: &mut Option<usize>) {
-    restart_timer(timer, Duration::from_millis(u64::from(BADGE_DEBOUNCE_MS)));
+fn restart_debounce_timer(timer: &mut Option<usize>) -> bool {
+    restart_timer(timer, Duration::from_millis(u64::from(BADGE_DEBOUNCE_MS)))
 }
 
-fn restart_timer(timer: &mut Option<usize>, delay: Duration) {
+fn restart_timer(timer: &mut Option<usize>, delay: Duration) -> bool {
     let milliseconds = u32::try_from(delay.as_millis().max(1)).unwrap_or(u32::MAX);
     let replacement = unsafe { SetTimer(None, 0, milliseconds, None) };
     if replacement == 0 {
-        return;
+        return timer.is_some();
     }
     cancel_timer(timer);
     *timer = Some(replacement);
+    true
 }
 
 fn cancel_timer(timer: &mut Option<usize>) {
