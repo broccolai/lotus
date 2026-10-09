@@ -1,5 +1,5 @@
 use lotus_dock::scene::{DockIcon, DockMetrics, DockScene, MediaItem, MediaSymbols};
-use lotus_media::{MediaControls, MediaWidgetLayout, PlaybackState};
+use lotus_media::{MediaControls, MediaSession, MediaWidgetLayout, PlaybackState};
 
 #[test]
 fn dock_and_media_share_one_rounded_height_at_custom_dpi() {
@@ -12,6 +12,7 @@ fn dock_and_media_share_one_rounded_height_at_custom_dpi() {
         )
         .unwrap();
         scene.replace_media(Some(MediaItem {
+            session: MediaSession::new(()).unwrap().id(),
             source_id: "player".into(),
             title: "Track".into(),
             artist: "Artist".into(),

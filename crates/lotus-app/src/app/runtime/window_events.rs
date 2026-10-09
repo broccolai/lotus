@@ -86,7 +86,13 @@ pub(super) fn drain_window_events(
         had_events = true;
         auxiliary.hide_launcher_on_status_press(&event);
         let activation = complete_after_graphics_loss(
-            auxiliary.handle_status_event(zone, event, graphics),
+            auxiliary.handle_status_event(
+                zone,
+                event,
+                primary_dock.window(),
+                dock_model,
+                graphics,
+            ),
             graphics,
         )?;
         if let Some(activation) = activation.flatten() {

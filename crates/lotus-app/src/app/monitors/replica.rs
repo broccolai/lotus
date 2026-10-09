@@ -178,9 +178,7 @@ impl MonitorDock {
     ) -> Result<(), AppError> {
         let interaction_changed = self.interaction_revision != interaction_revision;
         if !interaction_changed {
-            let interaction = self.scene.interaction();
-            scene.set_hovered(interaction.hovered);
-            scene.set_pressed(interaction.pressed);
+            scene.retain_interaction_from(&self.scene);
         }
         let size = scene.desired_size();
         if interaction_changed

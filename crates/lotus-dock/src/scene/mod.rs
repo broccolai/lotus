@@ -1,12 +1,13 @@
 use std::num::NonZeroU32;
 
-use lotus_media::{MediaControls, MediaHitTarget, PlaybackState};
+use lotus_media::{MediaControls, MediaHitTarget, MediaSessionId, PlaybackState};
 pub use lotus_ui::icon::{RasterIcon, RasterIconId};
 use lotus_ui::theme::Theme;
 
 pub type DockIcon<Asset> = lotus_ui::icon::Icon<Asset>;
 
 mod layout;
+mod pointer;
 mod presentation;
 
 pub use presentation::DockPresenter;
@@ -61,6 +62,7 @@ pub struct SystemStatusItem<Asset> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MediaItem<Asset> {
+    pub session: MediaSessionId,
     pub source_id: String,
     pub title: String,
     pub artist: String,
@@ -287,7 +289,12 @@ impl<Asset: Clone> DockScene<Asset> {
         let Some(dpi) = NonZeroU32::new(dpi) else {
             return false;
         };
+        if self.dpi == dpi {
+            return false;
+        }
         self.dpi = dpi;
+        self.interaction = DockInteractionState::default();
+        self.drag = None;
         true
     }
 
@@ -331,16 +338,20 @@ impl<Asset: Clone> DockScene<Asset> {
         self.show_desktop_button = visible;
     }
 
-    pub fn replace_media(&mut self, media: Option<MediaItem<Asset>>) {
+    pub fn replace_media(&mut self, media: Option<MediaItem<Asset>>) -> bool {
+        let targets = self.pointer_targets();
         self.media = media;
+        self.reconcile_pointer_targets(&targets)
     }
 
     pub const fn media(&self) -> Option<&MediaItem<Asset>> {
         self.media.as_ref()
     }
 
-    pub fn replace_status_items(&mut self, items: Vec<SystemStatusItem<Asset>>) {
+    pub fn replace_status_items(&mut self, items: Vec<SystemStatusItem<Asset>>) -> bool {
+        let targets = self.pointer_targets();
         self.status_items = items;
+        self.reconcile_pointer_targets(&targets)
     }
 
     pub fn status_items(&self) -> &[SystemStatusItem<Asset>] {

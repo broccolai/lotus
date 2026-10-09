@@ -8,7 +8,7 @@ use lotus_core::notification::{NotificationSource, count_for_item};
 use lotus_core::settings::{DockSettings, DockZone, NotificationBadgeStyle};
 use lotus_core::window::WindowInfo;
 use lotus_dock::model::project_snapshot;
-use lotus_media::MediaSnapshot;
+use lotus_media::{MediaSessionId, MediaSnapshot};
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::icon::RasterIcon;
 use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
@@ -72,10 +72,12 @@ pub(in crate::app) fn scene_items(
 
 pub(in crate::app) fn media_item(
     snapshot: &MediaSnapshot,
+    session: MediaSessionId,
     artwork: DockIcon,
     show_metadata: bool,
 ) -> MediaItem {
     MediaItem {
+        session,
         source_id: snapshot.source_id.clone(),
         title: snapshot.title.clone(),
         artist: snapshot.artist.clone(),

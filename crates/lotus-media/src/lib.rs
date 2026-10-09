@@ -153,19 +153,30 @@ impl MediaModel {
             MediaHitTarget::Metadata if !snapshot.source_id.is_empty() => {
                 Some(MediaWidgetAction::FocusSource)
             }
-            MediaHitTarget::Previous if snapshot.controls.previous => {
-                Some(MediaWidgetAction::Previous)
-            }
+            _ => snapshot.controls.action(snapshot.playback, target),
+        }
+    }
+}
+
+impl MediaControls {
+    pub fn action(
+        self,
+        playback: PlaybackState,
+        target: MediaHitTarget,
+    ) -> Option<MediaWidgetAction> {
+        match target {
+            MediaHitTarget::Previous if self.previous => Some(MediaWidgetAction::Previous),
             MediaHitTarget::PlayPause
-                if snapshot.playback == PlaybackState::Playing
-                    && snapshot.controls.pause =>
+                if playback == PlaybackState::Playing && self.pause =>
             {
                 Some(MediaWidgetAction::Pause)
             }
-            MediaHitTarget::PlayPause if snapshot.controls.play => {
+            MediaHitTarget::PlayPause
+                if playback != PlaybackState::Playing && self.play =>
+            {
                 Some(MediaWidgetAction::Play)
             }
-            MediaHitTarget::Next if snapshot.controls.next => Some(MediaWidgetAction::Next),
+            MediaHitTarget::Next if self.next => Some(MediaWidgetAction::Next),
             _ => None,
         }
     }

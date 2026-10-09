@@ -49,20 +49,21 @@ impl MediaRuntime {
                     let (session, snapshot) = snapshot.map_or((None, None), |observed| {
                         (Some(observed.session), Some(observed.snapshot))
                     });
+                    changed |= self.session != session;
                     self.session = session;
                     changed |= self.model.replace(snapshot);
                 }
                 MediaEvent::Unavailable(_) => {
-                    self.session = None;
+                    changed |= self.session.take().is_some();
                     changed |= self.model.replace(None);
                 }
             }
         }
-        changed && dock.replace_media(self.model.snapshot())
+        changed && self.refresh(dock)
     }
 
     pub(super) fn refresh(&self, dock: &mut DockRuntime) -> bool {
-        dock.replace_media(self.model.snapshot())
+        dock.replace_media(self.model.snapshot().zip(self.session))
     }
 
     pub(super) fn activate(

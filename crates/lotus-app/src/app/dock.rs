@@ -18,7 +18,7 @@ use lotus_core::window::{TrackedWindowKey, WindowInfo};
 use lotus_dock::interaction::DockInteraction;
 use lotus_dock::model::{DockModel, DockReorderRequest, SettingsImpact};
 use lotus_dock::scene::DockPresenter;
-use lotus_media::MediaSnapshot;
+use lotus_media::{MediaSessionId, MediaSnapshot};
 use lotus_settings::appearance::theme_for;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_windows::WindowHandle;
@@ -197,6 +197,9 @@ impl DockRuntime {
     }
 
     pub(super) fn set_dpi(&mut self, dpi: u32) -> Result<(), AppError> {
+        if dpi == self.scene.dpi() {
+            return Ok(());
+        }
         self.scene
             .set_dpi(dpi)
             .then_some(())
@@ -417,7 +420,9 @@ impl DockRuntime {
         if self.scene.status_items() == next {
             return false;
         }
-        self.scene.replace_status_items(next);
+        if self.scene.replace_status_items(next) {
+            self.invalidate_interaction();
+        }
         self.mark_changed();
         true
     }
@@ -427,21 +432,36 @@ impl DockRuntime {
         self.mark_changed();
     }
 
-    pub(super) fn replace_media(&mut self, snapshot: Option<&MediaSnapshot>) -> bool {
-        let media = snapshot.map(|snapshot| self.media_item(snapshot));
+    pub(super) fn replace_media(
+        &mut self,
+        observed: Option<(&MediaSnapshot, MediaSessionId)>,
+    ) -> bool {
+        let media = observed.map(|(snapshot, session)| self.media_item(snapshot, session));
         if self.media == media {
             return false;
         }
-        if self.media.as_ref().map(|media| &media.source_id)
-            != media.as_ref().map(|media| &media.source_id)
-        {
+        let action_changed = match (&self.media, &media) {
+            (Some(previous), Some(current)) => {
+                previous.session != current.session
+                    || previous.source_id != current.source_id
+                    || previous.controls != current.controls
+                    || previous.playback != current.playback
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        if action_changed {
             self.invalidate_interaction();
         }
         self.media = media;
         let docked = self.model.settings().show_media_controls
             && self.model.settings().media_zone == self.model.settings().dock_zone;
-        self.scene
-            .replace_media(docked.then(|| self.media.clone()).flatten());
+        if self
+            .scene
+            .replace_media(docked.then(|| self.media.clone()).flatten())
+        {
+            self.invalidate_interaction();
+        }
         self.mark_changed();
         true
     }
@@ -468,7 +488,11 @@ impl DockRuntime {
         self.scene.set_mascot(self.mascot.icon());
     }
 
-    fn media_item(&mut self, snapshot: &MediaSnapshot) -> MediaItem {
+    fn media_item(
+        &mut self,
+        snapshot: &MediaSnapshot,
+        session: MediaSessionId,
+    ) -> MediaItem {
         let artwork = self
             .assets
             .media_artwork(
@@ -480,7 +504,12 @@ impl DockRuntime {
                     .saturating_mul(NATIVE_ICON_SAMPLE_SCALE),
             )
             .unwrap_or(DockIcon::Embedded(EmbeddedIcon::FluentMusic));
-        projection::media_item(snapshot, artwork, self.model.settings().show_media_metadata)
+        projection::media_item(
+            snapshot,
+            session,
+            artwork,
+            self.model.settings().show_media_metadata,
+        )
     }
 
     pub(in crate::app) fn drain_hydrated_window_icons(
