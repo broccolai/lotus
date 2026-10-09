@@ -462,10 +462,11 @@ fn run_worker(
     };
     let reconcile_timer = create_thread_timer(events::RECONCILE_INTERVAL_MS);
     if reconcile_timer == 0 {
+        let error = Error::from_thread();
         events::release_callback_thread(thread_id);
         shared.worker_thread.store(0, AtomicOrdering::Release);
         drop(hooks);
-        let _ = startup.send(Err(Error::from_thread().to_string()));
+        let _ = startup.send(Err(error.to_string()));
         drop(startup);
         return;
     }

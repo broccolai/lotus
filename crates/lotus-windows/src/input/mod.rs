@@ -5,6 +5,8 @@ mod replay;
 mod shutdown;
 mod state;
 
+use std::marker::PhantomData;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -201,11 +203,13 @@ pub const fn is_input_wake(message: u32) -> bool {
     message == INPUT_WAKE
 }
 
+/// Owns heartbeat timers on the UI thread that creates and dispatches them.
 pub struct UiHeartbeatTimer {
     timer: Option<usize>,
     interval_ms: u32,
     next_deadline: Option<Instant>,
     transition_interval_ms: Option<u32>,
+    _thread: PhantomData<Rc<()>>,
 }
 
 impl UiHeartbeatTimer {
@@ -226,6 +230,7 @@ impl UiHeartbeatTimer {
             interval_ms,
             next_deadline: heartbeat_deadline(interval_ms),
             transition_interval_ms: None,
+            _thread: PhantomData,
         })
     }
 

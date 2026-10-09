@@ -70,6 +70,7 @@ pub(super) fn input_thread(
     let hook = match install_hook() {
         Ok(hook) => hook,
         Err(error) => {
+            shared.worker_thread.store(0, Ordering::Release);
             let _ = ready.send(Err(error.into()));
             let _ = completion.send(());
             drop(ready);
@@ -95,12 +96,11 @@ pub(super) fn input_thread(
     });
     let watchdog = unsafe { SetTimer(None, 0, HEARTBEAT_INTERVAL_MS, None) };
     if watchdog == 0 {
+        let error = windows::core::Error::from_thread();
         HOOK_STATE.with(|slot| *slot.borrow_mut() = None);
         drop(hook);
         shared.worker_thread.store(0, Ordering::Release);
-        let _ = ready.send(Err(InputError::Native(
-            windows::core::Error::from_thread().into(),
-        )));
+        let _ = ready.send(Err(InputError::Native(error.into())));
         let _ = completion.send(());
         return;
     }
@@ -109,7 +109,14 @@ pub(super) fn input_thread(
 
     loop {
         let result = unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0;
-        if result <= 0 || shared.stopping.load(Ordering::Acquire) {
+        if result < 0 {
+            crate::diagnostics::record_error(
+                "input.message_pump",
+                &windows::core::Error::from_thread(),
+            );
+            break;
+        }
+        if result == 0 || shared.stopping.load(Ordering::Acquire) {
             break;
         }
         if message.message == ALT_TAB_FALLBACK_REPLAY {
