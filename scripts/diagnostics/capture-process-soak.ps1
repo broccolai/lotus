@@ -28,15 +28,23 @@ function Get-WindowsBuildValue {
 function Get-FileMetadata {
     param([string] $Path)
 
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+    try {
+        if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+            return @{ Path = $Path; Version = "unknown"; Sha256 = "unknown" }
+        }
+        $file = Get-Item -LiteralPath $Path
+        $key = "$($file.FullName)/$($file.Length)/$($file.LastWriteTimeUtc.Ticks)"
+        if ($script:FileMetadataCache.ContainsKey($key)) { return $script:FileMetadataCache[$key] }
+        $version = $file.VersionInfo.ProductVersion
+        if (-not $version) { $version = "unknown" }
+        $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        $metadata = @{ Path = $file.FullName; Version = $version; Sha256 = $hash }
+        if ($script:FileMetadataCache.Count -ge 64) { $script:FileMetadataCache.Clear() }
+        $script:FileMetadataCache[$key] = $metadata
+        return $metadata
+    } catch {
         return @{ Path = $Path; Version = "unknown"; Sha256 = "unknown" }
     }
-
-    $file = Get-Item -LiteralPath $Path
-    $version = $file.VersionInfo.ProductVersion
-    if (-not $version) { $version = "unknown" }
-    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
-    return @{ Path = $file.FullName; Version = $version; Sha256 = $hash }
 }
 
 function Get-ProcessPath {
@@ -73,8 +81,7 @@ function Get-ProcessRow {
         [System.Diagnostics.Process] $Process,
         [datetime] $SampleTime,
         [hashtable] $Previous,
-        [hashtable] $Metadata,
-        [double] $ElapsedSeconds
+        [hashtable] $Metadata
     )
 
     $cpu = ""
@@ -87,28 +94,35 @@ function Get-ProcessRow {
     $uptime = ""
     try {
         $Process.Refresh()
+        if ($Process.HasExited) { return }
+        $name = $Process.ProcessName
+        $processId = $Process.Id
+        $started = $Process.StartTime.ToUniversalTime()
         $cpuTime = $Process.TotalProcessorTime.TotalSeconds
         $cpuSeconds = $cpuTime
-        if ($Previous.ContainsKey($Process.Id)) {
-            $delta = $cpuTime - $Previous[$Process.Id]
-            $cpu = [math]::Round(($delta / [math]::Max($ElapsedSeconds, 0.001)) * 100 / [Environment]::ProcessorCount, 2)
+        if ($Previous.ContainsKey($Process.Id) -and $Previous[$Process.Id].Started -eq $started) {
+            $delta = $cpuTime - $Previous[$Process.Id].CpuSeconds
+            $elapsed = ($SampleTime - $Previous[$Process.Id].SampleTime).TotalSeconds
+            if ($delta -ge 0 -and $elapsed -gt 0) {
+                $cpu = [math]::Round(($delta / $elapsed) * 100 / [Environment]::ProcessorCount, 2)
+            }
         }
-        $Previous[$Process.Id] = $cpuTime
+        $Previous[$Process.Id] = @{ Started = $started; CpuSeconds = $cpuTime; SampleTime = $SampleTime }
         $workingSet = $Process.WorkingSet64
         $privateBytes = $Process.PrivateMemorySize64
         $handles = $Process.HandleCount
         $threads = $Process.Threads.Count
         $commit = $Process.PagedMemorySize64
-        $uptime = [math]::Round(($SampleTime - $Process.StartTime).TotalSeconds, 3)
+        $uptime = [math]::Round(($SampleTime - $started).TotalSeconds, 3)
     } catch {
-        $cpu = ""
+        return
     }
 
     [pscustomobject]@{
         SchemaVersion = 1
         TimestampUtc = $SampleTime.ToUniversalTime().ToString("o")
-        ProcessName = $Process.ProcessName
-        ProcessId = $Process.Id
+        ProcessName = $name
+        ProcessId = $processId
         ExecutablePath = $Metadata.Path
         ProductVersion = $Metadata.Version
         ExecutableSha256 = $Metadata.Sha256
@@ -127,6 +141,7 @@ function Get-ProcessRow {
 }
 
 $script:DetectedWindowsBuild = Get-WindowsBuildValue $WindowsBuild
+$script:FileMetadataCache = @{}
 $resolvedOutput = [System.IO.Path]::GetFullPath($OutputPath)
 $parent = Split-Path -Parent $resolvedOutput
 if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
@@ -145,19 +160,38 @@ if (-not (Test-Path -LiteralPath $resolvedOutput)) {
 
 $previousCpu = @{}
 $end = [datetime]::UtcNow.AddMinutes($DurationMinutes)
-$lastSample = [datetime]::UtcNow
-while ([datetime]::UtcNow -lt $end) {
-    $now = [datetime]::UtcNow
-    $elapsed = ($now - $lastSample).TotalSeconds
-    $lastSample = $now
-    $processes = @()
-    if ($lotus) { $processes += $lotus }
-    $processes += @(Get-Process -Name explorer -ErrorAction SilentlyContinue)
-    foreach ($process in $processes | Sort-Object Id -Unique) {
-        $processMetadata = if ($process.ProcessName -ieq "lotus") { $metadata } else { Get-FileMetadata (Get-ProcessPath $process) }
-        Get-ProcessRow $process $now $previousCpu $processMetadata $elapsed | ConvertTo-Csv -NoTypeInformation | Select-Object -Skip 1 | Add-Content -LiteralPath $resolvedOutput -Encoding utf8NoBOM
+try {
+    while ([datetime]::UtcNow -lt $end) {
+        $now = [datetime]::UtcNow
+        if (-not $LotusProcessId) {
+            if ($lotus) { $lotus.Dispose() }
+            $lotus = Get-Process -Name lotus -ErrorAction SilentlyContinue | Select-Object -First 1
+        }
+        $processes = @()
+        if ($lotus) { $processes += $lotus }
+        $processes += @(Get-Process -Name explorer -ErrorAction SilentlyContinue)
+        $observed = @{}
+        foreach ($process in $processes | Sort-Object Id -Unique) {
+            try {
+                $path = Get-ProcessPath $process
+                if ($process -eq $lotus -and -not $path) { $path = $LotusPath }
+                $processMetadata = Get-FileMetadata $path
+                $row = Get-ProcessRow $process $now $previousCpu $processMetadata
+                if ($row) {
+                    $observed[$process.Id] = $true
+                    $row | ConvertTo-Csv -NoTypeInformation | Select-Object -Skip 1 | Add-Content -LiteralPath $resolvedOutput -Encoding utf8NoBOM
+                }
+            } finally {
+                if ($process -ne $lotus) { $process.Dispose() }
+            }
+        }
+        foreach ($id in @($previousCpu.Keys)) {
+            if (-not $observed.ContainsKey($id)) { $previousCpu.Remove($id) }
+        }
+        Start-Sleep -Seconds $IntervalSeconds
     }
-    Start-Sleep -Seconds $IntervalSeconds
+} finally {
+    if ($lotus) { $lotus.Dispose() }
 }
 
 Write-Host "Wrote process soak samples to $resolvedOutput"
