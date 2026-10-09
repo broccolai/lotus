@@ -9,7 +9,7 @@ use lotus_ui::icon::RasterIcon;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC, HGDIOBJ, SelectObject,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, HBITMAP, HDC, HGDIOBJ, SelectObject,
 };
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::UI::Shell::{
@@ -57,7 +57,9 @@ pub(super) fn copy_window_icon(window: TrackedWindowKey) -> Option<OwnedIcon> {
         if !crate::window_tracker::is_current_tracked_window(window) {
             return None;
         }
-        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
         let timeout = u32::try_from(remaining.as_millis().max(1)).unwrap_or(u32::MAX);
         let icon = crate::window_tracker::with_live_tracked_window(window, |hwnd| {
             window_icon(hwnd, kind, timeout).and_then(copy_icon)
@@ -196,10 +198,11 @@ fn load_namespace_icon(path: &[u16]) -> Option<OwnedIcon> {
             SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON,
         )
     };
-    if result == 0 || info.hIcon.0.is_null() {
+    if info.hIcon.0.is_null() {
         None
     } else {
-        Some(OwnedIcon(info.hIcon))
+        let icon = OwnedIcon(info.hIcon);
+        (result != 0).then_some(icon)
     }
 }
 
@@ -220,16 +223,19 @@ fn render_icon(icon: HICON, size: u32, background: u8) -> Result<Vec<u8>, Native
     let bitmap = OwnedDib::create(dc.get(), dimension, byte_len)?;
     let selection = SelectedBitmap::select(dc.get(), bitmap.get())?;
 
-    // SAFETY: The top-down DIB exposes exactly `byte_len` writable bytes while its bitmap lives.
-    let pixels =
-        unsafe { std::slice::from_raw_parts_mut(bitmap.bits().as_ptr(), byte_len) };
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.copy_from_slice(&[background, background, background, u8::MAX]);
+    {
+        // SAFETY: The live top-down DIB exposes exactly `byte_len` writable bytes.
+        // End this mutable borrow before GDI writes into the same storage.
+        let pixels =
+            unsafe { std::slice::from_raw_parts_mut(bitmap.bits().as_ptr(), byte_len) };
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[background, background, background, u8::MAX]);
+        }
     }
 
     // SAFETY: The memory DC has the live DIB selected, the icon is owned and live, and dimensions
     // were validated for both GDI and the allocated pixel buffer.
-    unsafe {
+    let drawn = unsafe {
         DrawIconEx(
             dc.get(),
             0,
@@ -240,9 +246,16 @@ fn render_icon(icon: HICON, size: u32, background: u8) -> Result<Vec<u8>, Native
             0,
             None,
             DI_NORMAL,
-        )?;
+        )
     };
-    let rendered = pixels.to_vec();
+    let flushed = unsafe { GdiFlush() }.as_bool();
+    drawn?;
+    if !flushed {
+        return Err(Error::new(E_FAIL, "GDI icon rendering could not be flushed").into());
+    }
+    // SAFETY: GdiFlush completed all drawing into the live DIB before this read.
+    let rendered =
+        unsafe { std::slice::from_raw_parts(bitmap.bits().as_ptr(), byte_len) }.to_vec();
     drop(selection);
     Ok(rendered)
 }

@@ -49,6 +49,8 @@ pub enum ActivationError {
     ForegroundDenied(WindowId),
     #[error("the dock item has an empty launch target")]
     EmptyLaunchTarget,
+    #[error("shell launch targets and arguments must not contain NUL characters")]
+    InvalidLaunchText,
     #[error("the launch target's environment variables could not be expanded")]
     EnvironmentExpansion,
     #[error("the application location no longer exists: {0}")]
@@ -273,12 +275,18 @@ struct LaunchRequest {
 
 impl LaunchRequest {
     fn new(target: &str, arguments: Option<&str>) -> Result<Self, ActivationError> {
+        if target.contains('\0') || arguments.is_some_and(|value| value.contains('\0')) {
+            return Err(ActivationError::InvalidLaunchText);
+        }
         if target.trim().is_empty() {
             return Err(ActivationError::EmptyLaunchTarget);
         }
 
         let target = expand_environment_variables(target)
             .ok_or(ActivationError::EnvironmentExpansion)?;
+        if target.trim().is_empty() {
+            return Err(ActivationError::EmptyLaunchTarget);
+        }
         Ok(Self {
             target,
             arguments: arguments.map(str::to_owned),
@@ -297,4 +305,25 @@ fn measure_activation(
     let result = operation();
     crate::responsiveness::METRICS.record_activation(started.elapsed());
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActivationError, LaunchRequest};
+
+    #[test]
+    fn embedded_nul_cannot_truncate_a_shell_launch_target() {
+        assert!(matches!(
+            LaunchRequest::new("app.exe\0other.exe", None),
+            Err(ActivationError::InvalidLaunchText)
+        ));
+    }
+
+    #[test]
+    fn embedded_nul_cannot_truncate_shell_launch_arguments() {
+        assert!(matches!(
+            LaunchRequest::new("app.exe", Some("--profile A\0--profile B")),
+            Err(ActivationError::InvalidLaunchText)
+        ));
+    }
 }

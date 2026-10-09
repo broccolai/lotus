@@ -116,7 +116,7 @@ fn execute_search_submission(
             execute_search_command(command, dock, graphics, dock_model, auxiliary)
         }
         LauncherSubmission::Calculation(value) => {
-            if let Err(error) = write_text(&value) {
+            if let Err(error) = write_text(dock.handle(), &value) {
                 show_error(
                     dock.handle(),
                     "Lotus Calculator",
