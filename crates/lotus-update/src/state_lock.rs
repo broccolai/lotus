@@ -5,7 +5,7 @@ use std::path::Path;
 /// Serializes update state across processes. Keep the lock file at a stable path;
 /// removing it would allow a new owner to lock a different file at the same name.
 pub struct UpdateStateLock {
-    _file: File,
+    file: File,
 }
 
 impl UpdateStateLock {
@@ -17,10 +17,18 @@ impl UpdateStateLock {
             .truncate(false)
             .open(path)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
+            Ok(()) => Ok(Some(Self { file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(error),
         }
+    }
+}
+
+impl Drop for UpdateStateLock {
+    fn drop(&mut self) {
+        // Closing alone can leave the lock alive in a briefly inherited Unix file
+        // description while another thread spawns a child. Release this lease now.
+        let _ = self.file.unlock();
     }
 }
 
@@ -58,6 +66,17 @@ mod tests {
         assert!(UpdateStateLock::try_acquire(&path.0).unwrap().is_none());
         drop(owner);
         assert!(UpdateStateLock::try_acquire(&path.0).unwrap().is_some());
+    }
+
+    #[test]
+    fn dropping_owner_releases_even_a_shared_file_description() {
+        let path = LockPath::new();
+        let owner = UpdateStateLock::try_acquire(&path.0).unwrap().unwrap();
+        let inherited_file = owner.file.try_clone().unwrap();
+        assert!(UpdateStateLock::try_acquire(&path.0).unwrap().is_none());
+        drop(owner);
+        assert!(UpdateStateLock::try_acquire(&path.0).unwrap().is_some());
+        drop(inherited_file);
     }
 
     #[test]
