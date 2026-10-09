@@ -56,6 +56,7 @@ pub(super) struct DockRuntime {
     recent_windows: HashMap<String, Vec<TrackedWindowKey>>,
     transient_unpinned: HashMap<ApplicationKey, (usize, DockItem)>,
     revision: u64,
+    interaction_revision: u64,
     presenter: DockPresenter,
     mascot: Mascot,
     applications: Arc<ApplicationView>,
@@ -96,6 +97,7 @@ impl DockRuntime {
             recent_windows: HashMap::new(),
             transient_unpinned: HashMap::new(),
             revision: 0,
+            interaction_revision: 0,
             presenter: DockPresenter::default(),
             mascot: Mascot::default(),
             applications,
@@ -133,6 +135,12 @@ impl DockRuntime {
         let previous_scene = self.scene.items().to_vec();
         let mut items = self.projected_items(windows);
         self.merge_transient_unpinned(&mut items, windows);
+        if self
+            .interaction
+            .reconcile_sources(&mut self.scene, self.model.items(), &items)
+        {
+            self.interaction_revision = self.interaction_revision.wrapping_add(1);
+        }
         self.model.rebuild(items);
         self.retain_current_window_icons();
         let final_items = self.scene_items();
@@ -193,6 +201,7 @@ impl DockRuntime {
             .set_dpi(dpi)
             .then_some(())
             .ok_or(AppError::InvalidScene)?;
+        self.invalidate_interaction();
         self.refresh_scene_items();
         Ok(())
     }
@@ -287,12 +296,23 @@ impl DockRuntime {
         Ok(MonitorReplicaInput {
             owner: target.owner,
             scene,
+            interaction_revision: self.interaction_revision,
         })
     }
 
     pub(super) const fn revision(&self) -> u64 {
         self.revision
     }
+
+    pub(super) const fn interaction_revision(&self) -> u64 {
+        self.interaction_revision
+    }
+
+    fn invalidate_interaction(&mut self) {
+        self.interaction.cancel(&mut self.scene);
+        self.interaction_revision = self.interaction_revision.wrapping_add(1);
+    }
+
     fn mark_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
@@ -366,6 +386,7 @@ impl DockRuntime {
         };
         let impact = self.model.commit_settings(change);
         if impact.changed {
+            self.invalidate_interaction();
             self.applications = applications;
             let next_items = self.projected_items(windows);
             self.model.rebuild(next_items);
@@ -410,6 +431,11 @@ impl DockRuntime {
         let media = snapshot.map(|snapshot| self.media_item(snapshot));
         if self.media == media {
             return false;
+        }
+        if self.media.as_ref().map(|media| &media.source_id)
+            != media.as_ref().map(|media| &media.source_id)
+        {
+            self.invalidate_interaction();
         }
         self.media = media;
         let docked = self.model.settings().show_media_controls

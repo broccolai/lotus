@@ -164,6 +164,7 @@ fn execute_dock_activation(
         .map(|(_, anchor, _)| anchor);
     execute_dock_action(
         DockAction::Activate {
+            interaction_revision: dock_model.interaction_revision(),
             target,
             owner: primary_dock.window().handle(),
             anchor,
@@ -224,6 +225,7 @@ fn handle_context_menu(
     }
     execute_dock_action(
         DockAction::Context {
+            interaction_revision: dock_model.interaction_revision(),
             target,
             anchor,
             alignment,
@@ -272,11 +274,16 @@ pub(super) fn execute_dock_action(
     dock_model: &mut DockRuntime,
     auxiliary: &mut ModuleHost,
 ) -> Result<(), AppError> {
+    // Replica events can have been queued against a scene preceding a tracker or settings update.
+    if action.interaction_revision() != dock_model.interaction_revision() {
+        return Ok(());
+    }
     match action {
         DockAction::Activate {
             target,
             owner,
             anchor,
+            ..
         } => match target {
             DockHitTarget::Item(source_index) => activate_dock_item(
                 source_index,
@@ -311,6 +318,7 @@ pub(super) fn execute_dock_action(
             anchor,
             alignment,
             shift_held,
+            ..
         } => {
             auxiliary.hide_launcher();
             open_context_target(

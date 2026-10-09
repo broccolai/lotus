@@ -54,6 +54,28 @@ impl DockInteraction {
         self.threshold = threshold.into();
     }
 
+    /// Cancel index-based input when the applications or launches behind those indices change.
+    /// Presentation-only updates keep a held click or drag intact.
+    pub fn reconcile_sources<Asset: Clone>(
+        &mut self,
+        scene: &mut DockScene<Asset>,
+        previous: &[DockItem],
+        current: &[DockItem],
+    ) -> bool {
+        let unchanged = previous.len() == current.len()
+            && previous.iter().zip(current).all(|(previous, current)| {
+                previous.id.eq_ignore_ascii_case(&current.id)
+                    && previous.application_key == current.application_key
+                    && previous.launch_target == current.launch_target
+                    && previous.arguments == current.arguments
+            });
+        if unchanged {
+            return false;
+        }
+        self.cancel(scene);
+        true
+    }
+
     pub fn pointer_moved<Asset: Clone>(
         &mut self,
         scene: &mut DockScene<Asset>,
