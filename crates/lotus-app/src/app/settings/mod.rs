@@ -12,7 +12,7 @@ pub(in crate::app) use applications::application_records;
 pub(in crate::app) use events::{ApplicationPreviewRefresh, SettingsCommand};
 use lotus_core::settings::{ApplicationIconOverride, DockSettings};
 use lotus_settings::scene::{
-    SettingsAction, SettingsControl, SettingsScene, SettingsUpdateActivity,
+    SettingsAction, SettingsPointerCapture, SettingsScene, SettingsUpdateActivity,
 };
 use lotus_windows::graphics::{DeviceState, GraphicsDevice};
 use lotus_windows::icon_hydrator::{
@@ -36,7 +36,7 @@ pub(in crate::app) struct SettingsRuntime {
     scene: SettingsScene,
     dragging_slider: Option<lotus_settings::scene::SettingsSlider>,
     dragging_scrollbar: Option<u32>,
-    pressed_control: Option<SettingsControl>,
+    pointer_capture: Option<SettingsPointerCapture>,
     icon_hydrator: SettingsIconClient,
     hydrated_icons: HashMap<String, HydratedSettingsIcon>,
     expected_icons: HashMap<String, SettingsIconRequest>,
@@ -60,7 +60,7 @@ impl SettingsRuntime {
             scene,
             dragging_slider: None,
             dragging_scrollbar: None,
-            pressed_control: None,
+            pointer_capture: None,
             icon_hydrator,
             hydrated_icons: HashMap::new(),
             expected_icons: HashMap::new(),
@@ -105,7 +105,7 @@ impl SettingsRuntime {
         self.surface.set_pointer_cursor(PointerCursor::Arrow);
         self.dragging_slider = None;
         self.dragging_scrollbar = None;
-        self.pressed_control = None;
+        self.pointer_capture = None;
         self.surface.hide();
     }
 
@@ -334,16 +334,16 @@ impl SettingsRuntime {
         self.dragging_scrollbar = self.scene.scrollbar_press(x, y);
         if self.dragging_scrollbar.is_some() {
             self.dragging_slider = None;
-            self.pressed_control = None;
+            self.pointer_capture = None;
             self.invalidate();
             METRICS.record_layout(LayoutOperation::SettingsPointer, started.elapsed());
             return None;
         }
         self.dragging_slider = self.scene.slider_at(x, y);
-        self.pressed_control = self
+        self.pointer_capture = self
             .dragging_slider
             .is_none()
-            .then(|| self.scene.hit_test(x, y))
+            .then(|| self.scene.capture_pointer(x, y))
             .flatten();
         let action = self
             .dragging_slider
@@ -355,12 +355,12 @@ impl SettingsRuntime {
     fn pointer_released(&mut self, x: i32, y: i32) -> Option<SettingsAction> {
         if self.dragging_scrollbar.take().is_some() {
             self.dragging_slider = None;
-            self.pressed_control = None;
+            self.pointer_capture = None;
             self.surface.set_pointer_cursor(PointerCursor::Arrow);
             return None;
         }
         if self.dragging_slider.take().is_some() {
-            self.pressed_control = None;
+            self.pointer_capture = None;
             let cursor = u32::try_from(x).ok().zip(u32::try_from(y).ok()).map_or(
                 PointerCursor::Arrow,
                 |(x, y)| {
@@ -374,30 +374,28 @@ impl SettingsRuntime {
             self.surface.set_pointer_cursor(cursor);
             return None;
         }
-        let released_control = u32::try_from(x)
-            .ok()
-            .zip(u32::try_from(y).ok())
-            .and_then(|(x, y)| self.scene.hit_test(x, y));
-        let pressed_control = self.pressed_control.take();
-        if pressed_control.is_none() || pressed_control != released_control {
-            return Some(SettingsAction::None);
-        }
-        Some(self.activation_at(x, y))
+        let capture = self.pointer_capture.take()?;
+        Some(self.activation_at(capture, x, y))
     }
 
     fn pointer_cancelled(&mut self) {
         self.dragging_slider = None;
         self.dragging_scrollbar = None;
-        self.pressed_control = None;
+        self.pointer_capture = None;
         self.surface.set_pointer_cursor(PointerCursor::Arrow);
     }
 
-    fn activation_at(&mut self, x: i32, y: i32) -> SettingsAction {
+    fn activation_at(
+        &mut self,
+        capture: SettingsPointerCapture,
+        x: i32,
+        y: i32,
+    ) -> SettingsAction {
         u32::try_from(x).ok().zip(u32::try_from(y).ok()).map_or(
             SettingsAction::None,
             |(x, y)| {
                 let started = Instant::now();
-                let action = self.scene.pointer_activate(x, y);
+                let action = self.scene.release_pointer(capture, x, y);
                 METRICS.record_layout(LayoutOperation::SettingsPointer, started.elapsed());
                 action
             },

@@ -14,11 +14,13 @@ mod draft;
 mod font_picker;
 mod layout;
 mod onboarding;
+mod pointer;
 mod presentation;
 
 use draft::SettingsDraft;
 use font_picker::FontPickerState;
 use onboarding::OnboardingState;
+pub use pointer::SettingsPointerCapture;
 pub use presentation::SettingsAssets;
 
 const DIPS_PER_INCH: u64 = 96;
