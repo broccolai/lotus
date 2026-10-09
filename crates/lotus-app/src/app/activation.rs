@@ -35,6 +35,32 @@ impl ActivationOutcome {
     }
 }
 
+pub(super) fn poll_close_failures(owner: lotus_windows::WindowHandle) {
+    let failures = lotus_windows::activation::take_force_close_failures();
+    let Some(first) = failures.first() else {
+        return;
+    };
+    for failure in &failures {
+        lotus_windows::diagnostics::record_message(
+            "activation.force_close",
+            &format!("window={:?} error={}", failure.window, failure.error),
+        );
+    }
+    let message = if failures.len() == 1 {
+        format!(
+            "Lotus could not force close that window.\n\n{}",
+            first.error
+        )
+    } else {
+        format!(
+            "Lotus could not force close {} windows.\n\n{}",
+            failures.len(),
+            first.error
+        )
+    };
+    lotus_windows::dialog::show_error(owner, "Lotus", &message);
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum NativeOutcome {
     Completed,

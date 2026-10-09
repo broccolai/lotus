@@ -35,7 +35,7 @@ pub(crate) fn run_message_loop(
         auxiliary.input_enabled(),
         runtime.integration.requires_maintenance()
             || badges::maintenance_required(runtime, dock_model)
-            || lotus_windows::activation::launches_pending()
+            || lotus_windows::activation::activation_requests_pending()
             || !window_tracker.is_running(),
         runtime.startup_mode.allows_shell_integration()
             && dock_model.settings().auto_hide_dock,
@@ -145,7 +145,7 @@ impl MessageLoop<'_, '_> {
     fn requires_maintenance(&self) -> bool {
         self.runtime.integration.requires_maintenance()
             || badges::maintenance_required(self.runtime, self.dock_model)
-            || lotus_windows::activation::launches_pending()
+            || lotus_windows::activation::activation_requests_pending()
             || !self.window_tracker.is_running()
     }
 
@@ -318,6 +318,7 @@ impl MessageLoop<'_, '_> {
         apply_persistence: bool,
     ) -> Result<(), AppError> {
         crate::app::shell_launch::poll(self.primary_dock.window().handle(), self.auxiliary);
+        crate::app::activation::poll_close_failures(self.primary_dock.window().handle());
         let auto_hide_changed = self.sync_auto_hide()?;
         self.auxiliary.heartbeat_input();
         let integration_started = std::time::Instant::now();

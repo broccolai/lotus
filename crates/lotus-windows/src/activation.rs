@@ -24,6 +24,7 @@ use crate::interaction::{FocusClaim, activate_exact_window};
 mod force_close;
 mod shell_launch;
 
+pub use force_close::ForceCloseFailure;
 pub use shell_launch::{LaunchCompletion, LaunchTicket};
 
 #[link(name = "user32")]
@@ -56,6 +57,8 @@ pub enum ActivationError {
     ForceCloseBusy,
     #[error("could not start the force-close worker: {0}")]
     ForceCloseWorker(#[source] std::io::Error),
+    #[error("the force-close worker stopped before completing the request")]
+    ForceCloseWorkerStopped,
     #[error("the shell-launch worker is busy or unavailable; try again")]
     LaunchBusy,
     #[error("could not start the shell-launch worker: {0}")]
@@ -268,8 +271,12 @@ pub fn take_launch_completions() -> Vec<LaunchCompletion> {
     shell_launch::take_completions()
 }
 
-pub fn launches_pending() -> bool {
-    shell_launch::pending()
+pub fn activation_requests_pending() -> bool {
+    shell_launch::pending() || force_close::pending()
+}
+
+pub fn take_force_close_failures() -> Vec<ForceCloseFailure> {
+    force_close::take_failures()
 }
 
 fn launch_request(request: LaunchRequest) -> Result<(), ActivationError> {
