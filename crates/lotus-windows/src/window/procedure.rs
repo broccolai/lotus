@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use event_queue::{EventQueue, QueuedEvent};
 pub use lifecycle::{apply_auto_hide_region, apply_rounded_region};
+use lotus_core::input::Utf16TextInput;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW, GWLP_USERDATA, IDC_ARROW,
@@ -66,7 +67,7 @@ pub struct WindowState {
     pub(super) left_button_pressed: Cell<bool>,
     pub(super) animation_active: Cell<bool>,
     pub(super) mascot_animation_delay_ms: Cell<Option<u32>>,
-    pub(super) pending_high_surrogate: Cell<Option<u16>>,
+    pub(super) text_input: RefCell<Utf16TextInput>,
     pub(super) pointer_cursor: Cell<PointerCursor>,
     pub(super) settings_layout_dpi: Cell<u32>,
 }
@@ -81,7 +82,7 @@ impl WindowState {
             left_button_pressed: Cell::new(false),
             animation_active: Cell::new(false),
             mascot_animation_delay_ms: Cell::new(None),
-            pending_high_surrogate: Cell::new(None),
+            text_input: RefCell::default(),
             pointer_cursor: Cell::new(PointerCursor::Arrow),
             settings_layout_dpi: Cell::new(0),
         }
@@ -184,7 +185,7 @@ impl WindowState {
     }
     pub fn clear_events(&self) {
         self.pending.clear();
-        self.pending_high_surrogate.set(None);
+        self.text_input.borrow_mut().reset();
     }
 
     pub(super) fn advance_interaction(&self) {
