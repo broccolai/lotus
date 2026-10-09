@@ -54,14 +54,31 @@ impl Drop for OwnedHook {
     }
 }
 
+struct InputThreadCompletion<'a> {
+    shared: &'a Shared,
+    completion: &'a mpsc::SyncSender<()>,
+}
+
+impl Drop for InputThreadCompletion<'_> {
+    fn drop(&mut self) {
+        // Publish termination even if Rust unwinds outside the hook's panic guard.
+        // Native resources declared after this guard are already released.
+        self.shared.stopping.store(true, Ordering::Release);
+        self.shared.fail_open.store(true, Ordering::Release);
+        self.shared.worker_thread.store(0, Ordering::Release);
+        let _ = self.completion.try_send(());
+    }
+}
+
 pub(super) fn input_thread(
     config: InputConfig,
     sender: mpsc::SyncSender<InputAction>,
-    ready: mpsc::SyncSender<Result<u32, InputError>>,
+    ready: mpsc::SyncSender<Result<(), InputError>>,
     completion: &mpsc::SyncSender<()>,
-    shared: Arc<Shared>,
+    shared: &Arc<Shared>,
     ui_thread: u32,
 ) {
+    let _completion = InputThreadCompletion { shared, completion };
     let mut message = MSG::default();
     let _ = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_NOREMOVE) };
     let thread_id = unsafe { GetCurrentThreadId() };
@@ -70,17 +87,13 @@ pub(super) fn input_thread(
     let hook = match install_hook() {
         Ok(hook) => hook,
         Err(error) => {
-            shared.worker_thread.store(0, Ordering::Release);
             let _ = ready.send(Err(error.into()));
-            let _ = completion.send(());
             drop(ready);
             return;
         }
     };
 
     if shared.stopping.load(Ordering::Acquire) {
-        shared.worker_thread.store(0, Ordering::Release);
-        let _ = completion.send(());
         return;
     }
 
@@ -89,7 +102,7 @@ pub(super) fn input_thread(
         *slot.borrow_mut() = Some(HookState {
             sequence: InputSequence::new(config, initial_pressed),
             sender,
-            shared: Arc::clone(&shared),
+            shared: Arc::clone(shared),
             ui_thread,
             alt_fallback: None,
         });
@@ -99,12 +112,10 @@ pub(super) fn input_thread(
         let error = windows::core::Error::from_thread();
         HOOK_STATE.with(|slot| *slot.borrow_mut() = None);
         drop(hook);
-        shared.worker_thread.store(0, Ordering::Release);
         let _ = ready.send(Err(InputError::Native(error.into())));
-        let _ = completion.send(());
         return;
     }
-    let _ = ready.send(Ok(thread_id));
+    let _ = ready.send(Ok(()));
     drop(ready);
 
     loop {
@@ -131,8 +142,8 @@ pub(super) fn input_thread(
     }
 
     shared.stopping.store(true, Ordering::Release);
-    let _ = health::enter_fail_open(&shared, InputFailOpenReason::Shutdown);
-    let _ = health::request_cleanup(&shared);
+    let _ = health::enter_fail_open(shared, InputFailOpenReason::Shutdown);
+    let _ = health::request_cleanup(shared);
     health::cleanup_input_state();
     let _ = replay::flush_alt_tab_fallback();
     replay::abort_alt_tab_fallback();
@@ -140,9 +151,6 @@ pub(super) fn input_thread(
 
     HOOK_STATE.with(|slot| *slot.borrow_mut() = None);
     drop(hook);
-    shared.worker_thread.store(0, Ordering::Release);
-    let _ = completion.send(());
-    drop(shared);
 }
 
 fn install_hook() -> Result<OwnedHook, NativeError> {
@@ -394,4 +402,29 @@ pub(super) fn resync_pressed_keys() {
 
 fn call_next(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
     unsafe { CallNextHookEx(None, code, message, data) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unwinding_input_thread_publishes_termination_and_notifies_shutdown() {
+        let shared = Shared::new();
+        shared.worker_thread.store(42, Ordering::Release);
+        let (completion, receiver) = mpsc::sync_channel(1);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let _completion = InputThreadCompletion {
+                shared: &shared,
+                completion: &completion,
+            };
+            panic!("input worker failed outside the native callback");
+        }));
+        assert!(result.is_err());
+        assert!(shared.stopping.load(Ordering::Acquire));
+        assert!(shared.fail_open.load(Ordering::Acquire));
+        assert_eq!(shared.worker_thread.load(Ordering::Acquire), 0);
+        assert_eq!(receiver.try_recv(), Ok(()));
+        assert!(!super::super::claim_sequence(&shared, 1));
+    }
 }

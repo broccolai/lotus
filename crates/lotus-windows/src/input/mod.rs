@@ -70,7 +70,6 @@ pub struct InputController {
     receiver: mpsc::Receiver<InputAction>,
     completion: mpsc::Receiver<()>,
     shared: Arc<Shared>,
-    thread_id: u32,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -95,17 +94,16 @@ impl InputController {
                         sender,
                         ready_sender,
                         &completion_sender,
-                        worker_shared,
+                        &worker_shared,
                         ui_thread,
                     );
                 })?;
 
         match ready_receiver.recv_timeout(START_TIMEOUT) {
-            Ok(Ok(thread_id)) => Ok(Self {
+            Ok(Ok(())) => Ok(Self {
                 receiver,
                 completion,
                 shared,
-                thread_id,
                 thread: Some(thread),
             }),
             Ok(Err(error)) => {
@@ -185,7 +183,8 @@ pub fn capture_age(captured_at: u64) -> Duration {
 
 fn claim_sequence(shared: &Shared, sequence: u64) -> bool {
     let mut decision = lock_decision(shared);
-    if shared.fail_open.load(Ordering::Acquire)
+    if shared.stopping.load(Ordering::Acquire)
+        || shared.fail_open.load(Ordering::Acquire)
         || !health::cleanup_is_complete(shared)
         || sequence < decision.invalid_before
     {
