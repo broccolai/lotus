@@ -3,14 +3,13 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryIter};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atomic_write_file::AtomicWriteFile;
 pub use lotus_core::settings::UpdateChannel;
-pub use lotus_update::{Release, StagedUpdate, UpdateError, UpdateStatus};
+use lotus_update::UpdateWorker;
+pub use lotus_update::{Release, StagedUpdate, UpdateError, UpdateResult, UpdateStatus};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -30,28 +29,18 @@ const STALE_STAGING_AGE: Duration = Duration::from_hours(24);
 
 static UPDATE_JOURNAL_LOCK: Mutex<()> = Mutex::new(());
 
-pub enum UpdateResult {
-    Checked(Result<UpdateStatus, UpdateError>),
-    Staged(Result<StagedUpdate, UpdateError>),
-}
-
 pub struct UpdateChecker {
     owner_thread: u32,
     updates_allowed: bool,
-    working: Arc<AtomicBool>,
-    results: Receiver<UpdateResult>,
-    sender: mpsc::Sender<UpdateResult>,
+    worker: UpdateWorker,
 }
 
 impl UpdateChecker {
     pub fn new(updates_allowed: bool) -> Self {
-        let (sender, results) = mpsc::channel();
         Self {
             owner_thread: unsafe { GetCurrentThreadId() },
             updates_allowed,
-            working: Arc::new(AtomicBool::new(false)),
-            results,
-            sender,
+            worker: UpdateWorker::new(),
         }
     }
     pub fn start_check(
@@ -62,57 +51,28 @@ impl UpdateChecker {
         if !self.updates_allowed {
             return Err(UpdateStartError::UpdatesUnavailable);
         }
-        self.spawn("lotus-update-check", move || {
-            UpdateResult::Checked(lotus_update::check(current_version, channel))
-        })
+        self.worker
+            .start_check(current_version, channel, self.wake())
+            .map_err(UpdateStartError::Thread)
     }
     pub fn start_download(&self, release: Release) -> Result<bool, UpdateStartError> {
         if !self.updates_allowed {
             return Err(UpdateStartError::UpdatesUnavailable);
         }
-        self.spawn("lotus-update-download", move || {
-            UpdateResult::Staged(lotus_update::stage(&release))
-        })
+        self.worker
+            .start_download(release, self.wake())
+            .map_err(UpdateStartError::Thread)
     }
-    pub fn drain(&self) -> TryIter<'_, UpdateResult> {
-        self.results.try_iter()
+    pub fn drain(&self) -> impl Iterator<Item = UpdateResult> + '_ {
+        self.worker.drain()
     }
-    fn spawn(
-        &self,
-        name: &'static str,
-        work: impl FnOnce() -> UpdateResult + Send + 'static,
-    ) -> Result<bool, UpdateStartError> {
-        if self
-            .working
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Ok(false);
-        }
-        let sender = self.sender.clone();
-        let working = Arc::clone(&self.working);
+    fn wake(&self) -> impl FnOnce() + Send + 'static {
         let owner_thread = self.owner_thread;
-        let spawned = std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                let result = work();
-                working.store(false, Ordering::Release);
-                if sender.send(result).is_ok() {
-                    let _ = unsafe {
-                        PostThreadMessageW(
-                            owner_thread,
-                            UPDATE_WAKE_MESSAGE,
-                            WPARAM(0),
-                            LPARAM(0),
-                        )
-                    };
-                }
-            });
-        if let Err(source) = spawned {
-            self.working.store(false, Ordering::Release);
-            return Err(UpdateStartError::Thread(source));
+        move || {
+            let _ = unsafe {
+                PostThreadMessageW(owner_thread, UPDATE_WAKE_MESSAGE, WPARAM(0), LPARAM(0))
+            };
         }
-        Ok(true)
     }
 }
 impl Default for UpdateChecker {

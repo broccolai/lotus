@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod release_notes;
+mod worker;
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -13,6 +14,7 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+pub use worker::{UpdateResult, UpdateWorker};
 
 const RELEASES_API: &str =
     "https://api.github.com/repos/broccolai/lotus/releases?per_page=100";
@@ -65,6 +67,8 @@ pub enum UpdateError {
     ChecksumMismatch,
     #[error("Lotus could not stage the update: {0}")]
     Staging(#[source] io::Error),
+    #[error("Lotus update work stopped unexpectedly; please try again")]
+    WorkerPanicked,
 }
 
 pub fn check(
