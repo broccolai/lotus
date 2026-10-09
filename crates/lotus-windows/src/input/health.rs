@@ -2,6 +2,9 @@ use std::sync::atomic::Ordering;
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LWIN, VK_MENU, VK_RWIN,
+};
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
 use super::capture::{self, HOOK_STATE};
@@ -82,6 +85,16 @@ pub(super) fn try_recover_from_fail_open(shared: &Shared) {
     let requested = shared.cleanup_requested_epoch.load(Ordering::Acquire);
     let completed = shared.cleanup_completed_epoch.load(Ordering::Acquire);
     if shared.fail_open.load(Ordering::Acquire) && requested == completed {
+        // Let the native shortcut finish before taking over keyboard input again.
+        // Recovery during a held Alt session can capture the next Tab while the
+        // Windows switcher is still open.
+        if [VK_MENU, VK_LWIN, VK_RWIN]
+            .into_iter()
+            .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
+        {
+            shared.healthy_heartbeats.store(0, Ordering::Release);
+            return;
+        }
         if shared.healthy_heartbeats.fetch_add(1, Ordering::AcqRel) >= 2 {
             shared.fail_open.store(false, Ordering::Release);
             if shared.cleanup_requested_epoch.load(Ordering::Acquire) == completed {
@@ -173,7 +186,9 @@ pub(super) fn cleanup_input_state() {
         } else {
             acknowledged
         });
-        state.alt_fallback = state.alt_fallback.or(alt_fallback);
+        state.alt_fallback = state
+            .alt_fallback
+            .or_else(|| alt_fallback.map(lotus_core::input::AltTabReplay::new));
         for slot in &state.shared.cycle_slots {
             slot.store(0, Ordering::Release);
         }

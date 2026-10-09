@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lotus_switcher::model::Direction;
 use thiserror::Error;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, WM_TIMER};
@@ -23,34 +22,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(2);
 const MAILBOX_CAPACITY: usize = 64;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct InputConfig {
-    pub windows_key_search: bool,
-    pub custom_alt_tab: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InputAction {
-    ToggleSearch {
-        sequence: u64,
-        captured_at: u64,
-    },
-    AltTabBegin {
-        sequence: u64,
-        direction: Direction,
-        captured_at: u64,
-    },
-    AltTabCyclesPending {
-        sequence: u64,
-    },
-    AltTabCommit {
-        sequence: u64,
-        captured_at: u64,
-    },
-    AltTabCancel {
-        sequence: u64,
-    },
-}
+pub use lotus_core::input::{InputAction, InputConfig};
 
 pub struct InputActionBatch {
     actions: Vec<InputAction>,
@@ -282,14 +254,21 @@ impl UiHeartbeatTimer {
             auto_hide_enabled,
             self.transition_interval_ms,
         );
+        self.set_interval(interval_ms)
+    }
+
+    fn set_interval(&mut self, interval_ms: u32) -> Result<(), NativeError> {
         if interval_ms == self.interval_ms {
             return Ok(());
         }
 
+        // Create the replacement before retiring the working timer. A failed
+        // allocation must not leave input supervision without its heartbeat.
+        let replacement = start_heartbeat_timer(interval_ms)?;
         if let Some(timer) = self.timer.take() {
             let _ = unsafe { KillTimer(None, timer) };
         }
-        self.timer = start_heartbeat_timer(interval_ms)?;
+        self.timer = replacement;
         self.interval_ms = interval_ms;
         self.next_deadline = heartbeat_deadline(interval_ms);
         Ok(())
@@ -302,8 +281,15 @@ impl UiHeartbeatTimer {
         auto_hide_enabled: bool,
         interval_ms: Option<u32>,
     ) -> Result<(), NativeError> {
+        let interval = heartbeat_interval(
+            input_enabled,
+            maintenance_required,
+            auto_hide_enabled,
+            interval_ms,
+        );
+        self.set_interval(interval)?;
         self.transition_interval_ms = interval_ms;
-        self.set_modes(input_enabled, maintenance_required, auto_hide_enabled)
+        Ok(())
     }
 }
 

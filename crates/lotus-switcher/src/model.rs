@@ -1,8 +1,4 @@
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Direction {
-    Forward,
-    Reverse,
-}
+pub use lotus_core::input::CycleDirection as Direction;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReconcileOutcome {

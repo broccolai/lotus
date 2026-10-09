@@ -21,8 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::health::{self, HEARTBEAT_INTERVAL_MS};
 use super::mailbox::{self, CyclePush};
 use super::state::{
-    HookDecision, InputSequence, KeyEvent, PressedKeys, SequenceEffect, Transition,
-    is_physical_keyboard_key,
+    HookDecision, InputSequence, KeyEvent, PressedKeys, SequenceEffect,
+    is_physical_keyboard_key, transition_from_message,
 };
 use super::{
     CapabilityReadiness, InputAction, InputConfig, InputError, NativeError, Shared, replay,
@@ -41,7 +41,7 @@ pub(super) struct HookState {
     pub(super) sender: mpsc::SyncSender<InputAction>,
     pub(super) shared: Arc<Shared>,
     pub(super) ui_thread: u32,
-    pub(super) alt_fallback: Option<super::state::AltFallback>,
+    pub(super) alt_fallback: Option<lotus_core::input::AltTabReplay>,
 }
 
 struct OwnedHook(HHOOK);
@@ -127,6 +127,7 @@ pub(super) fn input_thread(
     let _ = health::request_cleanup(&shared);
     health::cleanup_input_state();
     let _ = replay::flush_alt_tab_fallback();
+    replay::abort_alt_tab_fallback();
     let _ = unsafe { KillTimer(None, watchdog) };
 
     HOOK_STATE.with(|slot| *slot.borrow_mut() = None);
@@ -209,7 +210,7 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
     let Ok(message_id) = u32::try_from(message.0) else {
         return HookOutcome::Pass;
     };
-    let Some(transition) = Transition::from_message(message_id) else {
+    let Some(transition) = transition_from_message(message_id) else {
         return HookOutcome::Pass;
     };
     let Some(key) = normalize_key(keyboard) else {
@@ -218,6 +219,7 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
             let Some(state) = state.as_mut() else {
                 return HookOutcome::Pass;
             };
+            let _ = health::request_cleanup(&state.shared);
             let _ = state.sequence.invalidate();
             health::request_pressed_key_resync(&state.shared);
             HookOutcome::Pass
