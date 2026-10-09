@@ -200,6 +200,13 @@ impl WindowState {
         self.clear_events();
     }
 
+    pub(super) fn advance_switcher_input(&self) {
+        self.interaction_generation
+            .set(self.interaction_generation.get().wrapping_add(1));
+        self.pending.clear_switcher_input();
+        self.left_button_pressed.set(false);
+    }
+
     pub(super) fn accepts_dismiss(&self, request: DismissRequest) -> bool {
         request.generation == self.interaction_generation.get()
     }

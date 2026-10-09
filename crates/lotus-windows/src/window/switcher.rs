@@ -154,6 +154,10 @@ impl SwitcherWindow {
         self.window.state().advance_interaction();
     }
 
+    pub fn invalidate_viewport_input(&self) {
+        self.window.state().advance_switcher_input();
+    }
+
     pub fn hide(&mut self) {
         self.window.hide();
     }

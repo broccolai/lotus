@@ -232,7 +232,11 @@ impl SwitcherRuntime {
         };
         session.cycle_by(delta);
         if let Some(scene) = &mut self.scene {
-            let _changed = scene.set_selected(session.selected_index());
+            let previous = scene.visible_range_with_margin(0);
+            scene.set_selected(session.selected_index());
+            if scene.visible_range_with_margin(0) != previous {
+                self.window.invalidate_viewport_input();
+            }
         }
         self.reconcile_pointer();
         self.request_visible_icons();

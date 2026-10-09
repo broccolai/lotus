@@ -87,6 +87,23 @@ impl EventQueue {
         self.0.borrow_mut().clear();
     }
 
+    /// Scene cycling changes pointer targets without changing native geometry.
+    pub(super) fn clear_switcher_input(&self) {
+        let mut queue = self.0.borrow_mut();
+        let PendingEvents::Switcher(events) = &mut *queue else {
+            unreachable!("switcher input invalidation requires a switcher queue");
+        };
+        events.retain(|event| {
+            matches!(
+                event,
+                SwitcherEvent::Resized { .. }
+                    | SwitcherEvent::DpiChanged { .. }
+                    | SwitcherEvent::RenderRequested
+                    | SwitcherEvent::CloseRequested
+            )
+        });
+    }
+
     pub(super) fn kind(&self) -> WindowKind {
         self.0.borrow().kind()
     }
@@ -276,4 +293,52 @@ mod private {
     impl Sealed for SettingsEvent {}
     impl Sealed for ContextMenuEvent {}
     impl Sealed for SwitcherEvent {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switcher_target_changes_retire_pointer_events_and_preserve_native_facts() {
+        let queue = EventQueue::switcher();
+        for event in [
+            SwitcherEvent::PointerMoved { x: 1, y: 2 },
+            SwitcherEvent::PointerPressed { x: 1, y: 2 },
+            SwitcherEvent::Resized {
+                width: 300,
+                height: 200,
+            },
+            SwitcherEvent::PointerReleased { x: 1, y: 2 },
+            SwitcherEvent::DpiChanged { dpi: 144 },
+            SwitcherEvent::PointerLeft,
+            SwitcherEvent::PointerCancelled,
+            SwitcherEvent::RenderRequested,
+            SwitcherEvent::CloseRequested,
+        ] {
+            queue.push(event);
+        }
+        queue.clear_switcher_input();
+        assert_eq!(
+            queue.drain_up_to::<SwitcherEvent>(100),
+            [
+                SwitcherEvent::Resized {
+                    width: 300,
+                    height: 200
+                },
+                SwitcherEvent::DpiChanged { dpi: 144 },
+                SwitcherEvent::RenderRequested,
+                SwitcherEvent::CloseRequested,
+            ]
+        );
+        queue.push(SwitcherEvent::PointerPressed { x: 3, y: 4 });
+        queue.push(SwitcherEvent::PointerReleased { x: 3, y: 4 });
+        assert_eq!(
+            queue.drain_up_to::<SwitcherEvent>(100),
+            [
+                SwitcherEvent::PointerPressed { x: 3, y: 4 },
+                SwitcherEvent::PointerReleased { x: 3, y: 4 },
+            ]
+        );
+    }
 }
