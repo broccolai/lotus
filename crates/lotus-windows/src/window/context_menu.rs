@@ -90,13 +90,13 @@ impl ContextMenuWindow {
         preserve_input: bool,
     ) -> Result<u32> {
         if !preserve_input {
-            self.window.state().clear_events();
+            self.window.state().advance_interaction();
         }
         let placement = match PopupPlacement::resolve(anchor, alignment, size) {
             Ok(placement) => placement,
             Err(error) => {
                 if preserve_input {
-                    self.window.state().clear_events();
+                    self.window.state().advance_interaction();
                 }
                 return Err(error);
             }
@@ -108,7 +108,7 @@ impl ContextMenuWindow {
             return Ok(placement.dpi);
         }
         if preserve_input {
-            self.window.state().clear_events();
+            self.window.state().advance_interaction();
         }
         self.window.update_topmost(
             placement.x,
