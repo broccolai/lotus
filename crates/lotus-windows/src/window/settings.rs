@@ -3,7 +3,6 @@ use std::rc::Rc;
 use lotus_core::settings::DockSettings;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_POPUP};
-use windows::core::w;
 
 use crate::NativeError;
 
@@ -31,11 +30,9 @@ impl SettingsWindow {
         let state = Box::new(WindowState::settings());
         let (x, y, width, height) = initial_bounds(dock)?;
 
-        let window = NativeWindow::create(
+        let window = class.create_window(
             WindowCreation {
-                instance: class.instance(),
-                class_name: WindowClass::NAME,
-                title: w!("lotus settings"),
+                title: "lotus settings",
                 extended_style: WS_EX_APPWINDOW,
                 style: WS_POPUP,
                 x,
@@ -70,7 +67,7 @@ impl SettingsWindow {
     }
 
     pub fn show(&mut self) -> Result<()> {
-        self.window.state_mut().clear_events();
+        self.window.state().clear_events();
         self.window.reveal(Activation::Activate);
         self.window.reveal_without_repositioning()?;
         self.focus();
@@ -87,7 +84,7 @@ impl SettingsWindow {
 
     pub fn hide(&mut self) {
         self.window.hide();
-        self.window.state_mut().clear_events();
+        self.window.state().clear_events();
     }
 
     pub fn set_pointer_cursor(&self, cursor: PointerCursor) {
@@ -102,10 +99,7 @@ impl SettingsWindow {
         &mut self,
         limit: usize,
     ) -> impl Iterator<Item = SettingsEvent> + '_ {
-        self.window
-            .state_mut()
-            .drain_events_up_to(limit)
-            .into_iter()
+        self.window.state().drain_events_up_to(limit).into_iter()
     }
 
     pub fn has_pending_events(&self) -> bool {

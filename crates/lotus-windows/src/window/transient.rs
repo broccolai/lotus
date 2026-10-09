@@ -83,11 +83,7 @@ impl TransientWindow {
         self.native.state()
     }
 
-    pub(super) fn state_mut(&mut self) -> &mut WindowState {
-        self.native.state_mut()
-    }
-
     fn clear_events(&mut self) {
-        self.native.state_mut().clear_events();
+        self.native.state().clear_events();
     }
 }

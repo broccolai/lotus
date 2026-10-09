@@ -5,7 +5,7 @@ use windows::Win32::Foundation::{E_INVALIDARG, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{Error, w};
+use windows::core::Error;
 
 use crate::NativeError;
 
@@ -14,7 +14,7 @@ type Result<T> = std::result::Result<T, NativeError>;
 use crate::platform::windows::backdrop;
 use crate::platform::windows::display::{ScreenArea, nearest_display};
 use crate::platform::windows::interaction::{OutsideClickObserver, claim_keyboard_focus};
-use crate::platform::windows::native_window::{NativeWindow, WindowCreation, WindowHandle};
+use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
 use crate::window::procedure::{
     DismissRequest, SEARCH_OUTSIDE_CLICK_MESSAGE, SearchEvent, WindowClass, WindowState,
 };
@@ -35,11 +35,9 @@ impl SearchWindow {
         let state = Box::new(WindowState::search());
         let extended_style = WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0);
 
-        let window = NativeWindow::create(
+        let window = class.create_window(
             WindowCreation {
-                instance: class.instance(),
-                class_name: WindowClass::NAME,
-                title: w!("Lotus Search"),
+                title: "Lotus Search",
                 extended_style,
                 style: WS_POPUP,
                 x: 0,
@@ -148,7 +146,7 @@ impl SearchWindow {
     ) -> impl Iterator<Item = SearchEvent> + '_ {
         let suspended = self.interaction_suspended;
         self.window
-            .state_mut()
+            .state()
             .drain_events_up_to(limit)
             .into_iter()
             .filter(move |event| {

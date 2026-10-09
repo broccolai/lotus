@@ -4,17 +4,21 @@ mod lifecycle;
 mod pointer_capture;
 mod timer_paint;
 
-use std::cell::Cell;
+#[cfg(test)]
+mod tests;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 
 use event_queue::{EventQueue, QueuedEvent};
 pub use lifecycle::{apply_auto_hide_region, apply_rounded_region};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW, GWLP_USERDATA,
-    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, RegisterClassExW, SetWindowLongPtrW,
-    UnregisterClassW, WNDCLASSEXW,
+    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW, GWLP_USERDATA, IDC_ARROW,
+    LoadCursorW, RegisterClassExW, SetWindowLongPtrW, UnregisterClassW, WNDCLASSEXW,
 };
 use windows::core::w;
 
@@ -25,6 +29,11 @@ pub(crate) use super::events::{
 };
 use crate::NativeError;
 use crate::platform::windows::interaction::{PointerCursor, WindowTimer, request_exit};
+use crate::platform::windows::native_window::{NativeWindow, WindowCreation};
+
+thread_local! {
+    static WINDOW_STATES: RefCell<HashMap<usize, Rc<WindowState>>> = RefCell::default();
+}
 
 type Result<T> = std::result::Result<T, NativeError>;
 
@@ -285,8 +294,14 @@ impl WindowClass {
         Ok(Self { instance })
     }
 
-    pub const fn instance(&self) -> HINSTANCE {
-        self.instance
+    pub(super) fn create_window(
+        &self,
+        specification: WindowCreation,
+        state: Box<WindowState>,
+    ) -> Result<NativeWindow<WindowState>> {
+        // SAFETY: this class is registered with window_procedure, whose creation and
+        // destruction callbacks borrow WindowState and maintain its userdata lifetime.
+        unsafe { NativeWindow::create(self.instance, Self::NAME, specification, state) }
     }
 }
 
@@ -319,9 +334,12 @@ fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
 }
 
 pub(super) fn with_window_state(hwnd: HWND, action: impl FnOnce(&WindowState)) {
-    let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState;
-    if !pointer.is_null() {
-        action(unsafe { &*pointer });
+    // Activation messages also name foreign windows. Their userdata is untyped and
+    // must never be interpreted as our state. Release the registry borrow before
+    // invoking an action, which may reenter the procedure through a native call.
+    let state = WINDOW_STATES.with(|states| states.borrow().get(&hwnd.0.addr()).cloned());
+    if let Some(state) = state {
+        action(&state);
     }
 }
 pub(super) fn push_pointer_event(hwnd: HWND, event: PointerEvent) {
@@ -413,9 +431,21 @@ pub(super) fn is_dock_context_window(hwnd: HWND) -> bool {
 }
 pub(super) fn initialize_window_state(hwnd: HWND, lparam: LPARAM) {
     let events = unsafe { (*(lparam.0 as *const CREATESTRUCTW)).lpCreateParams };
-    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, events.addr().cast_signed()) };
+    if !events.is_null() {
+        let pointer = events.cast::<WindowState>();
+        // SAFETY: WindowClass::create_window passes an Rc-owned WindowState through
+        // NativeWindow::create. Acquire a distinct owner until WM_NCDESTROY, so a
+        // failed DestroyWindow cannot leave a callback pointing at released state.
+        let state = unsafe {
+            Rc::increment_strong_count(pointer);
+            Rc::from_raw(pointer)
+        };
+        WINDOW_STATES.with(|states| states.borrow_mut().insert(hwnd.0.addr(), state));
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, events.addr().cast_signed()) };
+    }
 }
 pub(super) fn clear_window_state(hwnd: HWND) {
+    WINDOW_STATES.with(|states| states.borrow_mut().remove(&hwnd.0.addr()));
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
 }
 pub(super) fn low_word(value: usize) -> u32 {

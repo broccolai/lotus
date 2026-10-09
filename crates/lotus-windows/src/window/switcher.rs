@@ -5,14 +5,13 @@ use lotus_ui::geometry::NonZeroPhysicalSize;
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::w;
 
 use super::procedure::{SwitcherEvent, WindowClass};
 use crate::NativeError;
 use crate::platform::windows::backdrop;
 use crate::platform::windows::display::primary_display;
 use crate::platform::windows::interaction::PointerCursor;
-use crate::platform::windows::native_window::{NativeWindow, WindowCreation, WindowHandle};
+use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
 use crate::window::procedure::WindowState;
 use crate::window::transient::TransientWindow;
 
@@ -25,11 +24,9 @@ pub struct SwitcherWindow {
 
 impl SwitcherWindow {
     pub(super) fn create(class: Rc<WindowClass>) -> Result<Self> {
-        let window = NativeWindow::create(
+        let window = class.create_window(
             WindowCreation {
-                instance: class.instance(),
-                class_name: WindowClass::NAME,
-                title: w!("Lotus Application Switcher"),
+                title: "Lotus Application Switcher",
                 extended_style: WINDOW_EX_STYLE(
                     WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0,
                 ),
@@ -84,10 +81,7 @@ impl SwitcherWindow {
         &mut self,
         limit: usize,
     ) -> impl Iterator<Item = SwitcherEvent> + '_ {
-        self.window
-            .state_mut()
-            .drain_events_up_to(limit)
-            .into_iter()
+        self.window.state().drain_events_up_to(limit).into_iter()
     }
 
     pub fn has_pending_events(&self) -> bool {

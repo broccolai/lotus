@@ -5,7 +5,6 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::w;
 
 use crate::NativeError;
 
@@ -13,7 +12,7 @@ type Result<T> = std::result::Result<T, NativeError>;
 
 use crate::platform::windows::backdrop;
 use crate::platform::windows::display::nearest_display_to_point;
-use crate::platform::windows::native_window::{NativeWindow, WindowCreation, WindowHandle};
+use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
 use crate::window::procedure::{
     ContextMenuEvent, DismissRequest, SignedPoint, WindowClass, WindowState,
 };
@@ -35,11 +34,9 @@ pub enum PopupAlignment {
 impl ContextMenuWindow {
     pub(super) fn create(class: Rc<WindowClass>, owner: HWND) -> Result<Self> {
         let extended_style = WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0);
-        let window = NativeWindow::create(
+        let window = class.create_window(
             WindowCreation {
-                instance: class.instance(),
-                class_name: WindowClass::NAME,
-                title: w!("Lotus actions"),
+                title: "Lotus actions",
                 extended_style,
                 style: WS_POPUP,
                 x: 0,
@@ -103,10 +100,7 @@ impl ContextMenuWindow {
         &mut self,
         limit: usize,
     ) -> impl Iterator<Item = ContextMenuEvent> + '_ {
-        self.window
-            .state_mut()
-            .drain_events_up_to(limit)
-            .into_iter()
+        self.window.state().drain_events_up_to(limit).into_iter()
     }
 
     pub fn has_pending_events(&self) -> bool {
