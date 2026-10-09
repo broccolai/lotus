@@ -130,6 +130,11 @@ pub(super) fn run(
                     ("taskbar_state_restored", u64::from(restored)),
                 ],
             );
+            if !observer_stopped {
+                // A detached observer still owns its visibility transaction. End
+                // this guardian before another observer can hide the same windows.
+                return Err(ExclusiveTaskbarError::EventObserverStopped);
+            }
         }
         // SAFETY: `parent` owns a live synchronization handle. The bounded wait keeps the
         // guardian responsive to its independent cancellation event and taskbar recreation.
