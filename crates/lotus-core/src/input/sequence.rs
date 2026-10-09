@@ -212,13 +212,17 @@ impl InputSequence {
         (HookDecision::Pass, false)
     }
 
-    pub fn fail_open_cleanup(&mut self, acknowledged: u64) -> (u64, Option<AltFallback>) {
+    pub fn fail_open_cleanup(
+        &mut self,
+        acknowledged: u64,
+        rejected: u64,
+    ) -> (u64, Option<AltFallback>) {
         let sequence = self.sequence;
         let alt_fallback = self.pending_alt_tab_replay.and_then(|(pending, intent)| {
             let AltTabIntent::Switch(steps) = intent else {
                 return None;
             };
-            (pending > acknowledged).then_some(AltFallback {
+            (pending > acknowledged || pending == rejected).then_some(AltFallback {
                 steps,
                 alt_is_held: self.pressed.alt_down(),
                 alt_key: self.last_alt,

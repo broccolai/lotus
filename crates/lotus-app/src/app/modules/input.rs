@@ -79,7 +79,7 @@ impl ModuleHost {
                     direction,
                     captured_at,
                 } => {
-                    if !batch.claim(sequence) {
+                    if !batch.is_current(sequence) {
                         continue;
                     }
                     lotus_windows::responsiveness::METRICS
@@ -96,6 +96,9 @@ impl ModuleHost {
                         lotus_windows::diagnostics::record_error("alt_tab.begin", &error);
                         self.switcher.abandon();
                         batch.reject(sequence);
+                    } else if !batch.claim(sequence) {
+                        // Cleanup may have retired this sequence during native preparation.
+                        self.switcher.abandon();
                     }
                     changed = true;
                 }
@@ -130,7 +133,7 @@ impl ModuleHost {
                     sequence,
                     captured_at,
                 } => {
-                    if !batch.claim(sequence) {
+                    if !batch.is_current(sequence) {
                         continue;
                     }
 
@@ -138,8 +141,10 @@ impl ModuleHost {
                         .record_input_delivery(capture_age(captured_at));
 
                     if self.launcher.is_visible() {
-                        self.hide_launcher();
-                        changed = true;
+                        if batch.claim(sequence) {
+                            self.hide_launcher();
+                            changed = true;
+                        }
                         continue;
                     }
 
@@ -154,7 +159,10 @@ impl ModuleHost {
                     {
                         lotus_windows::diagnostics::record_error("input.search", &error);
                         batch.reject(sequence);
+                    } else if batch.claim(sequence) {
+                        changed = true;
                     } else {
+                        self.hide_launcher();
                         changed = true;
                     }
                 }

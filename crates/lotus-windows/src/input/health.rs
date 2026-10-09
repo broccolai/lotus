@@ -186,16 +186,9 @@ pub(super) fn cleanup_input_state() {
             let mut decision = lock_decision(&state.shared);
             decision.invalid_before =
                 decision.invalid_before.max(sequence.saturating_add(1));
-            (
-                decision.claimed_sequence,
-                decision.rejected_sequence == sequence,
-            )
+            (decision.claimed_sequence, decision.rejected_sequence)
         };
-        let (_, alt_fallback) = state.sequence.fail_open_cleanup(if rejected {
-            0
-        } else {
-            acknowledged
-        });
+        let (_, alt_fallback) = state.sequence.fail_open_cleanup(acknowledged, rejected);
         state.alt_fallback = state
             .alt_fallback
             .or_else(|| alt_fallback.map(lotus_core::input::AltTabReplay::new));

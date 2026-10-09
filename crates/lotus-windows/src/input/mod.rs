@@ -1,4 +1,6 @@
 mod capture;
+#[cfg(test)]
+mod decision_tests;
 mod health;
 mod mailbox;
 mod ownership;
@@ -50,6 +52,11 @@ impl InputActionBatch {
 
     pub fn claim(&self, sequence: u64) -> bool {
         claim_sequence(&self.shared, sequence)
+    }
+
+    /// Validate before fallible preparation, without acknowledging consumption.
+    pub fn is_current(&self, sequence: u64) -> bool {
+        sequence_is_current(&self.shared, &lock_decision(&self.shared), sequence)
     }
 
     pub fn reject(&self, sequence: u64) {
@@ -213,15 +220,18 @@ pub fn capture_age(captured_at: u64) -> Duration {
 
 fn claim_sequence(shared: &Shared, sequence: u64) -> bool {
     let mut decision = lock_decision(shared);
-    if shared.stopping.load(Ordering::Acquire)
-        || shared.fail_open.load(Ordering::Acquire)
-        || !health::cleanup_is_complete(shared)
-        || sequence < decision.invalid_before
-    {
+    if !sequence_is_current(shared, &decision, sequence) {
         return false;
     }
     decision.claimed_sequence = decision.claimed_sequence.max(sequence);
     true
+}
+
+fn sequence_is_current(shared: &Shared, decision: &DecisionState, sequence: u64) -> bool {
+    !shared.stopping.load(Ordering::Acquire)
+        && !shared.fail_open.load(Ordering::Acquire)
+        && health::cleanup_is_complete(shared)
+        && sequence >= decision.invalid_before
 }
 
 fn reject_sequence(shared: &Shared, sequence: u64) {

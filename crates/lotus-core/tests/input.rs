@@ -53,7 +53,7 @@ fn pressing_shift_during_alt_tab_changes_direction_without_cancelling() {
     ));
     // A zero net movement still represents a committed switcher interaction,
     // rather than an explicit cancellation.
-    assert_eq!(sequence.fail_open_cleanup(0).1.unwrap().steps, 0);
+    assert_eq!(sequence.fail_open_cleanup(0, 0).1.unwrap().steps, 0);
 }
 
 #[test]
@@ -139,12 +139,12 @@ fn unclaimed_alt_tab_replays_once_when_entering_fail_open() {
     let mut sequence = sequence();
     begin_alt_tab(&mut sequence);
     let active = sequence.active_sequence();
-    let (cancelled, fallback) = sequence.fail_open_cleanup(0);
+    let (cancelled, fallback) = sequence.fail_open_cleanup(0, 0);
     assert_eq!(cancelled, active);
     let fallback = fallback.expect("uncaptured Alt+Tab should fall back to Windows");
     assert_eq!(fallback.steps, 1);
     assert!(fallback.alt_is_held);
-    assert!(sequence.fail_open_cleanup(0).1.is_none());
+    assert!(sequence.fail_open_cleanup(0, 0).1.is_none());
 }
 
 #[test]
@@ -153,7 +153,41 @@ fn acknowledged_alt_tab_does_not_replay_during_cleanup() {
     begin_alt_tab(&mut sequence);
     assert!(
         sequence
-            .fail_open_cleanup(sequence.active_sequence())
+            .fail_open_cleanup(sequence.active_sequence(), 0)
+            .1
+            .is_none()
+    );
+}
+
+#[test]
+fn rejected_alt_tab_keeps_its_identity_after_a_later_windows_key_sequence() {
+    let mut sequence = sequence();
+    begin_alt_tab(&mut sequence);
+    let rejected = sequence.active_sequence();
+    let _ = apply(&mut sequence, key::LEFT_ALT, Transition::Up);
+    let _ = apply(&mut sequence, key::LEFT_WINDOWS, Transition::Down);
+    let _ = apply(&mut sequence, key::LEFT_WINDOWS, Transition::Up);
+    let latest = sequence.active_sequence();
+    assert!(latest > rejected);
+    let fallback = sequence.fail_open_cleanup(latest, rejected).1.unwrap();
+    assert_eq!(fallback.steps, 1);
+    assert!(!fallback.alt_is_held);
+    assert!(sequence.fail_open_cleanup(latest, rejected).1.is_none());
+}
+
+#[test]
+fn rejecting_a_later_search_does_not_replay_an_acknowledged_alt_tab() {
+    let mut sequence = sequence();
+    begin_alt_tab(&mut sequence);
+    let acknowledged = sequence.active_sequence();
+    let _ = apply(&mut sequence, key::LEFT_ALT, Transition::Up);
+    let _ = apply(&mut sequence, key::LEFT_WINDOWS, Transition::Down);
+    let _ = apply(&mut sequence, key::LEFT_WINDOWS, Transition::Up);
+    let rejected = sequence.active_sequence();
+    assert!(rejected > acknowledged);
+    assert!(
+        sequence
+            .fail_open_cleanup(acknowledged, rejected)
             .1
             .is_none()
     );
@@ -170,7 +204,7 @@ fn escape_cancellation_does_not_replay_an_unclaimed_switcher_session() {
             if sequence == active
     ));
     assert!(sequence.has_active_cleanup_state());
-    assert!(sequence.fail_open_cleanup(0).1.is_none());
+    assert!(sequence.fail_open_cleanup(0, 0).1.is_none());
 }
 
 #[test]
@@ -184,7 +218,7 @@ fn another_shortcut_cancels_replay_without_cancelling_the_shortcut_key() {
             if sequence == active
     ));
     assert!(sequence.has_active_cleanup_state());
-    assert!(sequence.fail_open_cleanup(0).1.is_none());
+    assert!(sequence.fail_open_cleanup(0, 0).1.is_none());
     assert!(matches!(
         apply(&mut sequence, u16::from(b'F'), Transition::Up),
         HookDecision::Pass
@@ -202,7 +236,7 @@ fn cancellation_observed_before_fail_open_cleanup_discards_replay() {
             self_injected: false,
         });
         assert!(sequence.has_active_cleanup_state());
-        assert!(sequence.fail_open_cleanup(0).1.is_none());
+        assert!(sequence.fail_open_cleanup(0, 0).1.is_none());
     }
 }
 
@@ -220,7 +254,7 @@ fn ordinary_keys_after_a_committed_session_do_not_discard_its_replay() {
             self_injected: false,
         });
     }
-    let replay = sequence.fail_open_cleanup(0).1.unwrap();
+    let replay = sequence.fail_open_cleanup(0, 0).1.unwrap();
     assert_eq!(replay.steps, 1);
     assert!(!replay.alt_is_held);
 }
