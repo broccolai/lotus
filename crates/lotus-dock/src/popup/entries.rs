@@ -242,7 +242,7 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     fn highlighted(&self, index: usize) -> bool {
         self.hovered.is_some_and(|hovered| hovered.0 == index)
-            || self.selected == Some(index)
+            || self.selected.index() == Some(index)
     }
 
     pub(super) fn entry_at(&self, x: i32, y: i32) -> Option<(usize, bool)> {
@@ -281,7 +281,7 @@ impl<Asset: Clone> DockPopup<Asset> {
         let Some((visible, total)) = self.picker_extent() else {
             return;
         };
-        let Some(selected) = self.selected else {
+        let Some(selected) = self.selected.index() else {
             return;
         };
         if selected < self.offset {

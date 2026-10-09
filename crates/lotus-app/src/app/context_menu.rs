@@ -242,6 +242,7 @@ impl ContextMenuRuntime {
         let mut scene = ContextMenuScene::picker(self.surface.dpi(), style, windows)
             .ok_or(AppError::InvalidContextMenuScene)?;
         let _ = scene.set_theme(self.theme.clone());
+        scene.preserve_picker_state(&self.scene);
         self.scene = scene;
         self.surface
             .prepare(anchor, self.alignment, &mut self.scene, graphics)?;

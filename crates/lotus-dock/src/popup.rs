@@ -133,9 +133,25 @@ pub struct DockPopup<Asset> {
     scale: DpiScale,
     kind: PopupKind<Asset>,
     hovered: Option<(usize, bool)>,
-    selected: Option<usize>,
+    selected: PopupSelection,
     offset: usize,
     theme: Theme,
+}
+
+#[derive(Clone, Copy)]
+enum PopupSelection {
+    Default,
+    Explicit(usize),
+    Cleared,
+}
+
+impl PopupSelection {
+    const fn index(self) -> Option<usize> {
+        match self {
+            Self::Explicit(index) => Some(index),
+            Self::Default | Self::Cleared => None,
+        }
+    }
 }
 
 enum PopupKind<Asset> {
@@ -165,7 +181,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             scale: DpiScale::new(dpi)?,
             kind: PopupKind::System,
             hovered: None,
-            selected: None,
+            selected: PopupSelection::Default,
             offset: 0,
             theme: Theme::default(),
         })
@@ -237,7 +253,7 @@ impl<Asset: Clone> DockPopup<Asset> {
                 .collect(),
             },
             hovered: None,
-            selected: None,
+            selected: PopupSelection::Default,
             offset: 0,
             theme: Theme::default(),
         })
@@ -248,7 +264,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             scale: DpiScale::new(dpi)?,
             kind: PopupKind::Power,
             hovered: None,
-            selected: None,
+            selected: PopupSelection::Default,
             offset: 0,
             theme: Theme::default(),
         })
@@ -259,7 +275,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             scale: DpiScale::new(dpi)?,
             kind: PopupKind::FileLocation(path),
             hovered: None,
-            selected: None,
+            selected: PopupSelection::Default,
             offset: 0,
             theme: Theme::default(),
         })
@@ -274,10 +290,50 @@ impl<Asset: Clone> DockPopup<Asset> {
             scale: DpiScale::new(dpi)?,
             kind: PopupKind::Picker { style, entries },
             hovered: None,
-            selected: None,
+            selected: PopupSelection::Default,
             offset: 0,
             theme: Theme::default(),
         })
+    }
+
+    /// Retain the selected window and viewport across a refreshed picker snapshot.
+    /// Pointer highlights survive only when the targets still occupy the same positions.
+    pub fn preserve_picker_state(&mut self, previous: &Self) {
+        let (
+            PopupKind::Picker { style, entries },
+            PopupKind::Picker {
+                style: previous_style,
+                entries: previous_entries,
+            },
+        ) = (&self.kind, &previous.kind)
+        else {
+            return;
+        };
+        let targets_unchanged = self.scale == previous.scale
+            && style == previous_style
+            && entries
+                .iter()
+                .map(|entry| entry.key)
+                .eq(previous_entries.iter().map(|entry| entry.key));
+        self.selected = match previous.selected {
+            PopupSelection::Explicit(index) => previous_entries
+                .get(index)
+                .and_then(|selected| {
+                    entries.iter().position(|entry| entry.key == selected.key)
+                })
+                .map_or(PopupSelection::Cleared, PopupSelection::Explicit),
+            PopupSelection::Default | PopupSelection::Cleared => previous.selected,
+        };
+        self.offset = previous_entries
+            .get(previous.offset)
+            .and_then(|first| entries.iter().position(|entry| entry.key == first.key))
+            .unwrap_or(previous.offset);
+        let (visible, total) = self
+            .picker_extent()
+            .expect("both scenes are window pickers");
+        self.offset = self.offset.min(total.saturating_sub(visible));
+        self.keep_selection_visible();
+        self.hovered = targets_unchanged.then_some(previous.hovered).flatten();
     }
 
     pub const fn dpi(&self) -> u32 {
@@ -360,9 +416,9 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
         let hovered = self.entry_at(x, y);
-        let changed = self.hovered != hovered || self.selected.is_some();
+        let changed = self.hovered != hovered || self.selected.index().is_some();
         self.hovered = hovered;
-        self.selected = None;
+        self.selected = PopupSelection::Cleared;
         changed
     }
 
@@ -385,10 +441,15 @@ impl<Asset: Clone> DockPopup<Asset> {
     }
 
     pub fn selected_action(&self) -> Option<PopupAction> {
-        let selected = match self.kind {
-            PopupKind::Power => self.selected?,
-            _ => self.selected.unwrap_or(self.offset),
-        };
+        let selected = self
+            .selected
+            .index()
+            .or_else(|| self.hovered.map(|(index, _)| index))
+            .or_else(|| {
+                (matches!(self.selected, PopupSelection::Default)
+                    && !matches!(self.kind, PopupKind::Power))
+                .then_some(self.offset)
+            })?;
         self.entries()
             .get(selected.checked_sub(self.offset)?)
             .map(|entry| entry.action.clone())
@@ -399,18 +460,27 @@ impl<Asset: Clone> DockPopup<Asset> {
         if count == 0 {
             return false;
         }
-        let selected = self.selected.unwrap_or_else(|| {
-            if next {
-                count - 1
-            } else {
-                0
-            }
-        });
-        self.selected = Some(if next {
-            (selected + 1) % count
-        } else {
-            selected.checked_sub(1).unwrap_or(count - 1)
-        });
+        let selected = self
+            .selected
+            .index()
+            .or_else(|| self.hovered.map(|(index, _)| index))
+            .map_or_else(
+                || {
+                    if next {
+                        self.offset
+                    } else {
+                        count - 1
+                    }
+                },
+                |selected| {
+                    if next {
+                        (selected + 1) % count
+                    } else {
+                        selected.checked_sub(1).unwrap_or(count - 1)
+                    }
+                },
+            );
+        self.selected = PopupSelection::Explicit(selected);
         self.hovered = None;
         self.keep_selection_visible();
         true
@@ -431,7 +501,7 @@ impl<Asset: Clone> DockPopup<Asset> {
         }
         self.offset = next_offset;
         self.hovered = None;
-        self.selected = None;
+        self.selected = PopupSelection::Default;
         true
     }
 

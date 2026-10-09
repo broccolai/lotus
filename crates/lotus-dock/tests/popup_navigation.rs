@@ -95,6 +95,7 @@ fn pointer_motion_invalidates_a_cleared_keyboard_highlight() {
     popup.move_selection(true);
     assert!(popup.pointer_move(-1, -1));
     assert!(popup.entries().iter().all(|entry| !entry.highlighted));
+    assert!(popup.selected_action().is_none());
 }
 
 #[test]
@@ -128,4 +129,102 @@ fn navigation_arrows_scroll_without_activating_the_window_beneath_them() {
         assert_eq!(popup.entries()[0].action, PopupAction::Activate(key(0)));
         assert!(!popup.pointer_scroll(-1, y));
     }
+}
+
+fn refreshed(
+    previous: &DockPopup<u8>,
+    indices: impl IntoIterator<Item = u64>,
+) -> DockPopup<u8> {
+    let mut scene = DockPopup::picker(
+        96,
+        previous.picker_style().unwrap(),
+        indices
+            .into_iter()
+            .map(|index| PickerWindow {
+                key: key(index),
+                title: format!("Updated window {index}"),
+                icon: Icon::Embedded(1),
+                active: false,
+            })
+            .collect(),
+    )
+    .unwrap();
+    scene.preserve_picker_state(previous);
+    scene
+}
+
+#[test]
+fn tracker_refresh_preserves_selection_and_viewport_by_window_key() {
+    let mut popup = picker(WindowPickerStyle::Compact);
+    for _ in 0..9 {
+        popup.move_selection(true);
+    }
+    let first = popup.entries()[0].action.clone();
+    let updated = refreshed(&popup, 1..10);
+    assert_eq!(
+        updated.selected_action(),
+        Some(PopupAction::Activate(key(8)))
+    );
+    assert_eq!(updated.entries()[0].action, first);
+}
+
+#[test]
+fn tracker_refresh_preserves_a_scrolled_view_without_keyboard_selection() {
+    let mut popup = picker(WindowPickerStyle::Compact);
+    popup.scroll(true);
+    popup.scroll(true);
+    let first = popup.entries()[0].action.clone();
+    let updated = refreshed(&popup, [99].into_iter().chain(0..10));
+    assert_eq!(updated.entries()[0].action, first);
+}
+
+#[test]
+fn only_unchanged_target_positions_preserve_pointer_highlights() {
+    let mut popup = picker(WindowPickerStyle::Compact);
+    popup.pointer_move(100, 54);
+    let updated = refreshed(&popup, 0..10);
+    assert!(updated.entries()[1].highlighted);
+    let reordered = refreshed(&popup, (0..10).rev());
+    assert!(reordered.entries().iter().all(|entry| !entry.highlighted));
+}
+
+#[test]
+fn a_reused_window_id_does_not_inherit_the_old_selection() {
+    let mut popup = picker(WindowPickerStyle::Compact);
+    popup.move_selection(true);
+    popup.move_selection(true);
+    let mut replacement = key(1);
+    replacement.incarnation += 1;
+    let mut updated = DockPopup::picker(
+        96,
+        WindowPickerStyle::Compact,
+        vec![PickerWindow {
+            key: replacement,
+            title: "Different window".into(),
+            icon: Icon::Embedded(0),
+            active: false,
+        }],
+    )
+    .unwrap();
+    updated.preserve_picker_state(&popup);
+    assert!(updated.entries().iter().all(|entry| !entry.highlighted));
+    assert!(updated.selected_action().is_none());
+}
+
+#[test]
+fn enter_uses_the_highlighted_row_after_pointer_motion() {
+    let mut popup = picker(WindowPickerStyle::Compact);
+    popup.pointer_move(100, 54);
+    assert_eq!(popup.selected_action(), Some(PopupAction::Activate(key(1))));
+    popup.move_selection(true);
+    assert_eq!(popup.selected_action(), Some(PopupAction::Activate(key(2))));
+}
+
+#[test]
+fn keyboard_navigation_after_scrolling_starts_in_the_visible_viewport() {
+    let mut popup = picker(WindowPickerStyle::Compact);
+    popup.scroll(true);
+    popup.scroll(true);
+    popup.move_selection(true);
+    assert_eq!(popup.selected_action(), Some(PopupAction::Activate(key(2))));
 }
