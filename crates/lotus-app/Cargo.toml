@@ -12,7 +12,6 @@ name = "lotus"
 path = "src/main.rs"
 
 [dependencies]
-atomic-write-file.workspace = true
 lotus-assets.workspace = true
 lotus-core.workspace = true
 lotus-dock.workspace = true

@@ -1,10 +1,14 @@
 mod catalog;
 mod usage;
+mod usage_store;
+mod usage_writer;
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
 pub use catalog::compose_catalog;
 pub use usage::SearchUsage;
+pub use usage_store::SearchUsageStore;
+pub use usage_writer::SearchUsageWriter;
 
 use crate::application::{ApplicationIdentity, LaunchSpec, normalized_launch_target};
 
