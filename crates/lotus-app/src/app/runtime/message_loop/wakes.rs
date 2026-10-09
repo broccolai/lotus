@@ -53,7 +53,7 @@ impl MessageLoop<'_, '_> {
             changed = true;
         }
         if wakes.badges
-            && let Some(controller) = self.runtime.taskbar_badges
+            && let Some(controller) = self.runtime.taskbar_badges.as_ref()
             && let Ok(snapshot) = controller.snapshot()
         {
             self.dock_model.set_notifications(snapshot);

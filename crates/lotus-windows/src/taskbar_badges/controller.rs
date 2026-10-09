@@ -37,6 +37,7 @@ use crate::responsiveness::METRICS;
 const TASKBAR_BUTTON_CLASS: &str = "Taskbar.TaskListButtonAutomationPeer";
 const BADGE_SCAN_MESSAGE: u32 = BADGE_WAKE_MESSAGE + 0x80;
 const BADGE_SHUTDOWN_MESSAGE: u32 = BADGE_WAKE_MESSAGE + 0x81;
+const BADGE_CONFIGURATION_MESSAGE: u32 = BADGE_WAKE_MESSAGE + 0x82;
 const BADGE_DEBOUNCE_MS: u32 = 120;
 const BADGE_MIN_SCAN_INTERVAL: Duration = Duration::from_millis(500);
 const BADGE_BINDING_POLL_MS: u32 = 2_000;
@@ -54,6 +55,7 @@ struct SharedState {
     ui_wake_queued: AtomicBool,
     scan_queued: AtomicBool,
     running: AtomicBool,
+    enabled: AtomicBool,
 }
 
 struct BadgeAutomation {
@@ -82,6 +84,7 @@ impl TaskbarBadgeController {
             ui_wake_queued: AtomicBool::new(false),
             scan_queued: AtomicBool::new(false),
             running: AtomicBool::new(true),
+            enabled: AtomicBool::new(true),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -102,15 +105,42 @@ impl TaskbarBadgeController {
         self.shared.running.load(Ordering::Acquire) && self.worker.is_running()
     }
 
-    pub fn snapshot(&self) -> Result<Vec<NotificationSource>, WindowsError> {
-        if !self.is_running() {
-            return Ok(Vec::new());
+    /// Terminal health can precede foreign COM cleanup. Replacement must wait for
+    /// the complete thread lifetime, not merely the published health flag.
+    pub fn is_worker_finished(&self) -> bool {
+        !self.worker.is_running()
+    }
+
+    pub fn set_enabled(&self, enabled: bool) -> bool {
+        if self.shared.enabled.swap(enabled, Ordering::AcqRel) == enabled {
+            return false;
         }
+        if !enabled {
+            publish_sources(&self.shared, Vec::new());
+        }
+        let thread_id = self.shared.worker_thread.load(Ordering::Acquire);
+        if thread_id != 0 {
+            let _ = unsafe {
+                PostThreadMessageW(
+                    thread_id,
+                    BADGE_CONFIGURATION_MESSAGE,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        }
+        true
+    }
+
+    pub fn snapshot(&self) -> Result<Vec<NotificationSource>, WindowsError> {
         let latest =
             self.shared.latest.lock().map_err(|_| {
                 WindowsError::new(E_FAIL, "Lotus badge state is unavailable")
             })?;
         self.shared.ui_wake_queued.store(false, Ordering::Release);
+        if !self.is_running() || !self.shared.enabled.load(Ordering::Acquire) {
+            return Ok(Vec::new());
+        }
         Ok(latest.clone())
     }
 }
@@ -168,6 +198,13 @@ fn run_worker(shared: Arc<SharedState>) {
 impl BadgeWorker {
     fn refresh_binding(&mut self) {
         if !self.shared.running.load(Ordering::Acquire) {
+            return;
+        }
+        if !self.shared.enabled.load(Ordering::Acquire) {
+            publish_sources(&self.shared, Vec::new());
+            self.automation = None;
+            cancel_timer(&mut self.debounce_timer);
+            self.shared.scan_queued.store(false, Ordering::Release);
             return;
         }
         // Observe Explorer through HWND discovery, without querying an obsolete
@@ -243,6 +280,7 @@ impl BadgeWorker {
                 break;
             }
             match message.message {
+                BADGE_CONFIGURATION_MESSAGE => self.refresh_binding(),
                 BADGE_SCAN_MESSAGE => {
                     if !restart_debounce_timer(&mut self.debounce_timer) {
                         self.shared.scan_queued.store(false, Ordering::Release);
@@ -411,7 +449,7 @@ impl Drop for BadgeAutomation {
 }
 
 fn scan_and_publish(automation: &BadgeAutomation, shared: &SharedState) -> bool {
-    if !shared.running.load(Ordering::Acquire) {
+    if !shared.running.load(Ordering::Acquire) || !shared.enabled.load(Ordering::Acquire) {
         return true;
     }
     let started = Instant::now();
@@ -438,7 +476,9 @@ fn scan_and_publish(automation: &BadgeAutomation, shared: &SharedState) -> bool 
 }
 
 fn publish_sources(shared: &SharedState, sources: Vec<NotificationSource>) {
-    if !shared.running.load(Ordering::Acquire) {
+    if !shared.running.load(Ordering::Acquire)
+        || (!shared.enabled.load(Ordering::Acquire) && !sources.is_empty())
+    {
         return;
     }
     let Ok(mut latest) = shared.latest.lock() else {
@@ -518,6 +558,7 @@ pub const fn is_taskbar_badge_wake(message: u32) -> bool {
 fn request_badge_scan(shared: &SharedState) {
     METRICS.record_badge_event();
     if !shared.running.load(Ordering::Acquire)
+        || !shared.enabled.load(Ordering::Acquire)
         || shared.scan_queued.swap(true, Ordering::AcqRel)
     {
         METRICS.record_badge_coalesced();
@@ -565,9 +606,8 @@ impl Drop for ComApartment {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_terminal_worker_cannot_return_cached_notification_counts() {
-        let shared = Arc::new(SharedState {
+    fn shared_state(running: bool) -> Arc<SharedState> {
+        Arc::new(SharedState {
             latest: Mutex::new(vec![NotificationSource {
                 display_name: "Discord".into(),
                 app_user_model_id: "com.squirrel.Discord.Discord".into(),
@@ -579,8 +619,14 @@ mod tests {
             worker_thread: std::sync::atomic::AtomicU32::new(0),
             ui_wake_queued: AtomicBool::new(false),
             scan_queued: AtomicBool::new(false),
-            running: AtomicBool::new(false),
-        });
+            running: AtomicBool::new(running),
+            enabled: AtomicBool::new(true),
+        })
+    }
+
+    #[test]
+    fn a_terminal_worker_cannot_return_cached_notification_counts() {
+        let shared = shared_state(false);
         let worker = thread::spawn(|| {});
         let controller = TaskbarBadgeController {
             shared,
@@ -591,5 +637,58 @@ mod tests {
             controller.snapshot().unwrap(),
             Vec::<NotificationSource>::new()
         );
+    }
+
+    #[test]
+    fn disabled_badges_retire_cached_counts_before_the_worker_returns() {
+        let shared = shared_state(true);
+        let stale = shared.latest.lock().unwrap().clone();
+        let (resume, paused) = std::sync::mpsc::sync_channel(1);
+        let worker = thread::spawn(move || {
+            let _ = paused.recv();
+        });
+        let controller = TaskbarBadgeController {
+            shared,
+            worker: BackgroundWorker::new(worker, || {}),
+        };
+        assert!(controller.set_enabled(false));
+        assert!(!controller.set_enabled(false));
+        assert!(!controller.is_worker_finished());
+        publish_sources(&controller.shared, stale);
+        controller
+            .shared
+            .ui_wake_queued
+            .store(true, Ordering::Release);
+        assert_eq!(
+            controller.snapshot().unwrap(),
+            Vec::<NotificationSource>::new()
+        );
+        assert!(!controller.shared.ui_wake_queued.load(Ordering::Acquire));
+        assert!(controller.set_enabled(true));
+        assert_eq!(
+            controller.snapshot().unwrap(),
+            Vec::<NotificationSource>::new()
+        );
+        resume.send(()).unwrap();
+    }
+
+    #[test]
+    fn terminal_health_does_not_allow_replacement_before_thread_completion() {
+        let (resume, paused) = std::sync::mpsc::sync_channel(1);
+        let worker = thread::spawn(move || {
+            let _ = paused.recv();
+        });
+        let controller = TaskbarBadgeController {
+            shared: shared_state(false),
+            worker: BackgroundWorker::new(worker, || {}),
+        };
+        assert!(!controller.is_running());
+        assert!(!controller.is_worker_finished());
+        resume.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !controller.is_worker_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(controller.is_worker_finished());
     }
 }

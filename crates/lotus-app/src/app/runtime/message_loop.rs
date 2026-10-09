@@ -13,6 +13,7 @@ use crate::app::modules::ModuleHost;
 use crate::app::primary_dock::PrimaryDock;
 use crate::app::{AppError, DockRuntime, RuntimeServices};
 
+mod badges;
 mod frame;
 mod graphics_recovery;
 mod timing;
@@ -32,7 +33,8 @@ pub(crate) fn run_message_loop(
 ) -> Result<(), AppError> {
     let heartbeat = UiHeartbeatTimer::start(
         auxiliary.input_enabled(),
-        runtime.integration.requires_maintenance(),
+        runtime.integration.requires_maintenance()
+            || badges::maintenance_required(runtime, dock_model),
         runtime.startup_mode.allows_shell_integration()
             && dock_model.settings().auto_hide_dock,
     )?;
@@ -97,6 +99,19 @@ impl MessageLoop<'_, '_> {
             let graphics_generation = self.graphics.generation();
             let mut timing = MessageTiming::default();
             let result = self.process_message(&message, &mut timing);
+            if result.is_ok() {
+                if self.maintain_notification_badges() {
+                    self.primary_dock.invalidate();
+                    self.pending_frame = true;
+                    self.schedule_event_continuation();
+                }
+                self.heartbeat.set_modes(
+                    self.auxiliary.input_enabled(),
+                    self.requires_maintenance(),
+                    self.runtime.startup_mode.allows_shell_integration()
+                        && self.dock_model.settings().auto_hide_dock,
+                )?;
+            }
             let total = started.elapsed();
             METRICS.record_ui_message(total);
             self.record_slow_message(&message, total, timing, graphics_generation);
@@ -120,6 +135,11 @@ impl MessageLoop<'_, '_> {
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    fn requires_maintenance(&self) -> bool {
+        self.runtime.integration.requires_maintenance()
+            || badges::maintenance_required(self.runtime, self.dock_model)
     }
 
     fn prioritize_continuation_boundary(
@@ -301,7 +321,7 @@ impl MessageLoop<'_, '_> {
         if integration_changed {
             self.heartbeat.set_modes(
                 self.auxiliary.input_enabled(),
-                self.runtime.integration.requires_maintenance(),
+                self.requires_maintenance(),
                 self.runtime.startup_mode.allows_shell_integration()
                     && self.dock_model.settings().auto_hide_dock,
             )?;
@@ -338,7 +358,7 @@ impl MessageLoop<'_, '_> {
         let transitioning = auto_hide_changed || monitor_auto_hide_changed;
         self.heartbeat.set_transition_active(
             self.auxiliary.input_enabled(),
-            self.runtime.integration.requires_maintenance(),
+            self.requires_maintenance(),
             self.runtime.startup_mode.allows_shell_integration()
                 && self.dock_model.settings().auto_hide_dock,
             transitioning.then_some(16),
@@ -573,7 +593,7 @@ impl MessageLoop<'_, '_> {
         )?;
         self.heartbeat.set_modes(
             self.auxiliary.input_enabled(),
-            self.runtime.integration.requires_maintenance(),
+            self.requires_maintenance(),
             self.runtime.startup_mode.allows_shell_integration()
                 && self.dock_model.settings().auto_hide_dock,
         )?;
@@ -612,7 +632,7 @@ impl MessageLoop<'_, '_> {
             self.sync_auto_hide()?;
             self.heartbeat.set_modes(
                 self.auxiliary.input_enabled(),
-                self.runtime.integration.requires_maintenance(),
+                self.requires_maintenance(),
                 self.runtime.startup_mode.allows_shell_integration()
                     && self.dock_model.settings().auto_hide_dock,
             )?;

@@ -181,7 +181,8 @@ enum RestartError {
 struct RuntimeServices<'a> {
     settings_persistence: SettingsPersistence,
     post_install_health: Option<lotus_windows::update::PostInstallHealthCheck>,
-    taskbar_badges: Option<&'a TaskbarBadgeController>,
+    taskbar_badges: Option<TaskbarBadgeController>,
+    next_badge_start: Instant,
     onboarding_required: bool,
     startup_mode: StartupMode,
     startup_registration_allowed: bool,
@@ -338,9 +339,10 @@ pub fn run() -> Result<(), AppError> {
     )?;
     startup_phases.dock_model = startup_phases.complete();
     let shell_effects_allowed = environment.allows_shell_integration();
-    let taskbar_badges = (shell_effects_allowed && !onboarding_required)
-        .then(|| enable_notification_badges(&dock_model))
-        .flatten();
+    let (taskbar_badges, next_badge_start) = prepare_notification_badges(
+        &dock_model,
+        shell_effects_allowed && !onboarding_required,
+    );
     startup_phases.badge_worker_dispatch = startup_phases.complete();
     let mut auxiliary = create_auxiliary_windows(
         primary_dock.window(),
@@ -394,7 +396,8 @@ pub fn run() -> Result<(), AppError> {
     let mut runtime = RuntimeServices {
         settings_persistence,
         post_install_health,
-        taskbar_badges: taskbar_badges.as_ref(),
+        taskbar_badges,
+        next_badge_start,
         onboarding_required,
         startup_mode: environment.mode,
         startup_registration_allowed: environment.syncs_startup_registration,
@@ -664,11 +667,16 @@ fn validate_post_install_health(
     Ok(health)
 }
 
-fn enable_notification_badges(model: &DockRuntime) -> Option<TaskbarBadgeController> {
-    if model.settings().notification_badge_style == NotificationBadgeStyle::Off {
-        return None;
+fn prepare_notification_badges(
+    model: &DockRuntime,
+    enabled: bool,
+) -> (Option<TaskbarBadgeController>, Instant) {
+    let now = Instant::now();
+    if !enabled || model.settings().notification_badge_style == NotificationBadgeStyle::Off
+    {
+        return (None, now);
     }
-    match TaskbarBadgeController::start() {
+    let controller = match TaskbarBadgeController::start() {
         Ok(controller) => Some(controller),
         Err(error) => {
             lotus_windows::diagnostics::record_error(
@@ -677,7 +685,8 @@ fn enable_notification_badges(model: &DockRuntime) -> Option<TaskbarBadgeControl
             );
             None
         }
-    }
+    };
+    (controller, now + Duration::from_secs(5))
 }
 
 fn load_settings(mode: StartupMode) -> Result<(DockSettings, SettingsStore), AppError> {
