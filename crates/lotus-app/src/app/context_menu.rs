@@ -338,7 +338,12 @@ impl ContextMenuRuntime {
                 None
             }
             ContextMenuEvent::PointerReleased { x, y } => {
-                self.take_action(self.scene.pointer_action(x, y))
+                if self.scene.pointer_scroll(x, y) {
+                    self.invalidate();
+                    None
+                } else {
+                    self.take_action(self.scene.pointer_action(x, y))
+                }
             }
             ContextMenuEvent::SelectionRequested => {
                 self.take_action(self.scene.selected_action())

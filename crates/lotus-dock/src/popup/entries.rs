@@ -4,26 +4,20 @@ use super::{
     POWER_WIDTH_DIP, PhysicalRect, PhysicalUnsignedPoint, PickerWindow, PopupAction,
     PopupEntry, PopupIcon, PopupKind, PopupSymbol, THUMBNAIL_CARD_HEIGHT_DIP,
     THUMBNAIL_CARD_WIDTH_DIP, THUMBNAIL_HEADER_DIP, WindowPickerStyle, physical_rect,
-    power_entries, system_label, system_symbol,
+    power_entries, system_entries,
 };
 
 impl<Asset: Clone> DockPopup<Asset> {
     pub fn desired_size(&self) -> NonZeroPhysicalSize {
         match &self.kind {
-            PopupKind::System(menu) => menu.desired_size(),
+            PopupKind::System => self.vertical_size(APP_WIDTH_DIP, APP_ROW_DIP, 3),
             PopupKind::Power => self.vertical_size(POWER_WIDTH_DIP, POWER_ROW_DIP, 4),
             PopupKind::FileLocation(_) => self.vertical_size(APP_WIDTH_DIP, APP_ROW_DIP, 1),
-            PopupKind::App { entries, .. } => NonZeroPhysicalSize::new(
-                self.scale.physical(APP_WIDTH_DIP),
-                self.scale.physical(
-                    PADDING_DIP * 2
-                        + APP_ROW_DIP * u32::try_from(entries.len()).unwrap_or(u32::MAX)
-                        + GAP_DIP
-                            * u32::try_from(entries.len().saturating_sub(1))
-                                .unwrap_or(u32::MAX),
-                ),
-            )
-            .expect("app popup dimensions are nonzero"),
+            PopupKind::App { entries, .. } => self.vertical_size(
+                APP_WIDTH_DIP,
+                APP_ROW_DIP,
+                u32::try_from(entries.len()).unwrap_or(u32::MAX),
+            ),
             PopupKind::Picker { style, entries, .. } => {
                 self.picker_size(*style, entries.len())
             }
@@ -32,15 +26,14 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub fn entries(&self) -> Vec<PopupEntry<Asset>> {
         match &self.kind {
-            PopupKind::System(menu) => menu
-                .items()
+            PopupKind::System => system_entries()
                 .into_iter()
                 .enumerate()
-                .map(|(index, (action, bounds))| PopupEntry {
+                .map(|(index, (action, label, symbol))| PopupEntry {
                     action: PopupAction::System(action),
-                    label: system_label(action).to_owned(),
-                    icon: PopupIcon::Symbol(system_symbol(action)),
-                    bounds,
+                    label: label.to_owned(),
+                    icon: PopupIcon::Symbol(symbol),
+                    bounds: self.vertical_row(index, APP_WIDTH_DIP, APP_ROW_DIP),
                     preview: None,
                     close: None,
                     active: false,
@@ -97,6 +90,16 @@ impl<Asset: Clone> DockPopup<Asset> {
             PopupKind::Picker { style, entries, .. } => {
                 self.picker_entries(*style, entries)
             }
+        }
+    }
+
+    pub(super) fn entry_count(&self) -> usize {
+        match &self.kind {
+            PopupKind::System => system_entries().len(),
+            PopupKind::Power => power_entries().len(),
+            PopupKind::FileLocation(_) => 1,
+            PopupKind::App { entries, .. } => entries.len(),
+            PopupKind::Picker { entries, .. } => entries.len(),
         }
     }
 
@@ -245,6 +248,9 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub(super) fn entry_at(&self, x: i32, y: i32) -> Option<(usize, bool)> {
         let point =
             PhysicalUnsignedPoint::new(u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+        if self.navigation_at(point).is_some() {
+            return None;
+        }
         self.entries()
             .iter()
             .enumerate()

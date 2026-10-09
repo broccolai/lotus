@@ -6,8 +6,6 @@ use lotus_ui::geometry::{
 use lotus_ui::icon::Icon;
 use lotus_ui::theme::Theme;
 
-use crate::action_menu::{Action as SystemAction, ActionMenu};
-
 mod entries;
 mod presentation;
 
@@ -49,6 +47,13 @@ pub fn order_picker_windows(
         }
     }
     ordered
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SystemAction {
+    OpenSettings,
+    RequestShutdown,
+    QuitLotus,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,7 +139,7 @@ pub struct DockPopup<Asset> {
 }
 
 enum PopupKind<Asset> {
-    System(Box<ActionMenu>),
+    System,
     Power,
     FileLocation(String),
     App {
@@ -158,7 +163,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub fn system(dpi: u32) -> Option<Self> {
         Some(Self {
             scale: DpiScale::new(dpi)?,
-            kind: PopupKind::System(Box::new(ActionMenu::new(dpi)?)),
+            kind: PopupKind::System,
             hovered: None,
             selected: None,
             offset: 0,
@@ -287,10 +292,7 @@ impl<Asset: Clone> DockPopup<Asset> {
         if self.theme == theme {
             return false;
         }
-        self.theme = theme.clone();
-        if let PopupKind::System(menu) = &mut self.kind {
-            let _ = menu.set_theme(theme);
-        }
+        self.theme = theme;
         true
     }
 
@@ -302,9 +304,6 @@ impl<Asset: Clone> DockPopup<Asset> {
             return false;
         }
         self.scale = scale;
-        if let PopupKind::System(menu) = &mut self.kind {
-            let _ = menu.set_dpi(dpi);
-        }
         true
     }
 
@@ -352,7 +351,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub const fn picker_style(&self) -> Option<WindowPickerStyle> {
         match self.kind {
             PopupKind::Picker { style, .. } => Some(style),
-            PopupKind::System(_)
+            PopupKind::System
             | PopupKind::Power
             | PopupKind::FileLocation(_)
             | PopupKind::App { .. } => None,
@@ -361,7 +360,7 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
         let hovered = self.entry_at(x, y);
-        let changed = self.hovered != hovered;
+        let changed = self.hovered != hovered || self.selected.is_some();
         self.hovered = hovered;
         self.selected = None;
         changed
@@ -373,7 +372,8 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub fn pointer_action(&self, x: i32, y: i32) -> Option<PopupAction> {
         let (index, close) = self.entry_at(x, y)?;
-        let entry = self.entries().into_iter().nth(index)?;
+        let visual_index = index.checked_sub(self.offset)?;
+        let entry = self.entries().into_iter().nth(visual_index)?;
         if close {
             entry.close.map(|_| match entry.action {
                 PopupAction::Activate(window) => PopupAction::CloseWindow(window),
@@ -387,15 +387,15 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub fn selected_action(&self) -> Option<PopupAction> {
         let selected = match self.kind {
             PopupKind::Power => self.selected?,
-            _ => self.selected.unwrap_or(0),
+            _ => self.selected.unwrap_or(self.offset),
         };
         self.entries()
-            .get(selected)
+            .get(selected.checked_sub(self.offset)?)
             .map(|entry| entry.action.clone())
     }
 
     pub fn move_selection(&mut self, next: bool) -> bool {
-        let count = self.entries().len();
+        let count = self.entry_count();
         if count == 0 {
             return false;
         }
@@ -430,7 +430,47 @@ impl<Asset: Clone> DockPopup<Asset> {
             return false;
         }
         self.offset = next_offset;
+        self.hovered = None;
+        self.selected = None;
         true
+    }
+
+    pub fn pointer_scroll(&mut self, x: i32, y: i32) -> bool {
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            return false;
+        };
+        self.navigation_at(PhysicalUnsignedPoint::new(x, y))
+            .is_some_and(|next| self.scroll(next))
+    }
+
+    fn navigation_at(&self, point: PhysicalUnsignedPoint) -> Option<bool> {
+        self.navigation_buttons()
+            .into_iter()
+            .flatten()
+            .find_map(|(next, bounds)| bounds.contains(point).then_some(next))
+    }
+
+    fn navigation_buttons(&self) -> [Option<(bool, PhysicalRect)>; 2] {
+        let Some((previous, next)) = self.picker_navigation() else {
+            return [None, None];
+        };
+        let size = self.desired_size();
+        let diameter = self.scale.physical(28);
+        let top = size.height().saturating_sub(diameter) / 2;
+        [
+            previous.then(|| (false, physical_rect(2, top, diameter, diameter))),
+            next.then(|| {
+                (
+                    true,
+                    physical_rect(
+                        size.width().saturating_sub(diameter + 2),
+                        top,
+                        diameter,
+                        diameter,
+                    ),
+                )
+            }),
+        ]
     }
 
     pub fn picker_previews(&self) -> Vec<(TrackedWindowKey, PhysicalRect)> {
@@ -452,6 +492,18 @@ impl<Asset: Clone> DockPopup<Asset> {
     }
 }
 
+const fn system_entries() -> [(SystemAction, &'static str, PopupSymbol); 3] {
+    [
+        (SystemAction::RequestShutdown, "Power", PopupSymbol::Power),
+        (
+            SystemAction::OpenSettings,
+            "Settings",
+            PopupSymbol::Settings,
+        ),
+        (SystemAction::QuitLotus, "Quit Lotus", PopupSymbol::Quit),
+    ]
+}
+
 const fn power_entries() -> [(PowerAction, &'static str, PopupSymbol); 4] {
     [
         (PowerAction::Lock, "Lock", PopupSymbol::Lock),
@@ -459,20 +511,4 @@ const fn power_entries() -> [(PowerAction, &'static str, PopupSymbol); 4] {
         (PowerAction::ShutDown, "Shut down", PopupSymbol::Power),
         (PowerAction::Cancel, "Cancel", PopupSymbol::Close),
     ]
-}
-
-const fn system_symbol(action: SystemAction) -> PopupSymbol {
-    match action {
-        SystemAction::RequestShutdown => PopupSymbol::Power,
-        SystemAction::OpenSettings => PopupSymbol::Settings,
-        SystemAction::QuitLotus => PopupSymbol::Quit,
-    }
-}
-
-const fn system_label(action: SystemAction) -> &'static str {
-    match action {
-        SystemAction::RequestShutdown => "Power",
-        SystemAction::OpenSettings => "Settings",
-        SystemAction::QuitLotus => "Quit Lotus",
-    }
 }

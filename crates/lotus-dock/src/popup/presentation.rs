@@ -3,9 +3,7 @@ use lotus_ui::presentation::{
     PresentationRect, TextStyle, VerticalAlignment,
 };
 
-use super::{
-    DockPopup, Icon, PhysicalRect, PopupEntry, PopupIcon, PopupSymbol, physical_rect,
-};
+use super::{DockPopup, Icon, PhysicalRect, PopupEntry, PopupIcon, PopupSymbol};
 
 impl<Asset: Clone> DockPopup<Asset> {
     pub fn presentation(
@@ -26,8 +24,8 @@ impl<Asset: Clone> DockPopup<Asset> {
             color: theme.chrome_overlay,
         });
 
-        let icon_size = (20 * self.dpi()).div_ceil(96);
-        let fallback_size = (42 * self.dpi()).div_ceil(96);
+        let icon_size = self.scale.physical(20);
+        let fallback_size = self.scale.physical(42);
         for entry in &self.entries() {
             self.present_entry(
                 &mut presentation,
@@ -155,32 +153,16 @@ impl<Asset: Clone> DockPopup<Asset> {
         icon_size: u32,
         asset_for: &impl Fn(PopupSymbol) -> Asset,
     ) {
-        let Some((previous, next)) = self.picker_navigation() else {
-            return;
-        };
-        let size = self.desired_size();
-        let diameter = (28 * self.dpi()).div_ceil(96);
-        let top = size.height().saturating_sub(diameter) / 2;
-        if previous {
+        for (next, bounds) in self.navigation_buttons().into_iter().flatten() {
             self.present_navigation(
                 presentation,
-                physical_rect(2, top, diameter, diameter),
+                bounds,
                 icon_size,
-                PopupSymbol::Previous,
-                asset_for,
-            );
-        }
-        if next {
-            self.present_navigation(
-                presentation,
-                physical_rect(
-                    size.width().saturating_sub(diameter + 2),
-                    top,
-                    diameter,
-                    diameter,
-                ),
-                icon_size,
-                PopupSymbol::Next,
+                if next {
+                    PopupSymbol::Next
+                } else {
+                    PopupSymbol::Previous
+                },
                 asset_for,
             );
         }
