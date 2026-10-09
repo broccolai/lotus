@@ -10,7 +10,7 @@ use lotus_core::application::{
     is_shared_host_executable, normalized_executable_name, normalized_path,
     normalized_value,
 };
-use lotus_core::search::ApplicationEntry;
+use lotus_core::search::InstalledLauncher;
 use lotus_core::settings::PinnedApp;
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
 
@@ -37,21 +37,21 @@ type CandidateSet = ApplicationCandidates<usize>;
 pub struct ApplicationCatalogSnapshot {
     pub generation: u64,
     pub applications: Box<[RegisteredApplication]>,
-    pub search_entries: Box<[ApplicationEntry]>,
+    pub launchers: Box<[InstalledLauncher]>,
     index: ApplicationCatalogIndex,
 }
 
 impl ApplicationCatalogSnapshot {
     #[must_use]
     pub fn new(generation: u64, applications: Vec<RegisteredApplication>) -> Self {
-        Self::with_search_entries(generation, applications, Vec::new())
+        Self::with_launchers(generation, applications, Vec::new())
     }
 
     #[must_use]
-    pub fn with_search_entries(
+    pub fn with_launchers(
         generation: u64,
         applications: Vec<RegisteredApplication>,
-        search_entries: Vec<ApplicationEntry>,
+        launchers: Vec<InstalledLauncher>,
     ) -> Self {
         let mut index = ApplicationCatalogIndex::default();
         for (position, application) in applications.iter().enumerate() {
@@ -113,7 +113,7 @@ impl ApplicationCatalogSnapshot {
         Self {
             generation,
             applications: applications.into_boxed_slice(),
-            search_entries: search_entries.into_boxed_slice(),
+            launchers: launchers.into_boxed_slice(),
             index,
         }
     }

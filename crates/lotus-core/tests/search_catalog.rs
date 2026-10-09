@@ -2,7 +2,9 @@ use lotus_core::application::{
     ApplicationKey, ApplicationPresentationIcon, LaunchSpec, RegisteredApplication,
 };
 use lotus_core::dock::DockItem;
-use lotus_core::search::{ApplicationEntry, ApplicationSource, compose_catalog};
+use lotus_core::search::{
+    ApplicationEntry, ApplicationSource, InstalledLauncher, compose_catalog,
+};
 
 fn item(name: &str, pinned: bool) -> DockItem {
     let target = format!(r"C:\Apps\{name}.exe");
@@ -41,6 +43,21 @@ fn application(item: &DockItem) -> RegisteredApplication {
     }
 }
 
+fn launcher(
+    entry: ApplicationEntry,
+    application: &RegisteredApplication,
+) -> InstalledLauncher {
+    let actual =
+        LaunchSpec::new(&entry.launch_target, entry.invocation_arguments()).unwrap();
+    let effective =
+        LaunchSpec::new(&application.launch.target, entry.arguments.as_deref()).unwrap();
+    InstalledLauncher {
+        application_index: 0,
+        entry,
+        launch_aliases: vec![actual, effective],
+    }
+}
+
 #[test]
 fn pinned_entries_keep_their_launch_arguments_and_icon_sources() {
     let mut pinned = item("Profile", true);
@@ -63,7 +80,7 @@ fn running_apps_do_not_replace_their_installed_launchers() {
     let catalog = compose_catalog(
         std::slice::from_ref(&running),
         &[application(&running)],
-        &[installed],
+        &[launcher(installed, &application(&running))],
         &[],
     );
     let entry = catalog
@@ -81,7 +98,7 @@ fn pinned_aliases_replace_duplicate_installed_shortcuts() {
     let catalog = compose_catalog(
         std::slice::from_ref(&pinned),
         &[application(&pinned)],
-        &[installed],
+        &[launcher(installed, &application(&pinned))],
         &[],
     );
     let matches = catalog.search("Tool", 10);
@@ -97,7 +114,7 @@ fn hidden_windows_executable_names_remain_searchable_but_leave_the_default_page(
     let catalog = compose_catalog(
         &[],
         &[application(&tool)],
-        &[installed],
+        &[launcher(installed, &application(&tool))],
         &[r"C:\Other\Tool.exe".to_owned()],
     );
     assert!(
@@ -123,7 +140,12 @@ fn a_pinned_profile_does_not_hide_the_registered_default_launcher() {
     pinned.arguments = Some("--profile Other".into());
     let installed = ApplicationEntry::new("Tool", r"C:\Start Menu\Tool.lnk", None)
         .with_app_user_model_id("com.example.tool");
-    let catalog = compose_catalog(&[pinned], &[registered], &[installed], &[]);
+    let catalog = compose_catalog(
+        &[pinned],
+        std::slice::from_ref(&registered),
+        &[launcher(installed, &registered)],
+        &[],
+    );
     let matches = catalog.search("Tool", 10);
     assert_eq!(matches.len(), 2);
     assert!(
@@ -146,7 +168,12 @@ fn embedded_shortcut_arguments_keep_a_different_pinned_profile_distinct() {
     let installed = ApplicationEntry::new("Tool", r"C:\Start Menu\Tool.lnk", None)
         .with_app_user_model_id("com.example.tool")
         .with_embedded_arguments(Some("--profile Default"));
-    let catalog = compose_catalog(&[pinned], &[registered], &[installed], &[]);
+    let catalog = compose_catalog(
+        &[pinned],
+        std::slice::from_ref(&registered),
+        &[launcher(installed, &registered)],
+        &[],
+    );
     let matches = catalog.search("Tool", 10);
     assert_eq!(matches.len(), 2);
     let installed = matches
@@ -165,7 +192,12 @@ fn a_pin_with_the_same_embedded_profile_replaces_its_installed_alias() {
     let installed = ApplicationEntry::new("Tool", r"C:\Start Menu\Tool.lnk", None)
         .with_app_user_model_id("com.example.tool")
         .with_embedded_arguments(Some("--profile Default"));
-    let catalog = compose_catalog(&[pinned], &[registered], &[installed], &[]);
+    let catalog = compose_catalog(
+        &[pinned],
+        std::slice::from_ref(&registered),
+        &[launcher(installed, &registered)],
+        &[],
+    );
     let matches = catalog.search("Tool", 10);
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].source, ApplicationSource::Pinned);
@@ -180,7 +212,12 @@ fn pinning_the_same_shortcut_keeps_its_embedded_arguments_implicit() {
     let installed = ApplicationEntry::new("Tool", &pinned.launch_target, None)
         .with_app_user_model_id("com.example.tool")
         .with_embedded_arguments(Some("--profile Default"));
-    let catalog = compose_catalog(&[pinned], &[registered], &[installed], &[]);
+    let catalog = compose_catalog(
+        &[pinned],
+        std::slice::from_ref(&registered),
+        &[launcher(installed, &registered)],
+        &[],
+    );
     let matches = catalog.search("Tool", 10);
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].source, ApplicationSource::Pinned);

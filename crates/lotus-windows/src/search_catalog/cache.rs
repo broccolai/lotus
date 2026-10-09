@@ -1,15 +1,16 @@
-use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
 use lotus_core::application::{
     ApplicationKey, LaunchSpec, RegisteredApplication, application_provider_keys,
-    is_reliable_registered_id, is_shared_host_executable, normalized_executable_name,
-    normalized_path,
+    is_reliable_registered_id, normalized_executable_name, normalized_path,
 };
 use lotus_core::dock::DockItem;
-use lotus_core::search::{ApplicationEntry, SearchCatalog, compose_catalog};
+use lotus_core::search::{
+    ApplicationEntry, InstalledCatalog, InstalledCatalogCandidate, SearchCatalog,
+    compose_catalog,
+};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
@@ -83,7 +84,7 @@ impl SearchCatalogCache {
         compose_catalog(
             dock_items,
             &snapshot.applications,
-            &snapshot.search_entries,
+            &snapshot.launchers,
             hidden_executables,
         )
     }
@@ -106,7 +107,7 @@ impl SearchCatalogCache {
             catalog: compose_catalog(
                 dock_items,
                 &snapshot.applications,
-                &snapshot.search_entries,
+                &snapshot.launchers,
                 hidden_executables,
             ),
         })
@@ -151,10 +152,10 @@ impl SearchCatalogCache {
                 let build_started = Instant::now();
                 let catalog = build_registered_catalog(discovery());
                 let entry_count = catalog.applications.len();
-                let snapshot = Arc::new(ApplicationCatalogSnapshot::with_search_entries(
+                let snapshot = Arc::new(ApplicationCatalogSnapshot::with_launchers(
                     generation,
                     catalog.applications,
-                    catalog.search_entries,
+                    catalog.launchers,
                 ));
                 let lock_wait_started = Instant::now();
                 let (generation, replaced, lock_wait, lock_hold) = {
@@ -203,86 +204,17 @@ impl SearchCatalogCache {
     }
 }
 
-struct CatalogBuild {
-    applications: Vec<RegisteredApplication>,
-    search_entries: Vec<ApplicationEntry>,
-    duplicate_merges: usize,
-    ambiguous_aliases: usize,
-}
-
-struct CatalogCandidate {
-    application: RegisteredApplication,
-    search_entry: ApplicationEntry,
-    preference: u8,
-}
-
-fn build_registered_catalog(entries: Vec<ApplicationEntry>) -> CatalogBuild {
+fn build_registered_catalog(entries: Vec<ApplicationEntry>) -> InstalledCatalog {
     let candidates = entries
         .into_iter()
         .filter_map(materialize_registered_application)
         .collect::<Vec<_>>();
-    let mut parents = (0..candidates.len()).collect::<Vec<_>>();
-    let mut component_ids = candidates
-        .iter()
-        .map(|candidate| {
-            candidate
-                .application
-                .app_user_model_id
-                .as_deref()
-                .map(str::to_lowercase)
-        })
-        .collect::<Vec<_>>();
-    let mut owners = HashMap::<String, Vec<usize>>::new();
-    for (index, candidate) in candidates.iter().enumerate() {
-        for key in strong_merge_keys(&candidate.application) {
-            if let Some(existing) = owners.get(&key) {
-                for &existing in existing {
-                    union_if_compatible(&mut parents, &mut component_ids, existing, index);
-                }
-            }
-            owners.entry(key).or_default().push(index);
-        }
-    }
-    let mut groups = BTreeMap::<usize, Vec<usize>>::new();
-    for index in 0..candidates.len() {
-        let root = find(&mut parents, index);
-        groups.entry(root).or_default().push(index);
-    }
-    let duplicate_merges = candidates.len().saturating_sub(groups.len());
-    let mut applications = Vec::with_capacity(groups.len());
-    let mut search_entries = Vec::with_capacity(groups.len());
-    for indices in groups.into_values() {
-        let preferred = indices
-            .iter()
-            .copied()
-            .min_by_key(|&index| (candidates[index].preference, index))
-            .expect("catalogue group is not empty");
-        let mut application = candidates[preferred].application.clone();
-        let mut search_entry = candidates[preferred].search_entry.clone();
-        for &index in &indices {
-            if index == preferred {
-                continue;
-            }
-            merge_registered_application(&mut application, &candidates[index].application);
-        }
-        if search_entry.app_user_model_id.is_none() {
-            search_entry
-                .app_user_model_id
-                .clone_from(&application.app_user_model_id);
-        }
-        applications.push(application);
-        search_entries.push(search_entry);
-    }
-    let ambiguous_aliases = ambiguous_alias_count(&applications);
-    CatalogBuild {
-        applications,
-        search_entries,
-        duplicate_merges,
-        ambiguous_aliases,
-    }
+    InstalledCatalog::new(&candidates)
 }
 
-fn materialize_registered_application(entry: ApplicationEntry) -> Option<CatalogCandidate> {
+fn materialize_registered_application(
+    entry: ApplicationEntry,
+) -> Option<InstalledCatalogCandidate> {
     let embedded_arguments = shortcut_arguments(std::path::Path::new(&entry.launch_target));
     let arguments = embedded_arguments
         .clone()
@@ -345,6 +277,7 @@ fn materialize_registered_application(entry: ApplicationEntry) -> Option<Catalog
             || ApplicationKey::LaunchSignature(canonical_identity.signature()),
             |id| ApplicationKey::Registered(id.to_lowercase()),
         );
+    let effective_launch = canonical_identity.clone();
     let launch_aliases = canonical_launch
         .filter(|canonical| canonical != &launch)
         .into_iter()
@@ -370,10 +303,11 @@ fn materialize_registered_application(entry: ApplicationEntry) -> Option<Catalog
     } else {
         entry.with_arguments(arguments.as_deref())
     };
-    Some(CatalogCandidate {
+    Some(InstalledCatalogCandidate {
         application,
         search_entry,
         preference,
+        effective_launch,
     })
 }
 
@@ -405,116 +339,6 @@ fn catalog_preference(
         return 2;
     }
     1
-}
-
-fn strong_merge_keys(application: &RegisteredApplication) -> Vec<String> {
-    let mut keys = Vec::new();
-    if let Some(id) = application.app_user_model_id.as_deref() {
-        keys.push(format!("registered:{}", id.to_lowercase()));
-    }
-    let shared_host = application.is_host_app
-        || application
-            .canonical_executables
-            .iter()
-            .filter_map(|path| normalized_executable_name(path))
-            .any(|name| is_shared_host_executable(&name));
-    if !shared_host {
-        keys.push(format!("launch:{}", application.launch.signature()));
-        keys.extend(
-            application
-                .launch_aliases
-                .iter()
-                .map(|launch| format!("launch:{}", launch.signature())),
-        );
-    }
-    keys.extend(
-        application
-            .provider_keys
-            .iter()
-            .map(|key| format!("provider:{key}")),
-    );
-    keys.sort();
-    keys.dedup();
-    keys
-}
-
-fn merge_registered_application(
-    retained: &mut RegisteredApplication,
-    duplicate: &RegisteredApplication,
-) {
-    if !matches!(retained.key, ApplicationKey::Registered(_))
-        && matches!(duplicate.key, ApplicationKey::Registered(_))
-    {
-        retained.key.clone_from(&duplicate.key);
-        retained.id.clone_from(&duplicate.id);
-        retained
-            .app_user_model_id
-            .clone_from(&duplicate.app_user_model_id);
-    }
-    retained.launch_aliases.push(duplicate.launch.clone());
-    retained
-        .launch_aliases
-        .extend(duplicate.launch_aliases.iter().cloned());
-    retained
-        .canonical_executables
-        .extend(duplicate.canonical_executables.iter().cloned());
-    retained
-        .executable_aliases
-        .extend(duplicate.executable_aliases.iter().cloned());
-    retained
-        .provider_keys
-        .extend(duplicate.provider_keys.iter().cloned());
-    retained.is_host_app |= duplicate.is_host_app;
-    retained.launch_aliases.sort();
-    retained.launch_aliases.dedup();
-    retained.canonical_executables.sort();
-    retained.canonical_executables.dedup();
-    retained.executable_aliases.sort();
-    retained.executable_aliases.dedup();
-    retained.provider_keys.sort();
-    retained.provider_keys.dedup();
-}
-
-fn ambiguous_alias_count(applications: &[RegisteredApplication]) -> usize {
-    let mut aliases = HashMap::<&str, usize>::new();
-    for application in applications {
-        for alias in &application.executable_aliases {
-            *aliases.entry(alias).or_default() += 1;
-        }
-    }
-    aliases.values().filter(|&&count| count > 1).count()
-}
-
-fn find(parents: &mut [usize], index: usize) -> usize {
-    if parents[index] != index {
-        parents[index] = find(parents, parents[index]);
-    }
-    parents[index]
-}
-
-fn union_if_compatible(
-    parents: &mut [usize],
-    component_ids: &mut [Option<String>],
-    left: usize,
-    right: usize,
-) {
-    let left = find(parents, left);
-    let right = find(parents, right);
-    if left == right
-        || matches!(
-            (&component_ids[left], &component_ids[right]),
-            (Some(left), Some(right)) if left != right
-        )
-    {
-        return;
-    }
-    let root = left.min(right);
-    let child = left.max(right);
-    parents[left] = root;
-    parents[right] = root;
-    if component_ids[root].is_none() {
-        component_ids[root] = component_ids[child].take();
-    }
 }
 
 struct RefreshCompletion {

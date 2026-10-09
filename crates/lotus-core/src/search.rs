@@ -1,4 +1,5 @@
 mod catalog;
+mod installed;
 mod usage;
 mod usage_store;
 mod usage_writer;
@@ -6,6 +7,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 
 pub use catalog::compose_catalog;
+pub use installed::{InstalledCatalog, InstalledCatalogCandidate};
 pub use usage::SearchUsage;
 pub use usage_store::SearchUsageStore;
 pub use usage_writer::SearchUsageWriter;
@@ -22,6 +24,17 @@ pub struct ApplicationEntry {
     pub app_user_model_id: Option<String>,
     pub source: ApplicationSource,
     pub hidden_until_search: bool,
+}
+
+/// A launcher owned by one application in the same immutable installed catalog.
+/// Several launchers can share an application without duplicating runtime groups.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstalledLauncher {
+    pub application_index: usize,
+    pub entry: ApplicationEntry,
+    /// Equivalent invocations for this launcher, including its resolved target
+    /// and shortcut aliases. Other profiles of the same application stay separate.
+    pub launch_aliases: Vec<LaunchSpec>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -347,12 +360,6 @@ fn normalize(value: &str) -> String {
 
 pub(crate) fn application_identity(entry: &ApplicationEntry) -> String {
     let identity = entry.application_identity();
-    if entry.arguments.is_none() && identity.reliable_registered_id().is_some() {
-        return identity
-            .deduplication_key()
-            .expect("a reliable registered identity has a deduplication key");
-    }
-
     let launch = LaunchSpec::new(&entry.launch_target, entry.arguments.as_deref())
         .map_or_else(
             || format!("target:{}", normalize_target(&entry.launch_target)),
