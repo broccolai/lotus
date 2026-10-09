@@ -1,8 +1,9 @@
 use std::sync::mpsc::Sender;
 
 use lotus_media::{
-    MediaControls, MediaSession, MediaSessionId, MediaSnapshot, PlaybackState,
+    MediaControls, MediaRefresh, MediaSession, MediaSessionId, MediaSnapshot, PlaybackState,
 };
+use lotus_ui::icon::RasterIcon;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
@@ -10,6 +11,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 use windows::Storage::Streams::DataReader;
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows::core::Error as WindowsError;
 
@@ -23,6 +25,8 @@ pub(super) struct MediaWorker {
     _manager_events: ManagerEvents,
     session: Option<MediaSession<GlobalSystemMediaTransportControlsSession>>,
     session_events: Option<SessionEvents>,
+    metadata: Option<SessionMetadata>,
+    metadata_dirty: bool,
     callback: RefreshCallback,
     // Fields drop in declaration order: unsubscribe and release COM objects first.
     _apartment: WinRtApartment,
@@ -40,12 +44,19 @@ impl MediaWorker {
             _manager_events: manager_events,
             session: None,
             session_events: None,
+            metadata: None,
+            metadata_dirty: true,
             callback,
             _apartment: apartment,
         })
     }
 
-    pub(super) fn refresh(&mut self, owner_thread: u32, events: &Sender<MediaEvent>) {
+    pub(super) fn refresh(
+        &mut self,
+        refresh: MediaRefresh,
+        owner_thread: u32,
+        events: &Sender<MediaEvent>,
+    ) {
         let session = self.manager.GetCurrentSession().ok();
         let session_changed =
             self.session.as_ref().map(MediaSession::value) != session.as_ref();
@@ -53,6 +64,8 @@ impl MediaWorker {
         if session_changed {
             self.session_events = None;
             self.session = session.and_then(MediaSession::new);
+            self.metadata = None;
+            self.metadata_dirty = true;
         }
         if self.session_events.is_none()
             && let Some(session) = &self.session
@@ -62,12 +75,24 @@ impl MediaWorker {
                     .ok();
         }
 
-        let snapshot = self.session.as_ref().and_then(|session| {
-            read_snapshot(session.value()).map(|snapshot| MediaSessionSnapshot {
-                session: session.id(),
-                snapshot,
-            })
-        });
+        self.metadata_dirty |= refresh == MediaRefresh::Properties;
+        if self.metadata_dirty
+            && let Some(session) = &self.session
+            && let Some((metadata, retry_artwork)) = read_metadata(session.value())
+        {
+            self.metadata = Some(metadata);
+            self.metadata_dirty = retry_artwork;
+        }
+        let snapshot = self.session.as_ref().zip(self.metadata.as_ref()).and_then(
+            |(session, metadata)| {
+                read_snapshot(session.value(), metadata).map(|snapshot| {
+                    MediaSessionSnapshot {
+                        session: session.id(),
+                        snapshot,
+                    }
+                })
+            },
+        );
         publish_event(owner_thread, events, MediaEvent::Snapshot(snapshot));
     }
 
@@ -108,13 +133,13 @@ impl ManagerEvents {
     ) -> Result<Self, WindowsError> {
         let current_callback = callback.clone();
         let current_handler = TypedEventHandler::new(move |_, _| {
-            current_callback.request();
+            current_callback.request(MediaRefresh::Properties);
             Ok(())
         });
         let current_session = manager.CurrentSessionChanged(&current_handler)?;
 
         let sessions_handler = TypedEventHandler::new(move |_, _| {
-            callback.request();
+            callback.request(MediaRefresh::Properties);
             Ok(())
         });
         let sessions = match manager.SessionsChanged(&sessions_handler) {
@@ -155,13 +180,13 @@ impl SessionEvents {
     ) -> Result<Self, WindowsError> {
         let media_callback = callback.clone();
         let media_handler = TypedEventHandler::new(move |_, _| {
-            media_callback.request();
+            media_callback.request(MediaRefresh::Properties);
             Ok(())
         });
         let media_properties = session.MediaPropertiesChanged(&media_handler)?;
 
         let playback_handler = TypedEventHandler::new(move |_, _| {
-            callback.request();
+            callback.request(MediaRefresh::Playback);
             Ok(())
         });
         let playback_info = match session.PlaybackInfoChanged(&playback_handler) {
@@ -189,18 +214,52 @@ impl Drop for SessionEvents {
     }
 }
 
+struct SessionMetadata {
+    source_id: String,
+    title: String,
+    artist: String,
+    artwork: Option<RasterIcon>,
+}
+
+fn read_metadata(
+    session: &GlobalSystemMediaTransportControlsSession,
+) -> Option<(SessionMetadata, bool)> {
+    let properties = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let source_id = session.SourceAppUserModelId().ok()?.to_string_lossy();
+    let title = properties.Title().ok()?.to_string_lossy();
+    let artist = properties.Artist().ok()?.to_string_lossy();
+    let (artwork, retry_artwork) = match read_artwork(&properties) {
+        Ok(encoded) => (
+            encoded.and_then(|encoded| {
+                lotus_assets::decode_media_artwork(&source_id, &encoded).ok()
+            }),
+            false,
+        ),
+        Err(_) => (None, true),
+    };
+    Some((
+        SessionMetadata {
+            source_id,
+            title,
+            artist,
+            artwork,
+        },
+        retry_artwork,
+    ))
+}
+
 fn read_snapshot(
     session: &GlobalSystemMediaTransportControlsSession,
+    metadata: &SessionMetadata,
 ) -> Option<MediaSnapshot> {
-    let properties = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let playback = session.GetPlaybackInfo().ok()?;
     let controls = playback.Controls().ok()?;
 
     Some(MediaSnapshot {
-        source_id: session.SourceAppUserModelId().ok()?.to_string_lossy(),
-        title: properties.Title().ok()?.to_string_lossy(),
-        artist: properties.Artist().ok()?.to_string_lossy(),
-        artwork: read_artwork(&properties),
+        source_id: metadata.source_id.clone(),
+        title: metadata.title.clone(),
+        artist: metadata.artist.clone(),
+        artwork: metadata.artwork.clone(),
         playback: playback
             .PlaybackStatus()
             .map_or(PlaybackState::Stopped, playback_state),
@@ -215,34 +274,35 @@ fn read_snapshot(
 
 fn read_artwork(
     properties: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
-) -> Option<Vec<u8>> {
-    let stream = properties
-        .Thumbnail()
-        .ok()?
-        .OpenReadAsync()
-        .ok()?
-        .join()
-        .ok()?;
-    let size = stream.Size().ok()?;
-    if size == 0 || size > MAX_ARTWORK_BYTES {
-        return None;
-    }
-
-    let count = u32::try_from(size).ok()?;
-    let input = stream.GetInputStreamAt(0).ok()?;
-    let reader = DataReader::CreateDataReader(&input).ok()?;
-    let loaded = reader.LoadAsync(count).ok()?.join().ok()?;
-    if loaded != count {
+) -> Result<Option<Vec<u8>>, WindowsError> {
+    let thumbnail = match properties.Thumbnail() {
+        Ok(thumbnail) => thumbnail,
+        // A null WinRT interface represents a player without artwork.
+        Err(error) if error.code().is_ok() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let stream = thumbnail.OpenReadAsync()?.join()?;
+    let result = (|| {
+        let size = stream.Size()?;
+        if size == 0 || size > MAX_ARTWORK_BYTES {
+            return Ok(None);
+        }
+        let count = u32::try_from(size).expect("artwork byte limit fits u32");
+        let input = stream.GetInputStreamAt(0)?;
+        let reader = DataReader::CreateDataReader(&input)?;
+        let result = (|| {
+            if reader.LoadAsync(count)?.join()? != count {
+                return Err(WindowsError::from_hresult(E_FAIL));
+            }
+            let mut artwork = vec![0; count as usize];
+            reader.ReadBytes(&mut artwork)?;
+            Ok(Some(artwork))
+        })();
         let _ = reader.Close();
-        let _ = stream.Close();
-        return None;
-    }
-
-    let mut artwork = vec![0; count as usize];
-    let read = reader.ReadBytes(&mut artwork).is_ok();
-    let _ = reader.Close();
+        result
+    })();
     let _ = stream.Close();
-    read.then_some(artwork)
+    result
 }
 
 fn playback_state(

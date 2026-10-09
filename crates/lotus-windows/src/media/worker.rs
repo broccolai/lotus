@@ -1,7 +1,7 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
+use lotus_media::{MediaRefresh, MediaRefreshRequests};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
@@ -25,7 +25,8 @@ pub(super) fn run_worker(
     callback_sender: Sender<WorkerCommand>,
     events: &Sender<MediaEvent>,
 ) {
-    let refresh_pending = Arc::new(AtomicBool::new(true));
+    let refresh_pending = Arc::new(MediaRefreshRequests::default());
+    refresh_pending.request(MediaRefresh::Properties);
     let callback = RefreshCallback::new(callback_sender, Arc::clone(&refresh_pending));
     let mut media = match MediaWorker::start(callback) {
         Ok(media) => media,
@@ -39,14 +40,15 @@ pub(super) fn run_worker(
         }
     };
 
-    refresh_pending.store(false, Ordering::Release);
-    media.refresh(owner_thread, events);
+    let refresh = refresh_pending.take().unwrap_or(MediaRefresh::Properties);
+    media.refresh(refresh, owner_thread, events);
 
     while let Ok(command) = commands.recv() {
         match command {
             WorkerCommand::Refresh => {
-                refresh_pending.store(false, Ordering::Release);
-                media.refresh(owner_thread, events);
+                if let Some(refresh) = refresh_pending.take() {
+                    media.refresh(refresh, owner_thread, events);
+                }
             }
             WorkerCommand::Execute { session, command } => media.execute(session, command),
             WorkerCommand::Shutdown => break,
@@ -65,20 +67,23 @@ pub(super) fn current_thread_id() -> u32 {
 #[derive(Clone)]
 pub(super) struct RefreshCallback {
     sender: Sender<WorkerCommand>,
-    pending: Arc<AtomicBool>,
+    pending: Arc<MediaRefreshRequests>,
 }
 
 impl RefreshCallback {
-    pub(super) fn new(sender: Sender<WorkerCommand>, pending: Arc<AtomicBool>) -> Self {
+    pub(super) fn new(
+        sender: Sender<WorkerCommand>,
+        pending: Arc<MediaRefreshRequests>,
+    ) -> Self {
         Self { sender, pending }
     }
 
-    pub(super) fn request(&self) {
-        if self.pending.swap(true, Ordering::AcqRel) {
+    pub(super) fn request(&self, refresh: MediaRefresh) {
+        if !self.pending.request(refresh) {
             return;
         }
         if self.sender.send(WorkerCommand::Refresh).is_err() {
-            self.pending.store(false, Ordering::Release);
+            let _ = self.pending.take();
         }
     }
 }

@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod refresh;
 mod session;
 
 use lotus_ui::geometry::{DpiScale, PhysicalRect, physical_rect};
+use lotus_ui::icon::RasterIcon;
+pub use refresh::{MediaRefresh, MediaRefreshRequests};
 pub use session::{MediaSession, MediaSessionId};
 
 const ARTWORK_DIPS: u32 = 40;
@@ -33,7 +36,8 @@ pub struct MediaSnapshot {
     pub source_id: String,
     pub title: String,
     pub artist: String,
-    pub artwork: Option<Vec<u8>>,
+    /// Artwork decoded by the provider before publishing to the UI.
+    pub artwork: Option<RasterIcon>,
     pub playback: PlaybackState,
     pub controls: MediaControls,
 }

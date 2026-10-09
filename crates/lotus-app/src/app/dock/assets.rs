@@ -24,10 +24,7 @@ impl DockAssets {
         catalog: &ApplicationCatalogSnapshot,
         pixel_size: u32,
     ) -> Option<DockIcon> {
-        let artwork = snapshot.artwork.as_deref().and_then(|artwork| {
-            lotus_windows::media::decode_artwork(&snapshot.source_id, artwork).ok()
-        });
-        if let Some(artwork) = artwork {
+        if let Some(artwork) = snapshot.artwork.clone() {
             return Some(DockIcon::Raster(artwork));
         }
 

@@ -4,9 +4,6 @@ mod worker;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-pub use lotus_assets::{
-    CustomImageError as MediaArtworkError, decode_media_artwork as decode_artwork,
-};
 pub use lotus_media::MediaSessionId;
 use lotus_media::MediaSnapshot;
 use thiserror::Error;
