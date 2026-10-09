@@ -13,7 +13,7 @@ use lotus_core::search::ApplicationEntry;
 use lotus_core::settings::PinnedApp;
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
 
-use crate::launch::command_line_arguments;
+use crate::launch::command_line_parameters;
 use crate::responsiveness::METRICS;
 
 #[derive(Clone, Debug, Default)]
@@ -710,7 +710,7 @@ fn provider_keys(facts: &WindowApplicationFacts, executable: &str) -> Vec<String
         .relaunch
         .as_ref()
         .and_then(|launch| launch.arguments.as_deref())
-        .map(command_line_arguments)
+        .map(command_line_parameters)
         .unwrap_or_default();
     application_provider_keys(facts.reliable_id(), Some(executable), &arguments)
 }
@@ -784,5 +784,31 @@ fn insert_association(
         }
         Some(AssociationCandidate::Ambiguous(count)) => *count += 1,
         Some(AssociationCandidate::Unique(_)) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lotus_core::application::{LaunchSpec, WindowApplicationFacts};
+
+    use super::provider_keys;
+
+    #[test]
+    fn browser_window_provider_identity_uses_parameter_quoting() {
+        let facts = WindowApplicationFacts {
+            relaunch: LaunchSpec::new(
+                r"C:\Browser\chrome.exe",
+                Some(
+                    r#"--app="https://example.test/A\"B" --profile-directory="Profile 1""#,
+                ),
+            ),
+            ..WindowApplicationFacts::default()
+        };
+        assert_eq!(
+            provider_keys(&facts, r"C:\Browser\chrome.exe"),
+            [
+                "chromium:app:c:\\browser\\chrome.exe:https://example.test/A\"B:default-user-data:profile 1"
+            ]
+        );
     }
 }
