@@ -42,12 +42,17 @@ impl ScreenArea {
         self.bottom.saturating_sub(self.top)
     }
 
-    pub const fn inset(self, amount: i32) -> Self {
+    /// Keep at least one pixel on each axis of a nonempty work area.
+    pub fn inset(self, amount: i32) -> Self {
+        let horizontal = amount.max(0).min(self.width().saturating_sub(1).max(0) / 2);
+        let vertical = amount
+            .max(0)
+            .min(self.height().saturating_sub(1).max(0) / 2);
         Self {
-            left: self.left.saturating_add(amount),
-            top: self.top.saturating_add(amount),
-            right: self.right.saturating_sub(amount),
-            bottom: self.bottom.saturating_sub(amount),
+            left: self.left.saturating_add(horizontal),
+            top: self.top.saturating_add(vertical),
+            right: self.right.saturating_sub(horizontal),
+            bottom: self.bottom.saturating_sub(vertical),
         }
     }
 
@@ -215,4 +220,56 @@ const fn monitor_info_size() -> u32 {
 )]
 fn pointer_lparam<T>(pointer: *mut T) -> LPARAM {
     LPARAM(pointer.addr() as isize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn margins_keep_small_work_areas_nonempty_and_placement_bounded() {
+        for (width, height) in [(1, 1), (2, 3), (31, 20), (32, 32), (33, 64)] {
+            let work = ScreenArea {
+                left: -1000,
+                top: 40,
+                right: -1000 + width,
+                bottom: 40 + height,
+            };
+            for margin in [0, 16, 32, i32::MAX] {
+                let available = work.inset(margin);
+                assert!(available.width() > 0 && available.height() > 0);
+                assert!(available.left >= work.left && available.right <= work.right);
+                assert!(available.top >= work.top && available.bottom <= work.bottom);
+                let (width, height) =
+                    fit_aspect_ratio(900, 730, available.width(), available.height());
+                let (x, y) = available.clamp_origin_for_size(-2000, 2000, width, height);
+                assert!(x >= work.left && x + width <= work.right);
+                assert!(y >= work.top && y + height <= work.bottom);
+            }
+        }
+    }
+
+    #[test]
+    fn normal_work_area_margins_and_geometry_stay_unchanged() {
+        let work = ScreenArea {
+            left: -1920,
+            top: 40,
+            right: 0,
+            bottom: 1080,
+        };
+        assert_eq!(work.inset(0), work);
+        assert_eq!(
+            work.inset(16),
+            ScreenArea {
+                left: -1904,
+                top: 56,
+                right: -16,
+                bottom: 1064
+            }
+        );
+        assert_eq!(
+            fit_aspect_ratio(900, 730, work.inset(16).width(), work.inset(16).height()),
+            (900, 730)
+        );
+    }
 }
