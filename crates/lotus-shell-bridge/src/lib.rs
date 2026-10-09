@@ -11,6 +11,7 @@ use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::UI::WindowsAndMessaging::{CWPSTRUCT, CallNextHookEx};
 use windows::core::BOOL;
 
+mod lease;
 mod placement_hook;
 mod protocol;
 mod target;
