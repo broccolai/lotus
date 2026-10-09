@@ -297,6 +297,8 @@ impl StartupPhases {
 
 pub fn run() -> Result<(), AppError> {
     let mut startup_phases = StartupPhases::start();
+    // Declared before native services so their COM objects drop before the STA.
+    let _apartment = lotus_windows::com::SingleThreadedApartment::enter()?;
     enable_per_monitor_v2()?;
     let (startup, environment, post_install_health) = prepare_startup()?;
     let Some(_instance) = SingleInstance::acquire()? else {
