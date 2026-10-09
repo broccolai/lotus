@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod release_notes;
+mod state_lock;
 mod worker;
 
 use std::fmt::Write as _;
@@ -13,6 +14,7 @@ use lotus_core::settings::UpdateChannel;
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+pub use state_lock::UpdateStateLock;
 use thiserror::Error;
 pub use worker::{UpdateResult, UpdateWorker};
 

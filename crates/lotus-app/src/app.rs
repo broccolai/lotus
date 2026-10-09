@@ -505,47 +505,44 @@ fn prepare_settings(
     };
     let mut pending_post_install_health = None;
     if environment.manages_installed_update_state {
-        std::thread::spawn(|| {
-            for error in lotus_windows::update::cleanup_stale_staging() {
-                lotus_windows::diagnostics::record_error("update.cleanup_stale", &error);
-            }
-        });
-        if post_install_health {
-            if let Err(error) =
-                validate_post_install_health(&store, settings.start_with_windows)
-            {
-                lotus_windows::diagnostics::record_message(
-                    "update.post_install_health",
-                    &error,
-                );
-                let message = format!(
-                    "Lotus could not complete its post-install health check. Native shell integration was not started.\n\n{error}\n\nPlease re-run the Lotus installer and choose Repair."
-                );
-                if let Err(journal_error) =
-                    lotus_windows::update::fail_post_install_health(&message)
-                {
+        if !post_install_health {
+            std::thread::spawn(|| {
+                for error in lotus_windows::update::cleanup_stale_staging() {
                     lotus_windows::diagnostics::record_error(
-                        "update.post_install_health_journal",
-                        &journal_error,
+                        "update.cleanup_stale",
+                        &error,
                     );
                 }
-                lotus_windows::dialog::show_unowned_error(
-                    "Lotus repair required",
-                    &message,
-                );
-                return Ok(None);
-            }
-            pending_post_install_health =
-                match lotus_windows::update::prepare_post_install_health() {
-                    Ok(health) => Some(health),
+            });
+        }
+        if post_install_health {
+            pending_post_install_health = Some(
+                match validate_post_install_health(&store, settings.start_with_windows) {
+                    Ok(health) => health,
                     Err(error) => {
-                        lotus_windows::diagnostics::record_error(
-                            "update.post_install_health_journal",
+                        lotus_windows::diagnostics::record_message(
+                            "update.post_install_health",
                             &error,
                         );
-                        None
+                        let message = format!(
+                            "Lotus could not complete its post-install health check. Native shell integration was not started.\n\n{error}\n\nPlease re-run the Lotus installer and choose Repair."
+                        );
+                        if let Err(journal_error) =
+                            lotus_windows::update::fail_post_install_health(&message)
+                        {
+                            lotus_windows::diagnostics::record_error(
+                                "update.post_install_health_journal",
+                                &journal_error,
+                            );
+                        }
+                        lotus_windows::dialog::show_unowned_error(
+                            "Lotus repair required",
+                            &message,
+                        );
+                        return Ok(None);
                     }
-                };
+                },
+            );
             lotus_windows::diagnostics::record_message(
                 "update.post_install_preflight",
                 "installed executable, bridge DLLs, settings, and startup registration passed preflight",
@@ -643,8 +640,8 @@ fn sync_startup_preference(
 fn validate_post_install_health(
     settings_store: &SettingsStore,
     start_with_windows: bool,
-) -> Result<(), String> {
-    lotus_windows::update::verify_post_install_target()
+) -> Result<lotus_windows::update::PostInstallHealthCheck, String> {
+    let health = lotus_windows::update::prepare_post_install_health()
         .map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     if !executable.is_file() {
@@ -663,7 +660,8 @@ fn validate_post_install_health(
     }
     fs::File::open(settings_store.settings_path())
         .map_err(|error| format!("Lotus settings could not be read: {error}"))?;
-    sync_startup_preference(start_with_windows).map_err(|error| error.to_string())
+    sync_startup_preference(start_with_windows).map_err(|error| error.to_string())?;
+    Ok(health)
 }
 
 fn enable_notification_badges(model: &DockRuntime) -> Option<TaskbarBadgeController> {
