@@ -58,7 +58,31 @@ impl Color {
 
     #[must_use]
     pub fn relative_luminance(self) -> f32 {
-        0.2126 * self.red + 0.7152 * self.green + 0.0722 * self.blue
+        fn linear(channel: f32) -> f32 {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * linear(self.red) + 0.7152 * linear(self.green) + 0.0722 * linear(self.blue)
+    }
+
+    /// Contrast between opaque RGB colors after compositing on their background.
+    #[must_use]
+    pub fn contrast_ratio(self, other: Self) -> f32 {
+        let left = self.relative_luminance();
+        let right = other.relative_luminance();
+        (left.max(right) + 0.05) / (left.min(right) + 0.05)
+    }
+
+    #[must_use]
+    pub fn contrasting_color(self, first: Self, second: Self) -> Self {
+        if self.contrast_ratio(first) >= self.contrast_ratio(second) {
+            first
+        } else {
+            second
+        }
     }
 }
 
@@ -117,6 +141,8 @@ impl Theme {
         let foreground =
             Color::from_hex(foreground).unwrap_or_else(|| Color::rgb(0xF7, 0xF8, 0xFB));
         let white = Color::rgb(u8::MAX, u8::MAX, u8::MAX);
+        let dark = Color::rgb(0x22, 0x1B, 0x20);
+        let accent_background = canvas.blend(accent, accent.alpha);
         let window = f32::from(u16::try_from(window_radius).unwrap_or(u16::MAX));
         Self {
             canvas,
@@ -136,11 +162,7 @@ impl Theme {
             accent,
             accent_soft: accent.with_alpha(0.22),
             accent_subtle: accent.with_alpha(0.12),
-            on_accent: if accent.relative_luminance() >= 0.62 {
-                Color::rgb(0x22, 0x1B, 0x20)
-            } else {
-                Color::rgb(0xFF, 0xFF, 0xFF)
-            },
+            on_accent: accent_background.contrasting_color(dark, white),
             interface_font: InterfaceFont::Segoe,
             radii: CornerRadii {
                 window,

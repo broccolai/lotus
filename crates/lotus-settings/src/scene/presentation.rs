@@ -786,11 +786,13 @@ impl SettingsScene {
                     "+",
                     settings_rect(swatch),
                     small(self, true),
-                    if color.relative_luminance() > 0.5 {
-                        Color::rgb(0x18, 0x1A, 0x20)
-                    } else {
-                        Color::rgb(0xF7, 0xF8, 0xFB)
-                    },
+                    self.theme()
+                        .canvas
+                        .blend(color, color.alpha)
+                        .contrasting_color(
+                            Color::rgb(0x18, 0x1A, 0x20),
+                            Color::rgb(0xF7, 0xF8, 0xFB),
+                        ),
                 ));
             }
         }
