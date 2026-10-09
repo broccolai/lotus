@@ -3,11 +3,12 @@ use std::path::Path;
 use std::time::Instant;
 
 use lotus_core::application::{
-    ApplicationKey, ApplicationPresentation, ApplicationPresentationIcon,
-    ApplicationResolution, LaunchSpec, PinEligibility, RegisteredApplication,
-    ResolutionEvidence, WindowApplicationAssignments, WindowApplicationFacts,
-    application_provider_keys, is_reliable_registered_id, is_shared_host_executable,
-    normalized_executable_name, normalized_path, normalized_value,
+    ApplicationCandidates, ApplicationKey, ApplicationPresentation,
+    ApplicationPresentationIcon, ApplicationResolution, LaunchSpec, PinEligibility,
+    RegisteredApplication, ResolutionEvidence, WindowApplicationAssignments,
+    WindowApplicationFacts, application_provider_keys, is_reliable_registered_id,
+    is_shared_host_executable, normalized_executable_name, normalized_path,
+    normalized_value,
 };
 use lotus_core::search::ApplicationEntry;
 use lotus_core::settings::PinnedApp;
@@ -30,11 +31,7 @@ pub struct ApplicationCatalogIndex {
     host_executable_aliases: HashMap<String, CandidateSet>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum CandidateSet {
-    Unique(usize),
-    Ambiguous(usize),
-}
+type CandidateSet = ApplicationCandidates<usize>;
 
 #[derive(Clone, Debug)]
 pub struct ApplicationCatalogSnapshot {
@@ -350,11 +347,7 @@ pub struct ApplicationAssociations {
     executable_aliases: HashMap<String, AssociationCandidate>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum AssociationCandidate {
-    Unique(ApplicationKey),
-    Ambiguous(usize),
-}
+type AssociationCandidate = ApplicationCandidates<ApplicationKey>;
 
 impl ApplicationAssociations {
     #[must_use]
@@ -644,16 +637,12 @@ fn resolve_window(
         && !shared
         && let Some(association) = associations.executable_aliases.get(&alias)
     {
-        return match association {
-            AssociationCandidate::Unique(key) => {
-                ApplicationResolution::Associated { key: key.clone() }
-            }
-            AssociationCandidate::Ambiguous(candidate_count) => {
-                ApplicationResolution::Ambiguous {
-                    evidence: ResolutionEvidence::ExplicitAssociation,
-                    candidate_count: *candidate_count,
-                }
-            }
+        return match association.unique() {
+            Some(key) => ApplicationResolution::Associated { key: key.clone() },
+            None => ApplicationResolution::Ambiguous {
+                evidence: ResolutionEvidence::ExplicitAssociation,
+                candidate_count: association.count(),
+            },
         };
     }
     let executable = normalized_path(&executable_path);
@@ -723,9 +712,9 @@ enum Lookup {
 
 fn lookup(index: &HashMap<String, CandidateSet>, key: Option<String>) -> Lookup {
     key.and_then(|key| index.get(&key))
-        .map_or(Lookup::Missing, |set| match set {
-            CandidateSet::Unique(index) => Lookup::Unique(*index),
-            CandidateSet::Ambiguous(count) => Lookup::Ambiguous(*count),
+        .map_or(Lookup::Missing, |set| match set.unique() {
+            Some(index) => Lookup::Unique(*index),
+            None => Lookup::Ambiguous(set.count()),
         })
 }
 
@@ -757,16 +746,10 @@ fn insert(index: &mut HashMap<String, CandidateSet>, key: Option<String>, positi
     let Some(key) = key else {
         return;
     };
-    match index.get_mut(&key) {
-        None => {
-            index.insert(key, CandidateSet::Unique(position));
-        }
-        Some(CandidateSet::Unique(existing)) if *existing != position => {
-            *index.get_mut(&key).expect("candidate exists") = CandidateSet::Ambiguous(2);
-        }
-        Some(CandidateSet::Ambiguous(count)) => *count += 1,
-        Some(CandidateSet::Unique(_)) => {}
-    }
+    index
+        .entry(key)
+        .and_modify(|candidates| candidates.insert(position))
+        .or_insert_with(|| CandidateSet::new(position));
 }
 
 fn insert_association(
@@ -774,16 +757,13 @@ fn insert_association(
     alias: String,
     key: ApplicationKey,
 ) {
-    match associations.get_mut(&alias) {
-        None => {
-            associations.insert(alias, AssociationCandidate::Unique(key));
+    match associations.entry(alias) {
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            entry.insert(AssociationCandidate::new(key));
         }
-        Some(AssociationCandidate::Unique(existing)) if *existing != key => {
-            *associations.get_mut(&alias).expect("association exists") =
-                AssociationCandidate::Ambiguous(2);
+        std::collections::hash_map::Entry::Occupied(mut entry) => {
+            entry.get_mut().insert(key);
         }
-        Some(AssociationCandidate::Ambiguous(count)) => *count += 1,
-        Some(AssociationCandidate::Unique(_)) => {}
     }
 }
 

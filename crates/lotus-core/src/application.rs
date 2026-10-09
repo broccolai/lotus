@@ -3,6 +3,9 @@ use std::path::Path;
 
 use crate::window::TrackedWindowKey;
 
+mod candidates;
+pub use candidates::ApplicationCandidates;
+
 /// A normalized runtime application identity.  This deliberately keeps registered,
 /// launch, executable, and ephemeral identities distinct.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
