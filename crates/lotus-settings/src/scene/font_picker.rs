@@ -215,8 +215,18 @@ impl FontPickerState {
             Ordering::Less => current.saturating_sub(3),
             Ordering::Equal => current,
         };
+        self.set_first_row(next, scene)
+    }
+
+    fn set_first_row(&mut self, next: usize, scene: &SettingsScene) -> bool {
+        let previous = (self.first_visible(scene), self.selected);
         self.first_row = next;
-        next != current
+        let last = next
+            .saturating_add(Self::visible_rows(scene).max(1))
+            .min(self.filtered.len())
+            .saturating_sub(1);
+        self.selected = self.selected.clamp(next, last.max(next));
+        previous != (next, self.selected)
     }
 
     pub(super) fn scrollbar(
@@ -266,9 +276,7 @@ impl FontPickerState {
                 / u64::from(travel),
         )
         .unwrap_or_default();
-        let changed = self.first_visible(scene) != next;
-        self.first_row = next;
-        changed
+        self.set_first_row(next, scene)
     }
 
     pub(super) fn query(&self) -> &str {
@@ -283,6 +291,13 @@ impl FontPickerState {
 }
 
 impl SettingsScene {
+    pub(super) fn reconcile_font_focus(&mut self, picker: &FontPickerState) {
+        if matches!(self.focused, Some(SettingsControl::FontRow(_))) {
+            self.focused = picker
+                .selected_control()
+                .or(Some(SettingsControl::FontSearch));
+        }
+    }
     pub fn show_font_picker(&mut self, fonts: Vec<String>) {
         if self.update_prompt.is_some() || self.onboarding.step().is_some() {
             return;
@@ -407,3 +422,6 @@ impl SettingsScene {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

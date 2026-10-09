@@ -588,6 +588,7 @@ impl SettingsScene {
             return false;
         }
         self.dpi = dpi;
+        self.reconcile_geometry();
         true
     }
 
@@ -597,7 +598,16 @@ impl SettingsScene {
             return false;
         }
         self.available_size = size;
+        self.reconcile_geometry();
         true
+    }
+
+    fn reconcile_geometry(&mut self) {
+        self.hovered = None;
+        if let Some(mut picker) = self.font_picker.take() {
+            picker.reveal_selection(self);
+            self.font_picker = Some(picker);
+        }
     }
 
     pub const fn page(&self) -> SettingsPage {
@@ -754,8 +764,11 @@ impl SettingsScene {
     pub fn scroll(&mut self, direction: i32) -> bool {
         if let Some(mut picker) = self.font_picker.take() {
             let changed = picker.scroll(direction, self);
+            self.reconcile_font_focus(&picker);
             self.font_picker = Some(picker);
-            self.hovered = None;
+            if changed {
+                self.hovered = None;
+            }
             return changed;
         }
         if self.update_prompt.is_some()
@@ -842,8 +855,11 @@ impl SettingsScene {
     pub fn set_scrollbar_from_pointer(&mut self, y: i32, grab_offset: u32) -> bool {
         if let Some(mut picker) = self.font_picker.take() {
             let changed = picker.drag_scroll(y, grab_offset, self);
+            self.reconcile_font_focus(&picker);
             self.font_picker = Some(picker);
-            self.hovered = None;
+            if changed {
+                self.hovered = None;
+            }
             return changed;
         }
         let layout = self.layout();

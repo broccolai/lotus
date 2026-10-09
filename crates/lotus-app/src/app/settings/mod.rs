@@ -138,8 +138,10 @@ impl SettingsRuntime {
     }
 
     pub(in crate::app) fn set_dpi(&mut self, dpi: u32) {
-        let _ = self.scene.set_dpi(dpi);
-        self.surface.set_layout_dpi(self.scene.effective_dpi());
+        if self.scene.set_dpi(dpi) {
+            self.pointer_cancelled();
+            self.surface.set_layout_dpi(self.scene.effective_dpi());
+        }
     }
 
     pub(in crate::app) fn onboarding_active(&self) -> bool {
@@ -280,8 +282,14 @@ impl SettingsRuntime {
         width: u32,
         height: u32,
     ) -> Result<(), AppError> {
-        self.surface
-            .resize(&mut self.scene, graphics, width, height)
+        let previous_size = self.scene.desired_size();
+        let result = self
+            .surface
+            .resize(&mut self.scene, graphics, width, height);
+        if self.scene.desired_size() != previous_size {
+            self.pointer_cancelled();
+        }
+        result
     }
 
     fn pointer_moved(&mut self, x: i32, y: i32) -> Option<SettingsAction> {
@@ -415,6 +423,7 @@ impl SettingsRuntime {
         if !self.scene.scroll(direction) {
             return false;
         }
+        self.pointer_cancelled();
         let entered_apps = self.page_is_apps() && !self.scene.font_picker_open();
         self.invalidate();
         entered_apps
