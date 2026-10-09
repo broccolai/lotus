@@ -8,7 +8,9 @@ use lotus_core::dock::DockItem;
 use lotus_core::window::{TrackedWindowKey, WindowId};
 use thiserror::Error;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::Shell::{
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsIconic, IsWindow, PostMessageW, SC_CLOSE, SW_MINIMIZE,
     SW_RESTORE, SW_SHOWNORMAL, ShowWindowAsync, WM_SYSCOMMAND,
@@ -20,6 +22,9 @@ use crate::NativeError;
 use crate::interaction::{FocusClaim, activate_exact_window};
 
 mod force_close;
+mod shell_launch;
+
+pub use shell_launch::{LaunchCompletion, LaunchTicket};
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -51,6 +56,12 @@ pub enum ActivationError {
     ForceCloseBusy,
     #[error("could not start the force-close worker: {0}")]
     ForceCloseWorker(#[source] std::io::Error),
+    #[error("the shell-launch worker is busy or unavailable; try again")]
+    LaunchBusy,
+    #[error("could not start the shell-launch worker: {0}")]
+    LaunchWorker(#[source] std::io::Error),
+    #[error("the shell-launch worker stopped before completing the request")]
+    LaunchWorkerStopped,
     #[error("Windows denied foreground activation for {0:?}")]
     ForegroundDenied(WindowId),
     #[error("Windows refused the {operation} request for {window:?}")]
@@ -77,7 +88,7 @@ pub enum ActivationError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ActivationCompletion {
     Completed,
-    /// Windows accepted an asynchronous request; the tracker observes completion.
+    /// A request was accepted; native observation or a completion reports its result.
     Requested,
 }
 
@@ -96,9 +107,7 @@ pub fn execute_activation(
     item: &DockItem,
 ) -> Result<ActivationCompletion, ActivationError> {
     match decision {
-        ActivationDecision::Launch => {
-            launch(item).map(|()| ActivationCompletion::Completed)
-        }
+        ActivationDecision::Launch => launch(item).map(|_| ActivationCompletion::Requested),
         ActivationDecision::Minimize(window) => measure_activation(|| minimize(window)),
         ActivationDecision::Focus(window) => measure_activation(|| focus(window)),
     }
@@ -243,24 +252,41 @@ fn hwnd_from_id(window: WindowId) -> Result<HWND, ActivationError> {
     Ok(HWND(ptr::with_exposed_provenance_mut::<c_void>(address)))
 }
 
-fn launch(item: &DockItem) -> Result<(), ActivationError> {
+fn launch(item: &DockItem) -> Result<LaunchTicket, ActivationError> {
     launch_target(&item.launch_target, item.arguments.as_deref())
 }
 
-pub fn launch_target(target: &str, arguments: Option<&str>) -> Result<(), ActivationError> {
-    measure_activation(|| launch_target_inner(target, arguments))
-}
-
-fn launch_target_inner(
+/// Queues a shell launch; poll completions before treating it as successful.
+pub fn launch_target(
     target: &str,
     arguments: Option<&str>,
-) -> Result<(), ActivationError> {
-    let request = LaunchRequest::new(target, arguments)?;
+) -> Result<LaunchTicket, ActivationError> {
+    measure_activation(|| shell_launch::request(LaunchRequest::new(target, arguments)?))
+}
+
+pub fn take_launch_completions() -> Vec<LaunchCompletion> {
+    shell_launch::take_completions()
+}
+
+pub fn launches_pending() -> bool {
+    shell_launch::pending()
+}
+
+fn launch_request(request: LaunchRequest) -> Result<(), ActivationError> {
+    // Shell handlers can require an STA. Complete their work before its teardown;
+    // this thread has no COM objects to service while waiting for the next job.
+    let _apartment = crate::com::SingleThreadedApartment::enter().map_err(|source| {
+        ActivationError::Launch {
+            target: request.target.clone(),
+            source,
+        }
+    })?;
     let file = wide_null(&request.target);
     let parameters = request.arguments.as_deref().map(wide_null);
     let mut execute = SHELLEXECUTEINFOW {
         cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>())
             .expect("SHELLEXECUTEINFOW size fits u32"),
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: parameters
             .as_ref()
@@ -275,7 +301,7 @@ fn launch_target_inner(
     })
 }
 
-pub fn reveal_in_file_explorer(path: &Path) -> Result<(), ActivationError> {
+pub fn reveal_in_file_explorer(path: &Path) -> Result<LaunchTicket, ActivationError> {
     if !path.is_file() {
         return Err(ActivationError::MissingApplicationLocation(
             path.to_string_lossy().into_owned(),

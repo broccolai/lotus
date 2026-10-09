@@ -117,7 +117,7 @@ fn execute_popup_action(
         }
         PopupAction::OpenFileLocation(path) => {
             match lotus_windows::activation::reveal_in_file_explorer(Path::new(&path)) {
-                Ok(()) => context.auxiliary.hide_launcher(),
+                Ok(_) => context.auxiliary.hide_launcher(),
                 Err(error) => {
                     lotus_windows::diagnostics::record_error(
                         "activation.open_file_location",

@@ -1,6 +1,5 @@
 use lotus_core::window::WindowInfo;
 use lotus_search::command::CommandId;
-use lotus_windows::activation::launch_target;
 use lotus_windows::clipboard::{read_text, write_text};
 use lotus_windows::dialog::show_error;
 use lotus_windows::graphics::DeviceState;
@@ -118,13 +117,13 @@ fn execute_search_submission(
             Ok(())
         }
         LauncherSubmission::Application(entry) => {
-            match launch_target(&entry.launch_target, entry.invocation_arguments()) {
-                Ok(()) => auxiliary.record_successful_launcher_launch(&entry),
-                Err(error) => show_error(
+            let name = entry.name.clone();
+            if let Err(error) = crate::app::shell_launch::launch_search(entry) {
+                show_error(
                     dock.handle(),
                     "Lotus Search",
-                    &format!("Lotus could not open {}.\n\n{error}", entry.name),
-                ),
+                    &format!("Lotus could not open {name}.\n\n{error}"),
+                );
             }
             Ok(())
         }

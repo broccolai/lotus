@@ -1,7 +1,6 @@
 use lotus_core::settings::DockSettings;
 use lotus_dock::model::SettingsImpact;
 use lotus_settings::scene::SettingsSubmission;
-use lotus_windows::activation::launch_target;
 use lotus_windows::dialog::show_error;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::interaction::request_exit;
@@ -480,9 +479,18 @@ fn show_restart_error(owner: WindowHandle, error: &RestartError) {
 
 pub(super) fn restart_current_process(mode: StartupMode) -> Result<(), RestartError> {
     let executable = std::env::current_exe()?;
-    let mut arguments = format!("--restart-after {} --open-settings", std::process::id());
-    arguments.push(' ');
-    arguments.push_str(mode.restart_argument());
-    launch_target(&executable.to_string_lossy(), Some(&arguments))?;
+    // Start the known executable directly: a shell extension must not delay the
+    // handoff, and the current process exits only after creation succeeds.
+    std::process::Command::new(executable)
+        .args([
+            "--restart-after",
+            &std::process::id().to_string(),
+            "--open-settings",
+            mode.restart_argument(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
     Ok(())
 }

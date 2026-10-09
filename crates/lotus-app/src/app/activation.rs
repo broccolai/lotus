@@ -50,8 +50,12 @@ pub(super) fn activate_exact(
 }
 
 pub(super) fn launch(item: &DockItem) -> Result<ActivationOutcome, ActivationError> {
-    execute_activation(ActivationDecision::Launch, item)?;
-    Ok(ActivationOutcome::Launched)
+    execute_activation(ActivationDecision::Launch, item).map(
+        |completion| match completion {
+            ActivationCompletion::Completed => ActivationOutcome::Launched,
+            ActivationCompletion::Requested => ActivationOutcome::Requested,
+        },
+    )
 }
 
 pub(super) fn activate_application(

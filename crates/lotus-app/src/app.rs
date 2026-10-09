@@ -13,6 +13,7 @@ mod runtime;
 mod search_usage;
 mod settings;
 mod settings_persistence;
+mod shell_launch;
 mod status;
 mod surface_render;
 mod switcher;
@@ -47,7 +48,6 @@ use lotus_core::settings::{
     CURRENT_ONBOARDING_VERSION, DockSettings, NotificationBadgeStyle, SettingsDecodeError,
     SettingsLoadSource, SettingsStore, SettingsStoreError, decode_settings,
 };
-use lotus_windows::activation::ActivationError;
 use lotus_windows::dpi::enable_per_monitor_v2;
 use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth, SurfaceError};
 use lotus_windows::single_instance::SingleInstance;
@@ -172,10 +172,8 @@ mod graphics_error_tests {
 
 #[derive(Debug, Error)]
 enum RestartError {
-    #[error("Lotus could not locate its current executable: {0}")]
-    CurrentExecutable(#[from] std::io::Error),
-    #[error(transparent)]
-    Launch(#[from] ActivationError),
+    #[error("Lotus could not start its replacement process: {0}")]
+    Start(#[from] std::io::Error),
 }
 
 struct RuntimeServices<'a> {
