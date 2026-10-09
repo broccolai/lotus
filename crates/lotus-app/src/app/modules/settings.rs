@@ -1,6 +1,6 @@
 use lotus_core::dock::DockItem;
 use lotus_core::settings::{ApplicationIconOverride, DockSettings};
-use lotus_settings::scene::SettingsApplicationRecord;
+use lotus_settings::scene::{SettingsApplicationRecord, SettingsSubmission};
 use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::SettingsEvent;
@@ -103,8 +103,18 @@ impl ModuleHost {
         self.settings.merged_application_icon_overrides(current)
     }
 
-    pub(in crate::app) fn mark_settings_applied(&mut self, applied: DockSettings) {
-        self.settings.mark_applied(applied);
+    pub(in crate::app) fn settings_submission(&self) -> SettingsSubmission {
+        self.settings.submission()
+    }
+
+    pub(in crate::app) fn complete_settings_save(
+        &mut self,
+        submitted: &SettingsSubmission,
+        applied: DockSettings,
+        requires_restart: bool,
+    ) -> bool {
+        self.settings
+            .complete_save(submitted, applied, requires_restart)
     }
 
     pub(in crate::app) fn apply_material_to_settings_window(

@@ -184,11 +184,14 @@ impl MessageLoop<'_, '_> {
             && self.heartbeat.matches(message.id(), message.parameter())
         {
             self.heartbeat.acknowledge();
-            return self.handle_heartbeat(timing);
+            return self.handle_heartbeat(timing, true);
         }
         if self.heartbeat.due() {
             self.heartbeat.acknowledge();
-            self.handle_heartbeat(timing)?;
+            let settings_message = message
+                .target_window()
+                .is_some_and(|window| self.auxiliary.settings_owns_window(window));
+            self.handle_heartbeat(timing, !settings_message)?;
         }
         if self.auxiliary.input_enabled() && is_input_wake(message.id()) {
             let started = std::time::Instant::now();
@@ -278,7 +281,11 @@ impl MessageLoop<'_, '_> {
         Ok(())
     }
 
-    fn handle_heartbeat(&mut self, timing: &mut MessageTiming) -> Result<(), AppError> {
+    fn handle_heartbeat(
+        &mut self,
+        timing: &mut MessageTiming,
+        apply_persistence: bool,
+    ) -> Result<(), AppError> {
         let auto_hide_changed = self.sync_auto_hide()?;
         self.auxiliary.heartbeat_input();
         let integration_started = std::time::Instant::now();
@@ -297,7 +304,10 @@ impl MessageLoop<'_, '_> {
         }
         let started = std::time::Instant::now();
         let input_changed = self.handle_input_wake();
-        let persistence_changed = self.apply_pending_persistence(timing)?;
+        // A due heartbeat can run before the current native message is dispatched.
+        // Let a settings message reach its draft before completing a save.
+        let persistence_changed =
+            apply_persistence && self.apply_pending_persistence(timing)?;
         let frame = auto_hide_changed
             || input_changed
             || integration_changed

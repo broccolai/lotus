@@ -11,6 +11,7 @@ use crate::appearance::{AccentPreset, ForegroundPreset, SurfacePreset, theme_for
 
 mod applications;
 mod draft;
+mod draft_merge;
 mod font_picker;
 mod layout;
 mod onboarding;
@@ -18,6 +19,7 @@ mod pointer;
 mod presentation;
 
 use draft::SettingsDraft;
+pub use draft::SettingsSubmission;
 use font_picker::FontPickerState;
 use onboarding::OnboardingState;
 pub use pointer::SettingsPointerCapture;
@@ -619,6 +621,29 @@ impl SettingsScene {
     pub fn is_dirty(&self) -> bool {
         self.draft.is_dirty()
     }
+    pub fn can_apply(&self) -> bool {
+        self.is_dirty() || self.restart_ready()
+    }
+    pub fn submission(&self) -> SettingsSubmission {
+        self.draft.submission()
+    }
+    /// Rebase edits made after submission onto the saved settings.
+    /// Returns whether a pending restart can proceed without losing edits.
+    pub fn complete_save(
+        &mut self,
+        submitted: &SettingsSubmission,
+        applied: DockSettings,
+        requires_restart: bool,
+    ) -> bool {
+        self.draft
+            .complete_save(submitted, applied, requires_restart)
+    }
+    pub fn restart_ready(&self) -> bool {
+        self.draft.restart_ready()
+    }
+    pub const fn restart_pending(&self) -> bool {
+        self.draft.restart_pending()
+    }
     pub const fn update_activity(&self) -> SettingsUpdateActivity {
         self.update_activity
     }
@@ -942,9 +967,8 @@ impl SettingsScene {
                 SettingsPointerStyle::HorizontalAdjustment
             }
             SettingsControl::Slider(_) => SettingsPointerStyle::Default,
-            SettingsControl::Apply | SettingsControl::Revert if !self.is_dirty() => {
-                SettingsPointerStyle::Default
-            }
+            SettingsControl::Apply if !self.can_apply() => SettingsPointerStyle::Default,
+            SettingsControl::Revert if !self.is_dirty() => SettingsPointerStyle::Default,
             SettingsControl::CheckForUpdates
                 if self.update_activity != SettingsUpdateActivity::Idle =>
             {

@@ -556,8 +556,12 @@ impl SettingsScene {
                     output,
                     bounds,
                     control,
-                    "Apply",
-                    self.is_dirty(),
+                    if self.restart_ready() {
+                        "Restart"
+                    } else {
+                        "Apply"
+                    },
+                    self.can_apply(),
                     true,
                 );
             }
@@ -1157,9 +1161,15 @@ impl SettingsScene {
         output: &mut Presentation<Asset>,
         layout: &SettingsLayout,
     ) {
-        if self.is_dirty() {
+        if self.is_dirty() || self.restart_pending() {
             output.push(text(
-                "Unsaved changes",
+                if self.is_dirty() && self.restart_pending() {
+                    "Save edits before restarting"
+                } else if self.is_dirty() {
+                    "Unsaved changes"
+                } else {
+                    "Restart to finish applying settings"
+                },
                 rect(
                     scale(self, 244),
                     layout.size.height().saturating_sub(scale(self, 72)),

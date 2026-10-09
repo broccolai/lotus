@@ -12,7 +12,8 @@ pub(in crate::app) use applications::application_records;
 pub(in crate::app) use events::{ApplicationPreviewRefresh, SettingsCommand};
 use lotus_core::settings::{ApplicationIconOverride, DockSettings};
 use lotus_settings::scene::{
-    SettingsAction, SettingsPointerCapture, SettingsScene, SettingsUpdateActivity,
+    SettingsAction, SettingsPointerCapture, SettingsScene, SettingsSubmission,
+    SettingsUpdateActivity,
 };
 use lotus_windows::graphics::{DeviceState, GraphicsDevice};
 use lotus_windows::icon_hydrator::{
@@ -182,8 +183,22 @@ impl SettingsRuntime {
         self.scene.merge_application_icon_overrides(current)
     }
 
-    pub(in crate::app) fn mark_applied(&mut self, applied: DockSettings) {
-        self.scene.mark_applied(applied);
+    pub(in crate::app) fn submission(&self) -> SettingsSubmission {
+        self.scene.submission()
+    }
+
+    pub(in crate::app) fn complete_save(
+        &mut self,
+        submitted: &SettingsSubmission,
+        applied: DockSettings,
+        requires_restart: bool,
+    ) -> bool {
+        let ready = self
+            .scene
+            .complete_save(submitted, applied, requires_restart);
+        self.pointer_cancelled();
+        self.invalidate();
+        ready
     }
 
     pub(in crate::app) fn apply_material(&mut self, applied: &DockSettings) {
@@ -429,7 +444,7 @@ impl SettingsRuntime {
             WindowSettingsKey::Save if self.scene.update_prompt().is_some() => {
                 return SettingsAction::None;
             }
-            WindowSettingsKey::Save if self.scene.is_dirty() => {
+            WindowSettingsKey::Save if self.scene.can_apply() => {
                 return SettingsAction::Apply(Box::new(
                     self.scene.draft().clone().normalized(),
                 ));

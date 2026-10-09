@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use lotus_core::settings::ApplicationIconOverride;
 
 use super::{
@@ -11,6 +13,15 @@ use super::{
 pub(super) struct SettingsDraft {
     baseline: DockSettings,
     draft: DockSettings,
+    session: Arc<()>,
+    restart_pending: bool,
+}
+
+/// The draft and editing session accepted by a background settings save.
+#[derive(Clone, Debug)]
+pub struct SettingsSubmission {
+    session: Arc<()>,
+    settings: DockSettings,
 }
 
 impl SettingsDraft {
@@ -19,6 +30,8 @@ impl SettingsDraft {
         Self {
             baseline: settings.clone(),
             draft: settings,
+            session: Arc::new(()),
+            restart_pending: false,
         }
     }
 
@@ -37,9 +50,41 @@ impl SettingsDraft {
         let applied = applied.normalized();
         self.baseline = applied.clone();
         self.draft = applied;
+        self.session = Arc::new(());
     }
     pub(super) fn mark_applied(&mut self, applied: DockSettings) {
         self.begin(applied);
+    }
+    pub(super) fn submission(&self) -> SettingsSubmission {
+        SettingsSubmission {
+            session: self.session.clone(),
+            settings: self.normalized(),
+        }
+    }
+    pub(super) fn complete_save(
+        &mut self,
+        submitted: &SettingsSubmission,
+        applied: DockSettings,
+        requires_restart: bool,
+    ) -> bool {
+        // Reopening discards the old draft. Preserve edits in the new session
+        // relative to its own baseline, rather than the old submission.
+        let baseline = if Arc::ptr_eq(&self.session, &submitted.session) {
+            &submitted.settings
+        } else {
+            &self.baseline
+        };
+        let applied = applied.normalized();
+        self.draft = super::draft_merge::merge(baseline, &self.normalized(), &applied);
+        self.baseline = applied;
+        self.restart_pending |= requires_restart;
+        self.restart_ready()
+    }
+    pub(super) fn restart_ready(&self) -> bool {
+        self.restart_pending && !self.is_dirty()
+    }
+    pub(super) const fn restart_pending(&self) -> bool {
+        self.restart_pending
     }
     pub(super) fn revert(&mut self) {
         self.draft = self.baseline.clone();
@@ -401,7 +446,7 @@ impl SettingsScene {
                     .set_toggle_value(toggle, !self.draft.toggle_value(toggle));
                 SettingsAction::Changed
             }
-            SettingsControl::Apply if self.is_dirty() => {
+            SettingsControl::Apply if self.can_apply() => {
                 SettingsAction::Apply(Box::new(self.draft.normalized()))
             }
             SettingsControl::ChooseMascotImage => SettingsAction::ChooseMascotImage,

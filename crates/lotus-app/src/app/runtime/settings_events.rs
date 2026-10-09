@@ -69,6 +69,11 @@ pub(super) fn drain_settings_events_up_to(
 pub(super) fn apply_persistence_completion(
     context: &mut SettingsEventContext<'_>,
 ) -> Result<bool, AppError> {
+    // Budgeted event draining may leave edits queued after the disk write ends.
+    // Apply them before deciding whether a restart can safely discard the draft.
+    if context.auxiliary.has_pending_settings_events() {
+        return Ok(false);
+    }
     let Some(completion) = context.settings_persistence.drain_completion() else {
         return Ok(false);
     };
