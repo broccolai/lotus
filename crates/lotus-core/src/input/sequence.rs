@@ -108,6 +108,12 @@ impl PressedKeys {
     }
 }
 
+#[derive(Clone, Copy)]
+enum AltTabIntent {
+    Switch(i32),
+    Cancel,
+}
+
 pub struct InputSequence {
     config: InputConfig,
     pressed: PressedKeys,
@@ -118,7 +124,7 @@ pub struct InputSequence {
     captured: Option<u16>,
     sequence: u64,
     next_sequence: u64,
-    pending_alt_tab_replay: Option<(u64, i32)>,
+    pending_alt_tab_replay: Option<(u64, AltTabIntent)>,
 }
 
 impl InputSequence {
@@ -208,7 +214,10 @@ impl InputSequence {
 
     pub fn fail_open_cleanup(&mut self, acknowledged: u64) -> (u64, Option<AltFallback>) {
         let sequence = self.sequence;
-        let alt_fallback = self.pending_alt_tab_replay.and_then(|(pending, steps)| {
+        let alt_fallback = self.pending_alt_tab_replay.and_then(|(pending, intent)| {
+            let AltTabIntent::Switch(steps) = intent else {
+                return None;
+            };
             (pending > acknowledged).then_some(AltFallback {
                 steps,
                 alt_is_held: self.pressed.alt_down(),
@@ -233,6 +242,20 @@ impl InputSequence {
             return;
         }
         self.track_alt(event);
+        if self.alt_active
+            && self.pressed.alt_down()
+            && event.transition == Transition::Down
+            && !matches!(
+                event.key,
+                key::TAB
+                    | key::LEFT_ALT
+                    | key::RIGHT_ALT
+                    | key::LEFT_SHIFT
+                    | key::RIGHT_SHIFT
+            )
+        {
+            self.cancel_alt_tab();
+        }
         self.clear_win_candidate();
     }
 
@@ -302,7 +325,10 @@ impl InputSequence {
             self.alt_active = true;
             self.sequence = self.next_sequence;
             self.next_sequence += 1;
-            self.pending_alt_tab_replay = Some((self.sequence, direction_delta(direction)));
+            self.pending_alt_tab_replay = Some((
+                self.sequence,
+                AltTabIntent::Switch(direction_delta(direction)),
+            ));
             return Some(HookDecision::Effect(SequenceEffect::Action(
                 InputAction::AltTabBegin {
                     sequence: self.sequence,
@@ -323,7 +349,7 @@ impl InputSequence {
                     HookDecision::Pass
                 });
             }
-            self.alt_active = false;
+            self.cancel_alt_tab();
             self.captured = Some(key::ESCAPE);
             return Some(HookDecision::Effect(SequenceEffect::Action(
                 InputAction::AltTabCancel {
@@ -332,7 +358,7 @@ impl InputSequence {
             )));
         }
         if self.alt_active && event.transition == Transition::Down {
-            self.alt_active = false;
+            self.cancel_alt_tab();
             return Some(HookDecision::EffectAndPass(SequenceEffect::Action(
                 InputAction::AltTabCancel {
                     sequence: self.sequence,
@@ -342,10 +368,21 @@ impl InputSequence {
         None
     }
 
+    fn cancel_alt_tab(&mut self) {
+        self.alt_active = false;
+        // Keep the sequence pending so cleanup can dismiss an already accepted UI
+        // session if its cancellation action could not reach the mailbox.
+        if let Some((pending, intent)) = self.pending_alt_tab_replay.as_mut()
+            && *pending == self.sequence
+        {
+            *intent = AltTabIntent::Cancel;
+        }
+    }
+
     fn record_alt_tab_cycle(&mut self, direction: Direction) {
-        if let Some((sequence, steps)) = self.pending_alt_tab_replay {
-            self.pending_alt_tab_replay =
-                Some((sequence, steps.saturating_add(direction_delta(direction))));
+        if let Some((_, AltTabIntent::Switch(steps))) = self.pending_alt_tab_replay.as_mut()
+        {
+            *steps = steps.saturating_add(direction_delta(direction));
         }
     }
 

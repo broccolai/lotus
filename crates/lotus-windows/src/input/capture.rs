@@ -260,10 +260,11 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
                 health::enter_fail_open(&state.shared, InputFailOpenReason::HeartbeatStale);
             return HookOutcome::Pass;
         }
-        if state
-            .shared
-            .pressed_resync_requested
-            .load(Ordering::Acquire)
+        if !health::cleanup_is_complete(&state.shared)
+            || state
+                .shared
+                .pressed_resync_requested
+                .load(Ordering::Acquire)
         {
             state.sequence.capture_fail_open_event(event);
             return HookOutcome::Pass;

@@ -51,6 +51,9 @@ fn pressing_shift_during_alt_tab_changes_direction_without_cancelling() {
         apply(&mut sequence, key::TAB, Transition::Down),
         HookDecision::Effect(SequenceEffect::Cycle(CycleDirection::Reverse))
     ));
+    // A zero net movement still represents a committed switcher interaction,
+    // rather than an explicit cancellation.
+    assert_eq!(sequence.fail_open_cleanup(0).1.unwrap().steps, 0);
 }
 
 #[test]
@@ -154,6 +157,72 @@ fn acknowledged_alt_tab_does_not_replay_during_cleanup() {
             .1
             .is_none()
     );
+}
+
+#[test]
+fn escape_cancellation_does_not_replay_an_unclaimed_switcher_session() {
+    let mut sequence = sequence();
+    begin_alt_tab(&mut sequence);
+    let active = sequence.active_sequence();
+    assert!(matches!(
+        apply(&mut sequence, key::ESCAPE, Transition::Down),
+        HookDecision::Effect(SequenceEffect::Action(InputAction::AltTabCancel { sequence }))
+            if sequence == active
+    ));
+    assert!(sequence.has_active_cleanup_state());
+    assert!(sequence.fail_open_cleanup(0).1.is_none());
+}
+
+#[test]
+fn another_shortcut_cancels_replay_without_cancelling_the_shortcut_key() {
+    let mut sequence = sequence();
+    begin_alt_tab(&mut sequence);
+    let active = sequence.active_sequence();
+    assert!(matches!(
+        apply(&mut sequence, u16::from(b'F'), Transition::Down),
+        HookDecision::EffectAndPass(SequenceEffect::Action(InputAction::AltTabCancel { sequence }))
+            if sequence == active
+    ));
+    assert!(sequence.has_active_cleanup_state());
+    assert!(sequence.fail_open_cleanup(0).1.is_none());
+    assert!(matches!(
+        apply(&mut sequence, u16::from(b'F'), Transition::Up),
+        HookDecision::Pass
+    ));
+}
+
+#[test]
+fn cancellation_observed_before_fail_open_cleanup_discards_replay() {
+    for cancel_key in [key::ESCAPE, u16::from(b'F'), key::LEFT_CONTROL] {
+        let mut sequence = sequence();
+        begin_alt_tab(&mut sequence);
+        sequence.capture_fail_open_event(KeyEvent {
+            key: cancel_key,
+            transition: Transition::Down,
+            self_injected: false,
+        });
+        assert!(sequence.has_active_cleanup_state());
+        assert!(sequence.fail_open_cleanup(0).1.is_none());
+    }
+}
+
+#[test]
+fn ordinary_keys_after_a_committed_session_do_not_discard_its_replay() {
+    let mut sequence = sequence();
+    begin_alt_tab(&mut sequence);
+    for (key, transition) in [
+        (key::LEFT_ALT, Transition::Up),
+        (key::ESCAPE, Transition::Down),
+    ] {
+        sequence.capture_fail_open_event(KeyEvent {
+            key,
+            transition,
+            self_injected: false,
+        });
+    }
+    let replay = sequence.fail_open_cleanup(0).1.unwrap();
+    assert_eq!(replay.steps, 1);
+    assert!(!replay.alt_is_held);
 }
 
 #[test]
