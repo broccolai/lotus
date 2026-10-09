@@ -172,7 +172,12 @@ impl WindowState {
                 PointerEvent::LeftButtonReleased { x, y } => {
                     self.push_event(SwitcherEvent::PointerReleased { x, y });
                 }
-                PointerEvent::LeftButtonPressed { .. } | PointerEvent::Cancelled => {}
+                PointerEvent::LeftButtonPressed { x, y } => {
+                    self.push_event(SwitcherEvent::PointerPressed { x, y });
+                }
+                PointerEvent::Cancelled => {
+                    self.push_event(SwitcherEvent::PointerCancelled);
+                }
             },
         }
     }

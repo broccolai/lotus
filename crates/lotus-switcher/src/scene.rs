@@ -35,8 +35,17 @@ pub struct SwitcherScene<Asset> {
     items: Vec<SwitcherItem<Asset>>,
     selected: usize,
     hovered: Option<SwitcherHitTarget>,
+    pressed: Option<PressedClose>,
     theme: Theme,
     available_size: Option<NonZeroPhysicalSize>,
+}
+
+#[derive(Clone, Copy)]
+struct PressedClose {
+    window: TrackedWindowKey,
+    bounds: PhysicalRect,
+    dpi: DpiScale,
+    surface_size: NonZeroPhysicalSize,
 }
 
 impl<Asset> SwitcherScene<Asset> {
@@ -47,6 +56,7 @@ impl<Asset> SwitcherScene<Asset> {
             items,
             selected,
             hovered: None,
+            pressed: None,
             theme: Theme::default(),
             available_size: None,
         })
@@ -78,6 +88,7 @@ impl<Asset> SwitcherScene<Asset> {
         }
         self.available_size = size;
         self.hovered = None;
+        self.pressed = None;
         true
     }
 
@@ -97,15 +108,22 @@ impl<Asset> SwitcherScene<Asset> {
         self.selected = selected;
         if self.visible_range() != previous_range {
             self.hovered = None;
+            self.pressed = None;
         }
         true
     }
 
-    pub fn preserve_hover_from(&mut self, previous: &Self) {
+    pub fn preserve_pointer_state_from(&mut self, previous: &Self) {
         self.hovered = previous.hovered.filter(|target| {
             self.dpi == previous.dpi
                 && previous.hit_bounds(*target).is_some()
                 && self.hit_bounds(*target) == previous.hit_bounds(*target)
+        });
+        self.pressed = previous.pressed.filter(|pressed| {
+            self.dpi == pressed.dpi
+                && self.desired_size() == pressed.surface_size
+                && self.hit_bounds(SwitcherHitTarget::Close(pressed.window))
+                    == Some(pressed.bounds)
         });
     }
 
@@ -141,6 +159,7 @@ impl<Asset> SwitcherScene<Asset> {
         }
         self.dpi = dpi;
         self.hovered = None;
+        self.pressed = None;
         true
     }
 
@@ -158,6 +177,34 @@ impl<Asset> SwitcherScene<Asset> {
             return false;
         }
         true
+    }
+
+    pub fn pointer_press(&mut self, x: i32, y: i32) {
+        self.pressed = match self.hit_test(x, y) {
+            Some(SwitcherHitTarget::Close(window)) => self
+                .hit_bounds(SwitcherHitTarget::Close(window))
+                .map(|bounds| PressedClose {
+                    window,
+                    bounds,
+                    dpi: self.dpi,
+                    surface_size: self.desired_size(),
+                }),
+            Some(SwitcherHitTarget::Item(_)) | None => None,
+        };
+    }
+
+    pub fn cancel_pointer_press(&mut self) {
+        self.pressed = None;
+    }
+
+    pub fn pointer_release(&mut self, x: i32, y: i32) -> Option<TrackedWindowKey> {
+        let pressed = self.pressed.take()?;
+        (self.dpi == pressed.dpi
+            && self.desired_size() == pressed.surface_size
+            && self.hit_bounds(SwitcherHitTarget::Close(pressed.window))
+                == Some(pressed.bounds)
+            && self.hit_test(x, y) == Some(SwitcherHitTarget::Close(pressed.window)))
+        .then_some(pressed.window)
     }
 
     pub fn hit_test(&self, x: i32, y: i32) -> Option<SwitcherHitTarget> {

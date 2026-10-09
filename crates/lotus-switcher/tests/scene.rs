@@ -30,7 +30,7 @@ fn presentation_refresh_retains_hover_at_the_same_target_position() {
     let mut previous = scene(1..=3, 1);
     assert!(previous.pointer_move(20, 20));
     let mut refreshed = scene(1..=3, 1);
-    refreshed.preserve_hover_from(&previous);
+    refreshed.preserve_pointer_state_from(&previous);
     assert_eq!(refreshed.hovered(), Some(SwitcherHitTarget::Item(key(1))));
 }
 
@@ -39,7 +39,7 @@ fn reordered_targets_and_reused_handles_do_not_inherit_hover() {
     let mut previous = scene(1..=3, 1);
     previous.pointer_move(20, 20);
     let mut reordered = scene([2, 1, 3], 1);
-    reordered.preserve_hover_from(&previous);
+    reordered.preserve_pointer_state_from(&previous);
     assert_eq!(reordered.hovered(), None);
 
     let mut replaced = SwitcherScene::<()>::new(
@@ -55,7 +55,7 @@ fn reordered_targets_and_reused_handles_do_not_inherit_hover() {
         0,
     )
     .unwrap();
-    replaced.preserve_hover_from(&previous);
+    replaced.preserve_pointer_state_from(&previous);
     assert_eq!(replaced.hovered(), None);
 }
 
@@ -75,7 +75,7 @@ fn dpi_changes_clear_hover_in_both_mutation_and_refresh() {
     previous.pointer_move(20, 20);
     let mut refreshed = scene(1..=3, 1);
     assert!(refreshed.set_dpi(144));
-    refreshed.preserve_hover_from(&previous);
+    refreshed.preserve_pointer_state_from(&previous);
     assert_eq!(refreshed.hovered(), None);
     assert!(previous.set_dpi(144));
     assert_eq!(previous.hovered(), None);
@@ -172,5 +172,102 @@ fn fractional_dpi_surface_sizes_contain_their_rounded_card_layouts() {
             assert!(item.bounds.max_x() <= size.width());
             assert!(item.bounds.max_y() <= size.height());
         }
+    }
+}
+
+fn close_point(scene: &SwitcherScene<()>, index: usize) -> (i32, i32) {
+    let bounds = scene.layout().items[index].close;
+    (
+        i32::try_from(bounds.min_x() + bounds.width() / 2).unwrap(),
+        i32::try_from(bounds.min_y() + bounds.height() / 2).unwrap(),
+    )
+}
+
+#[test]
+fn close_release_requires_the_matching_press_and_consumes_it_once() {
+    let mut scene = scene(1..=3, 0);
+    let first = close_point(&scene, 0);
+    let second = close_point(&scene, 1);
+    assert_eq!(scene.pointer_release(first.0, first.1), None);
+    scene.pointer_press(first.0, first.1);
+    assert_eq!(scene.pointer_release(second.0, second.1), None);
+    scene.pointer_press(20, 20);
+    assert_eq!(scene.pointer_release(first.0, first.1), None);
+    scene.pointer_press(first.0, first.1);
+    scene.cancel_pointer_press();
+    assert_eq!(scene.pointer_release(first.0, first.1), None);
+    scene.pointer_press(first.0, first.1);
+    assert_eq!(scene.pointer_release(first.0, first.1), Some(key(1)));
+    assert_eq!(scene.pointer_release(first.0, first.1), None);
+}
+
+#[test]
+fn cycling_the_viewport_cannot_close_the_replacement_under_a_held_pointer() {
+    let mut scene = scene(1..=12, 0);
+    let point = close_point(&scene, 0);
+    scene.pointer_press(point.0, point.1);
+    scene.set_selected(1);
+    assert_eq!(scene.pointer_release(point.0, point.1), Some(key(1)));
+    scene.pointer_press(point.0, point.1);
+    scene.set_selected(8);
+    assert_ne!(
+        scene.hit_test(point.0, point.1),
+        Some(SwitcherHitTarget::Close(key(1)))
+    );
+    assert_eq!(scene.pointer_release(point.0, point.1), None);
+    scene.set_selected(0);
+    scene.pointer_press(point.0, point.1);
+    scene.set_selected(8);
+    scene.set_selected(0);
+    assert_eq!(scene.pointer_release(point.0, point.1), None);
+}
+
+#[test]
+fn presentation_refresh_retains_a_press_but_identity_and_placement_changes_do_not() {
+    let mut previous = scene(1..=3, 0);
+    let point = close_point(&previous, 0);
+    previous.pointer_press(point.0, point.1);
+    let mut refreshed = scene(1..=3, 0);
+    refreshed.preserve_pointer_state_from(&previous);
+    assert_eq!(refreshed.pointer_release(point.0, point.1), Some(key(1)));
+    let mut reordered = scene([2, 1, 3], 0);
+    reordered.preserve_pointer_state_from(&previous);
+    assert_eq!(reordered.pointer_release(point.0, point.1), None);
+    let mut replaced = SwitcherScene::new(
+        96,
+        vec![SwitcherItem {
+            key: TrackedWindowKey {
+                incarnation: 2,
+                ..key(1)
+            },
+            title: "Reused window".into(),
+            icon: None::<()>,
+        }],
+        0,
+    )
+    .unwrap();
+    replaced.preserve_pointer_state_from(&previous);
+    let point = close_point(&replaced, 0);
+    assert_eq!(replaced.pointer_release(point.0, point.1), None);
+    let mut resized = scene(1..=4, 0);
+    resized.preserve_pointer_state_from(&previous);
+    let point = close_point(&resized, 0);
+    assert_eq!(resized.pointer_release(point.0, point.1), None);
+}
+
+#[test]
+fn dpi_and_work_area_changes_cancel_a_press_even_when_later_restored() {
+    for change_dpi in [true, false] {
+        let mut scene = scene(1..=3, 0);
+        let point = close_point(&scene, 0);
+        scene.pointer_press(point.0, point.1);
+        if change_dpi {
+            scene.set_dpi(192);
+            scene.set_dpi(96);
+        } else {
+            scene.set_available_size(NonZeroPhysicalSize::new(250, 100));
+            scene.set_available_size(None);
+        }
+        assert_eq!(scene.pointer_release(point.0, point.1), None);
     }
 }

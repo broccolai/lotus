@@ -125,6 +125,10 @@ impl SwitcherWindow {
         self.window.state().drain_events_up_to(limit).into_iter()
     }
 
+    pub fn interaction_generation(&self) -> usize {
+        self.window.state().interaction_generation()
+    }
+
     pub fn has_pending_events(&self) -> bool {
         self.window.state().has_pending_events()
     }

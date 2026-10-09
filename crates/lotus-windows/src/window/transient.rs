@@ -63,7 +63,7 @@ impl TransientWindow {
         width: i32,
         height: i32,
     ) -> Result<()> {
-        self.clear_events();
+        self.state().advance_interaction();
         self.native
             .place_topmost(x, y, width, height, Activation::KeepInactive, true)
     }

@@ -45,6 +45,12 @@ pub(super) struct SwitcherRuntime {
     theme: Theme,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SwitcherWindowEvent {
+    event: SwitcherEvent,
+    generation: usize,
+}
+
 impl SwitcherRuntime {
     pub(super) fn new(
         window: SwitcherWindow,
@@ -263,16 +269,23 @@ impl SwitcherRuntime {
         self.session = None;
     }
 
-    pub(super) fn drain_events_up_to(&mut self, limit: usize) -> Vec<SwitcherEvent> {
-        self.window.drain_events_up_to(limit).collect()
+    pub(super) fn drain_events_up_to(&mut self, limit: usize) -> Vec<SwitcherWindowEvent> {
+        let generation = self.window.interaction_generation();
+        self.window
+            .drain_events_up_to(limit)
+            .map(|event| SwitcherWindowEvent { event, generation })
+            .collect()
     }
 
     pub(super) fn handle_window_event(
         &mut self,
-        event: SwitcherEvent,
+        event: SwitcherWindowEvent,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        match event {
+        if event.generation != self.window.interaction_generation() {
+            return Ok(());
+        }
+        match event.event {
             SwitcherEvent::CloseRequested => self.hide(),
             SwitcherEvent::PointerMoved { x, y } => {
                 let Some(scene) = &mut self.scene else {
@@ -296,9 +309,22 @@ impl SwitcherRuntime {
                     self.invalidate();
                 }
             }
+            SwitcherEvent::PointerPressed { x, y } => {
+                if let Some(scene) = &mut self.scene {
+                    scene.pointer_press(x, y);
+                }
+            }
+            SwitcherEvent::PointerCancelled => {
+                if let Some(scene) = &mut self.scene {
+                    scene.cancel_pointer_press();
+                }
+            }
             SwitcherEvent::PointerReleased { x, y } => {
-                let target = self.scene.as_ref().and_then(|scene| scene.hit_test(x, y));
-                if let Some(SwitcherHitTarget::Close(window)) = target {
+                let target = self
+                    .scene
+                    .as_mut()
+                    .and_then(|scene| scene.pointer_release(x, y));
+                if let Some(window) = target {
                     let key = self
                         .session
                         .as_ref()
@@ -375,7 +401,7 @@ impl SwitcherRuntime {
             let _ = scene.set_theme(self.theme.clone());
             if let Some(previous) = &self.scene {
                 scene.set_available_size(previous.available_size());
-                scene.preserve_hover_from(previous);
+                scene.preserve_pointer_state_from(previous);
             }
         }
         self.scene = next;
