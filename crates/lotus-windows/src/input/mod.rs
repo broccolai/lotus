@@ -1,8 +1,11 @@
 mod capture;
 mod health;
 mod mailbox;
+mod ownership;
 mod replay;
 mod shutdown;
+#[cfg(test)]
+mod startup_tests;
 mod state;
 
 use std::marker::PhantomData;
@@ -17,12 +20,12 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, WM_TIMER};
 
 use crate::NativeError;
+use crate::background_worker::BackgroundWorker;
 use crate::messages::INPUT_WAKE;
 use crate::responsiveness::InputFailOpenReason;
 
 const START_TIMEOUT: Duration = Duration::from_secs(2);
 const MAILBOX_CAPACITY: usize = 64;
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub use lotus_core::input::{InputAction, InputConfig};
 
@@ -62,66 +65,92 @@ pub enum InputError {
     StartTimeout,
     #[error("Lotus input thread stopped during startup")]
     StartStopped,
+    #[error("The previous Lotus input worker is still retiring")]
+    WorkerRetiring,
     #[error("Lotus could not create its input thread: {0}")]
     Thread(#[from] std::io::Error),
 }
 
 pub struct InputController {
     receiver: mpsc::Receiver<InputAction>,
-    completion: mpsc::Receiver<()>,
     shared: Arc<Shared>,
-    thread: Option<thread::JoinHandle<()>>,
+    ready: Option<mpsc::Receiver<Result<(), InputError>>>,
+    start_deadline: Instant,
+    worker: BackgroundWorker,
 }
 
 impl InputController {
+    /// Dispatch startup; capabilities stay disabled until `poll_startup` succeeds.
     pub fn start(config: InputConfig) -> Result<Self, InputError> {
         if !config.windows_key_search && !config.custom_alt_tab {
             return Err(InputError::StartStopped);
         }
+        let ownership =
+            ownership::WorkerOwnership::acquire().ok_or(InputError::WorkerRetiring)?;
 
         let (sender, receiver) = mpsc::sync_channel(MAILBOX_CAPACITY);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
-        let (completion_sender, completion) = mpsc::sync_channel(1);
         let shared = Arc::new(Shared::new());
+        // A previous worker may have returned control to the native switcher
+        // while Alt remains held. Recovery waits for that session to finish.
+        shared.fail_open.store(true, Ordering::Release);
         let worker_shared = Arc::clone(&shared);
         let ui_thread = unsafe { GetCurrentThreadId() };
         let thread =
             thread::Builder::new()
                 .name("lotus-input".into())
                 .spawn(move || {
+                    let _ownership = ownership;
                     capture::input_thread(
                         config,
                         sender,
                         ready_sender,
-                        &completion_sender,
                         &worker_shared,
                         ui_thread,
                     );
                 })?;
-
-        match ready_receiver.recv_timeout(START_TIMEOUT) {
-            Ok(Ok(())) => Ok(Self {
-                receiver,
-                completion,
-                shared,
-                thread: Some(thread),
+        let stop_shared = Arc::clone(&shared);
+        Ok(Self {
+            receiver,
+            shared,
+            ready: Some(ready_receiver),
+            start_deadline: Instant::now() + START_TIMEOUT,
+            worker: BackgroundWorker::new(thread, move || {
+                shutdown::request_controller_stop(&stop_shared);
             }),
-            Ok(Err(error)) => {
-                let _ = thread.join();
-                Err(error)
+        })
+    }
+
+    /// Poll startup on the UI thread without waiting for native hook operations.
+    pub fn poll_startup(&mut self) -> Result<(), InputError> {
+        let Some(ready) = &self.ready else {
+            return Ok(());
+        };
+        let result = match ready.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) if Instant::now() < self.start_deadline => {
+                return Ok(());
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                shared.stopping.store(true, Ordering::Release);
-                let thread_id = shared.worker_thread.load(Ordering::Acquire);
-                shutdown::request_stop(thread_id);
-                drop(thread);
-                Err(InputError::StartTimeout)
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = thread.join();
-                Err(InputError::StartStopped)
-            }
+            Err(mpsc::TryRecvError::Empty) => Err(InputError::StartTimeout),
+            Err(mpsc::TryRecvError::Disconnected) => Err(InputError::StartStopped),
+        };
+        self.ready = None;
+        if result.is_err() {
+            self.request_stop();
         }
+        result
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.ready.is_none() && !self.shared.stopping.load(Ordering::Acquire)
+    }
+
+    pub fn is_worker_finished(&self) -> bool {
+        !self.worker.is_running()
+    }
+
+    pub fn request_stop(&self) {
+        shutdown::request_controller_stop(&self.shared);
     }
 
     pub fn drain_action_batch(&self) -> InputActionBatch {
@@ -149,6 +178,9 @@ impl InputController {
     }
 
     pub fn set_capability_readiness(&self, search_ready: bool, switcher_ready: bool) {
+        if !self.is_started() {
+            return;
+        }
         let readiness = CapabilityReadiness::new(search_ready, switcher_ready);
         let previous = self.shared.readiness.swap(readiness.0, Ordering::AcqRel);
         let previous = CapabilityReadiness(previous);
@@ -160,15 +192,13 @@ impl InputController {
     }
 
     pub fn is_healthy(&self) -> bool {
-        self.worker_is_running() && !self.shared.fail_open.load(Ordering::Acquire)
+        self.is_started()
+            && self.worker_is_running()
+            && !self.shared.fail_open.load(Ordering::Acquire)
     }
 
     fn worker_is_running(&self) -> bool {
-        !self.shared.stopping.load(Ordering::Acquire)
-            && self
-                .thread
-                .as_ref()
-                .is_some_and(|worker| !worker.is_finished())
+        !self.shared.stopping.load(Ordering::Acquire) && self.worker.is_running()
     }
 
     fn take_cancelled_sequence(&self) -> Option<u64> {
@@ -205,7 +235,7 @@ fn reject_sequence(shared: &Shared, sequence: u64) {
 
 impl Drop for InputController {
     fn drop(&mut self) {
-        shutdown::stop(self, SHUTDOWN_TIMEOUT);
+        self.worker.shutdown();
     }
 }
 

@@ -26,8 +26,10 @@ impl ModuleHost {
         self.lifecycle.input_healthy()
     }
 
-    pub(in crate::app) fn heartbeat_input(&self) {
-        self.lifecycle.heartbeat_input();
+    pub(in crate::app) fn heartbeat_input(&mut self) {
+        if self.lifecycle.heartbeat_input() {
+            self.switcher.abandon();
+        }
     }
 
     pub(in crate::app) fn runtime_capabilities_ready(&self) -> bool {

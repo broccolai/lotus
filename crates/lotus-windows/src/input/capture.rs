@@ -56,7 +56,6 @@ impl Drop for OwnedHook {
 
 struct InputThreadCompletion<'a> {
     shared: &'a Shared,
-    completion: &'a mpsc::SyncSender<()>,
 }
 
 impl Drop for InputThreadCompletion<'_> {
@@ -66,7 +65,6 @@ impl Drop for InputThreadCompletion<'_> {
         self.shared.stopping.store(true, Ordering::Release);
         self.shared.fail_open.store(true, Ordering::Release);
         self.shared.worker_thread.store(0, Ordering::Release);
-        let _ = self.completion.try_send(());
     }
 }
 
@@ -74,11 +72,10 @@ pub(super) fn input_thread(
     config: InputConfig,
     sender: mpsc::SyncSender<InputAction>,
     ready: mpsc::SyncSender<Result<(), InputError>>,
-    completion: &mpsc::SyncSender<()>,
     shared: &Arc<Shared>,
     ui_thread: u32,
 ) {
-    let _completion = InputThreadCompletion { shared, completion };
+    let _completion = InputThreadCompletion { shared };
     let mut message = MSG::default();
     let _ = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_NOREMOVE) };
     let thread_id = unsafe { GetCurrentThreadId() };
@@ -410,22 +407,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_unwinding_input_thread_publishes_termination_and_notifies_shutdown() {
+    fn an_unwinding_input_thread_publishes_termination() {
         let shared = Shared::new();
         shared.worker_thread.store(42, Ordering::Release);
-        let (completion, receiver) = mpsc::sync_channel(1);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _completion = InputThreadCompletion {
-                shared: &shared,
-                completion: &completion,
-            };
+            let _completion = InputThreadCompletion { shared: &shared };
             panic!("input worker failed outside the native callback");
         }));
         assert!(result.is_err());
         assert!(shared.stopping.load(Ordering::Acquire));
         assert!(shared.fail_open.load(Ordering::Acquire));
         assert_eq!(shared.worker_thread.load(Ordering::Acquire), 0);
-        assert_eq!(receiver.try_recv(), Ok(()));
         assert!(!super::super::claim_sequence(&shared, 1));
     }
 }
