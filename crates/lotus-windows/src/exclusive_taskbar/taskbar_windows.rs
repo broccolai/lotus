@@ -1,26 +1,13 @@
+use std::env;
+use std::path::PathBuf;
+
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetClassNameW, GetWindowThreadProcessId, IsWindow,
-    SW_SHOWNOACTIVATE, ShowWindowAsync,
+    GetWindowThreadProcessId, IsWindow, SW_SHOWNOACTIVATE, ShowWindowAsync,
 };
-use windows::core::{PCWSTR, w};
 
+pub(super) use crate::platform::windows::taskbar::{is_taskbar_window, taskbar_windows};
 use crate::window_tracker::process_image_path;
-
-/// The exact native taskbar classes Lotus is permitted to hide.
-pub(super) fn is_taskbar_window(hwnd: HWND) -> bool {
-    let mut class_name = [0u16; 32];
-    // SAFETY: `class_name` is writable for the duration of this synchronous query.
-    let length = unsafe { GetClassNameW(hwnd, &mut class_name) };
-    let Ok(length) = usize::try_from(length) else {
-        return false;
-    };
-
-    matches!(
-        String::from_utf16_lossy(&class_name[..length]).as_str(),
-        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-    )
-}
 
 #[derive(Clone, Copy)]
 pub(super) struct TaskbarWindowIdentity {
@@ -78,29 +65,6 @@ fn trusted_explorer(process_id: u32) -> bool {
     )
 }
 
-pub(super) fn taskbar_windows() -> Vec<HWND> {
-    let mut windows = Vec::new();
-    // SAFETY: Static class strings are NUL-terminated and a null title accepts any title.
-    if let Ok(primary) = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) } {
-        windows.push(primary);
-    }
-
-    let mut previous = None;
-    loop {
-        // SAFETY: The search is restricted to top-level windows of the exact secondary
-        // taskbar class; `previous` is either null or a handle returned by this loop.
-        let Ok(hwnd) = (unsafe {
-            FindWindowExW(None, previous, w!("Shell_SecondaryTrayWnd"), PCWSTR::null())
-        }) else {
-            break;
-        };
-        windows.push(hwnd);
-        previous = Some(hwnd);
-    }
-
-    windows
-}
-
 pub(super) fn restore_verified_taskbars() {
     for hwnd in taskbar_windows() {
         if TaskbarWindowIdentity::capture(hwnd).is_some() {
@@ -108,5 +72,3 @@ pub(super) fn restore_verified_taskbars() {
         }
     }
 }
-use std::env;
-use std::path::PathBuf;

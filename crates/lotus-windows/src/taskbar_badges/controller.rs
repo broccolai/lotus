@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lotus_core::notification::{NotificationCount, NotificationSource};
+use lotus_core::notification::{
+    NotificationCount, NotificationSource, consolidate_sources,
+};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -60,14 +62,16 @@ struct SharedState {
 }
 
 struct BadgeAutomation {
-    host: HWND,
+    hosts: Vec<HWND>,
     automation: IUIAutomation,
-    root: IUIAutomationElement,
+    roots: Vec<(HWND, IUIAutomationElement)>,
+    binding_error: Option<HRESULT>,
     handler: IUIAutomationPropertyChangedEventHandler,
     _apartment: ComApartment,
 }
 
 struct BadgeScan {
+    unavailable_hosts: Vec<HWND>,
     sources: Vec<NotificationSource>,
     enumeration: Duration,
     property_reads: Duration,
@@ -219,15 +223,19 @@ impl BadgeWorker {
         }
         // Observe Explorer through HWND discovery, without querying an obsolete
         // UIA provider merely to find out whether its taskbar still exists.
-        let host = discovery::taskbar_window()
-            .and_then(discovery::taskbar_content_host)
-            .ok();
+        let hosts = discovery::taskbar_content_hosts();
         if self
             .automation
             .as_ref()
-            .is_some_and(|automation| Some(automation.host) == host)
+            .is_some_and(|automation| automation.hosts == hosts)
         {
-            if configuration_changed || self.last_scan.elapsed() >= BADGE_RECONCILE_INTERVAL
+            let newly_bound = self
+                .automation
+                .as_mut()
+                .is_some_and(BadgeAutomation::bind_missing_roots);
+            if configuration_changed
+                || newly_bound
+                || self.last_scan.elapsed() >= BADGE_RECONCILE_INTERVAL
             {
                 self.scan();
             }
@@ -238,8 +246,10 @@ impl BadgeWorker {
         self.automation = None;
         cancel_timer(&mut self.debounce_timer);
         self.shared.scan_queued.store(false, Ordering::Release);
-        if let Some(host) = host {
-            match BadgeAutomation::start(Arc::clone(&self.shared), host) {
+        if hosts.is_empty() {
+            self.binding_error = None;
+        } else {
+            match BadgeAutomation::start(Arc::clone(&self.shared), hosts) {
                 Ok(automation) => {
                     self.binding_error = None;
                     self.automation = Some(automation);
@@ -255,23 +265,15 @@ impl BadgeWorker {
                     self.binding_error = Some(error.code());
                 }
             }
-        } else {
-            self.binding_error = None;
         }
     }
 
     fn scan(&mut self) {
-        let Some(automation) = &self.automation else {
+        let Some(automation) = &mut self.automation else {
             return;
         };
-        let available = scan_and_publish(automation, &self.shared);
+        scan_and_publish(automation, &self.shared);
         self.last_scan = Instant::now();
-        if !available {
-            // A root can become unusable even if its HWND value is recycled.
-            // Retire it and retry binding on the next bounded polling interval.
-            clear_sources(&self.shared);
-            self.automation = None;
-        }
     }
 
     fn message_loop(&mut self) {
@@ -352,7 +354,7 @@ impl Drop for BadgeWorker {
 }
 
 impl BadgeAutomation {
-    fn start(shared: Arc<SharedState>, host: HWND) -> Result<Self, WindowsError> {
+    fn start(shared: Arc<SharedState>, hosts: Vec<HWND>) -> Result<Self, WindowsError> {
         let apartment = ComApartment::enter()?;
         let automation = unsafe {
             CoCreateInstance::<_, IUIAutomation>(
@@ -361,32 +363,116 @@ impl BadgeAutomation {
                 CLSCTX_INPROC_SERVER,
             )?
         };
-        let root = unsafe { automation.ElementFromHandle(host)? };
         let handler: IUIAutomationPropertyChangedEventHandler =
             BadgeChangeHandler { shared }.into();
+        let mut binding = Self {
+            hosts,
+            automation,
+            roots: Vec::new(),
+            binding_error: None,
+            handler,
+            _apartment: apartment,
+        };
+        binding.bind_missing_roots();
+        Ok(binding)
+    }
+
+    /// Retry unavailable roots without replacing healthy subscriptions or counts.
+    fn bind_missing_roots(&mut self) -> bool {
+        let pending: Vec<_> = self
+            .hosts
+            .iter()
+            .copied()
+            .filter(|host| !self.roots.iter().any(|(bound, _)| bound == host))
+            .collect();
+        let mut changed = false;
+        for host in pending {
+            match self.subscribe_root(host) {
+                Ok(root) => {
+                    self.roots.push((host, root));
+                    changed = true;
+                }
+                Err(error) => {
+                    if self.binding_error != Some(error.code()) {
+                        crate::diagnostics::record_error(
+                            "taskbar_badges.root_init",
+                            &error,
+                        );
+                    }
+                    self.binding_error = Some(error.code());
+                }
+            }
+        }
+        if self.roots.len() == self.hosts.len() {
+            self.binding_error = None;
+        }
+        changed
+    }
+
+    fn subscribe_root(&self, host: HWND) -> Result<IUIAutomationElement, WindowsError> {
+        let root = unsafe { self.automation.ElementFromHandle(host)? };
         unsafe {
-            automation.AddPropertyChangedEventHandlerNativeArray(
+            self.automation.AddPropertyChangedEventHandlerNativeArray(
                 &root,
                 TreeScope_Subtree,
                 None::<&windows::Win32::UI::Accessibility::IUIAutomationCacheRequest>,
-                &handler,
+                &self.handler,
                 &[UIA_HelpTextPropertyId, UIA_AutomationIdPropertyId],
             )?;
         }
-
-        Ok(Self {
-            host,
-            automation,
-            root,
-            handler,
-            _apartment: apartment,
-        })
+        Ok(root)
     }
 
-    fn snapshot(&self) -> Result<BadgeScan, WindowsError> {
+    fn retire_roots(&mut self, unavailable: &[HWND]) {
+        self.roots.retain(|(host, root)| {
+            if !unavailable.contains(host) {
+                return true;
+            }
+            let _ = unsafe {
+                self.automation
+                    .RemovePropertyChangedEventHandler(root, &self.handler)
+            };
+            false
+        });
+    }
+
+    fn snapshot(&self) -> BadgeScan {
+        let mut combined = BadgeScan {
+            unavailable_hosts: Vec::new(),
+            sources: Vec::new(),
+            enumeration: Duration::ZERO,
+            property_reads: Duration::ZERO,
+            elements: 0,
+            supported_elements: 0,
+            provider_reads: 0,
+        };
+        for (host, root) in &self.roots {
+            match self.snapshot_root(root) {
+                Ok(scan) => {
+                    combined.sources.extend(scan.sources);
+                    combined.enumeration += scan.enumeration;
+                    combined.property_reads += scan.property_reads;
+                    combined.elements += scan.elements;
+                    combined.supported_elements += scan.supported_elements;
+                    combined.provider_reads += scan.provider_reads;
+                }
+                Err(error) => {
+                    crate::diagnostics::record_error("taskbar_badges.root_scan", &error);
+                    combined.unavailable_hosts.push(*host);
+                }
+            }
+        }
+        combined.sources = consolidate_sources(combined.sources);
+        combined
+    }
+
+    fn snapshot_root(
+        &self,
+        root: &IUIAutomationElement,
+    ) -> Result<BadgeScan, WindowsError> {
         let enumeration_started = Instant::now();
         let condition = unsafe { self.automation.CreateTrueCondition()? };
-        let elements = unsafe { self.root.FindAll(TreeScope_Descendants, &condition)? };
+        let elements = unsafe { root.FindAll(TreeScope_Descendants, &condition)? };
         let length = unsafe { elements.Length()? };
         let enumeration = enumeration_started.elapsed();
         let property_started = Instant::now();
@@ -440,6 +526,7 @@ impl BadgeAutomation {
             });
         }
         Ok(BadgeScan {
+            unavailable_hosts: Vec::new(),
             sources,
             enumeration,
             property_reads: property_started.elapsed(),
@@ -452,27 +539,22 @@ impl BadgeAutomation {
 
 impl Drop for BadgeAutomation {
     fn drop(&mut self) {
-        let _ = unsafe {
-            self.automation
-                .RemovePropertyChangedEventHandler(&self.root, &self.handler)
-        };
+        for (_, root) in &self.roots {
+            let _ = unsafe {
+                self.automation
+                    .RemovePropertyChangedEventHandler(root, &self.handler)
+            };
+        }
     }
 }
 
-fn scan_and_publish(automation: &BadgeAutomation, shared: &SharedState) -> bool {
+fn scan_and_publish(automation: &mut BadgeAutomation, shared: &SharedState) {
     let epoch = shared.configuration_epoch.load(Ordering::Acquire);
     if !shared.running.load(Ordering::Acquire) || !shared.enabled.load(Ordering::Acquire) {
-        return true;
+        return;
     }
     let started = Instant::now();
-    let scan = match automation.snapshot() {
-        Ok(scan) => scan,
-        Err(error) => {
-            METRICS.record_badge_scan(started.elapsed());
-            crate::diagnostics::record_error("taskbar_badges.scan", &error);
-            return false;
-        }
-    };
+    let scan = automation.snapshot();
     let comparison_started = Instant::now();
     publish_snapshot(shared, scan.sources, Some(epoch));
     METRICS.record_badge_phases(
@@ -484,7 +566,8 @@ fn scan_and_publish(automation: &BadgeAutomation, shared: &SharedState) -> bool 
         scan.provider_reads,
     );
     METRICS.record_badge_scan(started.elapsed());
-    true
+    // Publish retirement before foreign subscription cleanup can block.
+    automation.retire_roots(&scan.unavailable_hosts);
 }
 
 fn clear_sources(shared: &SharedState) {

@@ -1,4 +1,6 @@
-use crate::application::ApplicationKey;
+use std::collections::BTreeMap;
+
+use crate::application::{ApplicationKey, normalized_value};
 use crate::dock::DockItem;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -14,6 +16,39 @@ pub struct NotificationSource {
 pub struct NotificationCount {
     pub value: u32,
     pub is_lower_bound: bool,
+}
+
+/// Merge repeated taskbar observations of the same registered application.
+/// A mirrored badge is one observation, so preserve its strongest count rather
+/// than adding monitor replicas. At equal values, exact evidence wins.
+pub fn consolidate_sources(sources: Vec<NotificationSource>) -> Vec<NotificationSource> {
+    let mut known = BTreeMap::<_, NotificationSource>::new();
+    let mut anonymous = Vec::new();
+    for source in sources {
+        let identity = (
+            normalized_value(&source.app_user_model_id),
+            normalized_value(&source.package_family_name),
+        );
+        if identity == (None, None) {
+            anonymous.push(source);
+            continue;
+        }
+        known
+            .entry(identity)
+            .and_modify(|previous| {
+                if source.count > previous.count {
+                    previous.count = source.count;
+                    previous.count_is_lower_bound = source.count_is_lower_bound;
+                } else if source.count == previous.count {
+                    previous.count_is_lower_bound &= source.count_is_lower_bound;
+                }
+                if previous.display_name.is_empty() {
+                    previous.display_name.clone_from(&source.display_name);
+                }
+            })
+            .or_insert(source);
+    }
+    known.into_values().chain(anonymous).collect()
 }
 
 /// Extracts taskbar evidence without inventing an exact count for unnumbered text.

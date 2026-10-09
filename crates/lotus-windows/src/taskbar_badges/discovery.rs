@@ -1,15 +1,20 @@
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetWindowThreadProcessId,
+    EnumWindows, FindWindowExW, GetWindowThreadProcessId,
 };
 use windows::core::{BOOL, Error as WindowsError, PCWSTR, w};
 
-pub fn taskbar_window() -> Result<HWND, WindowsError> {
-    // SAFETY: Both class and title pointers are static or null and valid for the call.
-    unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }
+pub fn taskbar_content_hosts() -> Vec<HWND> {
+    let mut hosts: Vec<_> = crate::platform::windows::taskbar::taskbar_windows()
+        .into_iter()
+        .filter_map(|taskbar| taskbar_content_host(taskbar).ok())
+        .collect();
+    hosts.sort_unstable_by_key(|host| host.0.addr());
+    hosts.dedup();
+    hosts
 }
 
-pub fn taskbar_content_host(taskbar: HWND) -> Result<HWND, WindowsError> {
+fn taskbar_content_host(taskbar: HWND) -> Result<HWND, WindowsError> {
     // SAFETY: `taskbar` is live and both child and title pointers are valid for the call.
     unsafe {
         FindWindowExW(
