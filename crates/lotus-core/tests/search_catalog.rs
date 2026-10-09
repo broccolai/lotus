@@ -33,7 +33,7 @@ fn application(item: &DockItem) -> RegisteredApplication {
         launch: LaunchSpec::new(&item.launch_target, item.arguments.as_deref()).unwrap(),
         launch_aliases: Vec::new(),
         icon_source: item.icon_source.clone(),
-        app_user_model_id: None,
+        app_user_model_id: item.app_user_model_id.clone(),
         canonical_executables: vec![item.executable_path.clone()],
         executable_aliases: Vec::new(),
         provider_keys: Vec::new(),
@@ -107,4 +107,82 @@ fn hidden_windows_executable_names_remain_searchable_but_leave_the_default_page(
             .all(|entry| entry.name != "Tool")
     );
     assert_eq!(catalog.search("Tool", 10).len(), 1);
+}
+
+fn registered_item() -> DockItem {
+    let mut tool = item("Tool", true);
+    tool.application_key = ApplicationKey::Registered("com.example.tool".into());
+    tool.app_user_model_id = Some("com.example.tool".into());
+    tool
+}
+
+#[test]
+fn a_pinned_profile_does_not_hide_the_registered_default_launcher() {
+    let mut pinned = registered_item();
+    let registered = application(&pinned);
+    pinned.arguments = Some("--profile Other".into());
+    let installed = ApplicationEntry::new("Tool", r"C:\Start Menu\Tool.lnk", None)
+        .with_app_user_model_id("com.example.tool");
+    let catalog = compose_catalog(&[pinned], &[registered], &[installed], &[]);
+    let matches = catalog.search("Tool", 10);
+    assert_eq!(matches.len(), 2);
+    assert!(
+        matches
+            .iter()
+            .any(|entry| entry.invocation_arguments().is_none())
+    );
+    assert!(
+        matches
+            .iter()
+            .any(|entry| entry.invocation_arguments() == Some("--profile Other"))
+    );
+}
+
+#[test]
+fn embedded_shortcut_arguments_keep_a_different_pinned_profile_distinct() {
+    let mut pinned = registered_item();
+    let registered = application(&pinned);
+    pinned.arguments = Some("--profile Other".into());
+    let installed = ApplicationEntry::new("Tool", r"C:\Start Menu\Tool.lnk", None)
+        .with_app_user_model_id("com.example.tool")
+        .with_embedded_arguments(Some("--profile Default"));
+    let catalog = compose_catalog(&[pinned], &[registered], &[installed], &[]);
+    let matches = catalog.search("Tool", 10);
+    assert_eq!(matches.len(), 2);
+    let installed = matches
+        .iter()
+        .find(|entry| entry.source == ApplicationSource::Installed)
+        .unwrap();
+    assert_eq!(installed.arguments.as_deref(), Some("--profile Default"));
+    assert_eq!(installed.invocation_arguments(), None);
+}
+
+#[test]
+fn a_pin_with_the_same_embedded_profile_replaces_its_installed_alias() {
+    let mut pinned = registered_item();
+    let registered = application(&pinned);
+    pinned.arguments = Some(" --profile Default ".into());
+    let installed = ApplicationEntry::new("Tool", r"C:\Start Menu\Tool.lnk", None)
+        .with_app_user_model_id("com.example.tool")
+        .with_embedded_arguments(Some("--profile Default"));
+    let catalog = compose_catalog(&[pinned], &[registered], &[installed], &[]);
+    let matches = catalog.search("Tool", 10);
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].source, ApplicationSource::Pinned);
+    assert_eq!(matches[0].invocation_arguments(), Some("--profile Default"));
+}
+
+#[test]
+fn pinning_the_same_shortcut_keeps_its_embedded_arguments_implicit() {
+    let mut pinned = registered_item();
+    pinned.launch_target = r"C:\Start Menu\Tool.lnk".into();
+    let registered = application(&pinned);
+    let installed = ApplicationEntry::new("Tool", &pinned.launch_target, None)
+        .with_app_user_model_id("com.example.tool")
+        .with_embedded_arguments(Some("--profile Default"));
+    let catalog = compose_catalog(&[pinned], &[registered], &[installed], &[]);
+    let matches = catalog.search("Tool", 10);
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].source, ApplicationSource::Pinned);
+    assert_eq!(matches[0].invocation_arguments(), None);
 }

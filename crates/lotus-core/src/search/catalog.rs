@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::{ApplicationEntry, ApplicationSource, SearchCatalog};
-use crate::application::RegisteredApplication;
+use crate::application::{LaunchSpec, RegisteredApplication};
 use crate::dock::DockItem;
 
 const WINDOWS_SETTINGS_NAME: &str = "Windows Settings";
@@ -49,7 +49,7 @@ pub fn compose_catalog(
             } else {
                 entry
             };
-            (!has_pinned_alias(application, dock_items)).then_some(entry)
+            (!has_pinned_alias(application, &entry, dock_items)).then_some(entry)
         },
     ));
 
@@ -61,11 +61,25 @@ pub fn compose_catalog(
     SearchCatalog::new(entries)
 }
 
-fn has_pinned_alias(application: &RegisteredApplication, dock_items: &[DockItem]) -> bool {
-    dock_items
-        .iter()
-        .filter(|item| item.is_pinned)
-        .any(|item| item.application_key == application.key)
+fn has_pinned_alias(
+    application: &RegisteredApplication,
+    entry: &ApplicationEntry,
+    dock_items: &[DockItem],
+) -> bool {
+    let installed = LaunchSpec::new(&entry.launch_target, entry.invocation_arguments())
+        .map(|launch| launch.signature());
+    dock_items.iter().filter(|item| item.is_pinned).any(|item| {
+        if item.application_key != application.key {
+            return false;
+        }
+        let pinned = LaunchSpec::new(&item.launch_target, item.arguments.as_deref())
+            .map(|launch| launch.signature());
+        // An identical shortcut invokes its embedded arguments implicitly.
+        // Otherwise aliases must agree on the effective profile parameters.
+        (pinned.is_some() && pinned == installed)
+            || super::usage::normalized_arguments(item.arguments.as_deref())
+                == super::usage::normalized_arguments(entry.arguments.as_deref())
+    })
 }
 
 fn matches_hidden_executable(
