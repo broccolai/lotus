@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
-use crate::background_worker::{BackgroundWorker, WorkerJoinPolicy};
+use crate::background_worker::BackgroundWorker;
 use crate::custom_image::CustomImageCache;
 use crate::launch::ComApartment;
 use crate::messages::ICON_HYDRATION_WAKE;
@@ -206,10 +206,9 @@ impl IconHydrator {
             .name("lotus-icon-hydrator".to_owned())
             .spawn(move || hydrate_icons(&worker_shared, &ready_sender))?;
         let stop_shared = Arc::clone(&shared);
-        let mut worker =
-            BackgroundWorker::new(worker, WorkerJoinPolicy::WhenFinished, move || {
-                stop_icon_hydrator(&stop_shared);
-            });
+        let mut worker = BackgroundWorker::new(worker, move || {
+            stop_icon_hydrator(&stop_shared);
+        });
 
         match ready_receiver.recv_timeout(START_TIMEOUT) {
             Ok(Ok(())) => Ok(Self { shared, worker }),

@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error as WindowsError, Ref, implement};
 
 use super::{discovery, providers};
-use crate::background_worker::{BackgroundWorker, WorkerJoinPolicy};
+use crate::background_worker::BackgroundWorker;
 use crate::messages::TASKBAR_BADGE_WAKE as BADGE_WAKE_MESSAGE;
 use crate::responsiveness::METRICS;
 
@@ -89,13 +89,9 @@ impl TaskbarBadgeController {
         let stop_shared = Arc::clone(&shared);
         Ok(Self {
             shared,
-            worker: BackgroundWorker::new(
-                worker,
-                WorkerJoinPolicy::WhenFinished,
-                move || {
-                    stop_taskbar_badge_worker(&stop_shared);
-                },
-            ),
+            worker: BackgroundWorker::new(worker, move || {
+                stop_taskbar_badge_worker(&stop_shared);
+            }),
         })
     }
 

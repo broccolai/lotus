@@ -11,7 +11,7 @@ use thiserror::Error;
 
 pub use self::worker::is_media_wake;
 use self::worker::{WorkerCommand, current_thread_id, run_worker};
-use crate::background_worker::{BackgroundWorker, WorkerJoinPolicy};
+use crate::background_worker::BackgroundWorker;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaCommand {
@@ -60,14 +60,10 @@ impl MediaController {
         Ok(Self {
             commands: command_sender,
             mailbox,
-            worker: BackgroundWorker::new(
-                worker,
-                WorkerJoinPolicy::WhenFinished,
-                move || {
-                    stop_mailbox.stop();
-                    let _ = stop_sender.try_send(WorkerCommand::Wake);
-                },
-            ),
+            worker: BackgroundWorker::new(worker, move || {
+                stop_mailbox.stop();
+                let _ = stop_sender.try_send(WorkerCommand::Wake);
+            }),
         })
     }
 

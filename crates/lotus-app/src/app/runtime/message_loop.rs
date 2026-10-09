@@ -141,10 +141,7 @@ impl MessageLoop<'_, '_> {
     }
 
     fn complete_post_install_health_if_ready(&mut self) {
-        if self.graphics.health() != GraphicsDeviceHealth::Healthy
-            || !self.primary_dock.presentation_ready()
-            || !self.auxiliary.runtime_capabilities_ready()
-        {
+        if !self.runtime_ready() {
             return;
         }
         let Some(health) = self.runtime.post_install_health.take() else {
@@ -158,6 +155,13 @@ impl MessageLoop<'_, '_> {
                 &error,
             );
         }
+    }
+
+    fn runtime_ready(&self) -> bool {
+        self.window_tracker.is_running()
+            && self.graphics.health() == GraphicsDeviceHealth::Healthy
+            && self.primary_dock.presentation_ready()
+            && self.auxiliary.runtime_capabilities_ready()
     }
 
     fn process_message(
@@ -314,11 +318,8 @@ impl MessageLoop<'_, '_> {
             || persistence_changed;
         timing.record(UiMessagePhase::Wake, started.elapsed());
         self.flush_pending_work(frame, timing)?;
-        self.runtime.integration.report_ui_progress(
-            self.graphics.health() == GraphicsDeviceHealth::Healthy
-                && self.primary_dock.presentation_ready()
-                && self.auxiliary.runtime_capabilities_ready(),
-        );
+        let ready = self.runtime_ready();
+        self.runtime.integration.report_ui_progress(ready);
         Ok(())
     }
 
