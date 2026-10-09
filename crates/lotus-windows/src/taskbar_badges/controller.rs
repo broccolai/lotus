@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use lotus_core::notification::{NotificationCount, NotificationSource};
-use windows::Win32::Foundation::{E_FAIL, LPARAM, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize,
@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, KillTimer, MSG, PM_NOREMOVE, PeekMessageW,
     PostThreadMessageW, SetTimer, TranslateMessage, WM_QUIT, WM_TIMER,
 };
-use windows::core::{Error as WindowsError, Ref, implement};
+use windows::core::{Error as WindowsError, HRESULT, Ref, implement};
 
 use super::{discovery, providers};
 use crate::background_worker::BackgroundWorker;
@@ -39,6 +39,8 @@ const BADGE_SCAN_MESSAGE: u32 = BADGE_WAKE_MESSAGE + 0x80;
 const BADGE_SHUTDOWN_MESSAGE: u32 = BADGE_WAKE_MESSAGE + 0x81;
 const BADGE_DEBOUNCE_MS: u32 = 120;
 const BADGE_MIN_SCAN_INTERVAL: Duration = Duration::from_millis(500);
+const BADGE_BINDING_POLL_MS: u32 = 2_000;
+const BADGE_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 
 pub struct TaskbarBadgeController {
     shared: Arc<SharedState>,
@@ -55,6 +57,7 @@ struct SharedState {
 }
 
 struct BadgeAutomation {
+    host: HWND,
     automation: IUIAutomation,
     root: IUIAutomationElement,
     handler: IUIAutomationPropertyChangedEventHandler,
@@ -95,7 +98,14 @@ impl TaskbarBadgeController {
         })
     }
 
+    pub fn is_running(&self) -> bool {
+        self.shared.running.load(Ordering::Acquire) && self.worker.is_running()
+    }
+
     pub fn snapshot(&self) -> Result<Vec<NotificationSource>, WindowsError> {
+        if !self.is_running() {
+            return Ok(Vec::new());
+        }
         let latest =
             self.shared.latest.lock().map_err(|_| {
                 WindowsError::new(E_FAIL, "Lotus badge state is unavailable")
@@ -116,39 +126,184 @@ fn stop_taskbar_badge_worker(shared: &SharedState) {
     request_worker_stop(shared);
 }
 
+struct BadgeWorker {
+    shared: Arc<SharedState>,
+    automation: Option<BadgeAutomation>,
+    binding_timer: usize,
+    debounce_timer: Option<usize>,
+    last_scan: Instant,
+    binding_error: Option<HRESULT>,
+}
+
 fn run_worker(shared: Arc<SharedState>) {
+    let mut worker = BadgeWorker {
+        shared,
+        automation: None,
+        binding_timer: 0,
+        debounce_timer: None,
+        last_scan: Instant::now(),
+        binding_error: None,
+    };
     let mut message = MSG::default();
     let _ = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_NOREMOVE) };
-    shared
+    worker
+        .shared
         .worker_thread
         .store(current_thread_id(), Ordering::Release);
-    if !shared.running.load(Ordering::Acquire) {
-        shared.worker_thread.store(0, Ordering::Release);
+    if !worker.shared.running.load(Ordering::Acquire) {
         return;
     }
-    let automation = match BadgeAutomation::start(Arc::clone(&shared)) {
-        Ok(automation) => automation,
-        Err(error) => {
-            shared.running.store(false, Ordering::Release);
-            crate::diagnostics::record_error("taskbar_badges.worker_init", &error);
-            shared.worker_thread.store(0, Ordering::Release);
+    worker.binding_timer = unsafe { SetTimer(None, 0, BADGE_BINDING_POLL_MS, None) };
+    if worker.binding_timer == 0 {
+        crate::diagnostics::record_error(
+            "taskbar_badges.binding_timer",
+            &WindowsError::from_thread(),
+        );
+        return;
+    }
+    worker.refresh_binding();
+    worker.message_loop();
+}
+
+impl BadgeWorker {
+    fn refresh_binding(&mut self) {
+        if !self.shared.running.load(Ordering::Acquire) {
             return;
         }
-    };
-    scan_and_publish(&automation, &shared);
-    if !shared.running.load(Ordering::Acquire) {
-        shared.worker_thread.store(0, Ordering::Release);
-        return;
+        // Observe Explorer through HWND discovery, without querying an obsolete
+        // UIA provider merely to find out whether its taskbar still exists.
+        let host = discovery::taskbar_window()
+            .and_then(discovery::taskbar_content_host)
+            .ok();
+        if self
+            .automation
+            .as_ref()
+            .is_some_and(|automation| Some(automation.host) == host)
+        {
+            if self.last_scan.elapsed() >= BADGE_RECONCILE_INTERVAL {
+                self.scan();
+            }
+            return;
+        }
+        // Retire stale counts before foreign subscription cleanup can block.
+        publish_sources(&self.shared, Vec::new());
+        self.automation = None;
+        cancel_timer(&mut self.debounce_timer);
+        self.shared.scan_queued.store(false, Ordering::Release);
+        if let Some(host) = host {
+            match BadgeAutomation::start(Arc::clone(&self.shared), host) {
+                Ok(automation) => {
+                    self.binding_error = None;
+                    self.automation = Some(automation);
+                    self.scan();
+                }
+                Err(error) => {
+                    if self.binding_error != Some(error.code()) {
+                        crate::diagnostics::record_error(
+                            "taskbar_badges.worker_init",
+                            &error,
+                        );
+                    }
+                    self.binding_error = Some(error.code());
+                }
+            }
+        } else {
+            self.binding_error = None;
+        }
     }
 
-    worker_message_loop(&automation, &shared);
-    shared.running.store(false, Ordering::Release);
-    shared.worker_thread.store(0, Ordering::Release);
-    drop(shared);
+    fn scan(&mut self) {
+        let Some(automation) = &self.automation else {
+            return;
+        };
+        let available = scan_and_publish(automation, &self.shared);
+        self.last_scan = Instant::now();
+        if !available {
+            // A root can become unusable even if its HWND value is recycled.
+            // Retire it and retry binding on the next bounded polling interval.
+            publish_sources(&self.shared, Vec::new());
+            self.automation = None;
+        }
+    }
+
+    fn message_loop(&mut self) {
+        let mut message = MSG::default();
+        while self.shared.running.load(Ordering::Acquire) {
+            let received = unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0;
+            if received <= 0 {
+                if received < 0 {
+                    crate::diagnostics::record_error(
+                        "taskbar_badges.message_pump",
+                        &WindowsError::from_thread(),
+                    );
+                }
+                break;
+            }
+            if !self.shared.running.load(Ordering::Acquire) {
+                break;
+            }
+            match message.message {
+                BADGE_SCAN_MESSAGE => {
+                    if !restart_debounce_timer(&mut self.debounce_timer) {
+                        self.shared.scan_queued.store(false, Ordering::Release);
+                        self.scan();
+                    }
+                }
+                WM_TIMER if message.wParam.0 == self.binding_timer => {
+                    self.refresh_binding();
+                }
+                WM_TIMER if self.debounce_timer == Some(message.wParam.0) => {
+                    cancel_timer(&mut self.debounce_timer);
+                    if let Some(remaining) =
+                        BADGE_MIN_SCAN_INTERVAL.checked_sub(self.last_scan.elapsed())
+                        && restart_timer(&mut self.debounce_timer, remaining)
+                    {
+                        continue;
+                    }
+                    self.shared.scan_queued.store(false, Ordering::Release);
+                    self.scan();
+                }
+                BADGE_SHUTDOWN_MESSAGE | WM_QUIT => break,
+                _ => unsafe {
+                    let _ = TranslateMessage(&raw const message);
+                    DispatchMessageW(&raw const message);
+                },
+            }
+        }
+    }
+}
+
+impl Drop for BadgeWorker {
+    fn drop(&mut self) {
+        // Retire health before releasing subscriptions/COM fields can block.
+        let was_running = self.shared.running.swap(false, Ordering::AcqRel);
+        self.shared.worker_thread.store(0, Ordering::Release);
+        cancel_timer(&mut self.debounce_timer);
+        if self.binding_timer != 0 {
+            let _ = unsafe { KillTimer(None, self.binding_timer) };
+        }
+        if let Ok(mut latest) = self.shared.latest.lock() {
+            latest.clear();
+        }
+        if was_running {
+            crate::diagnostics::record_diagnostic(
+                "taskbar_badges.worker_exit",
+                "The badge worker stopped; its counts have retired",
+            );
+            let _ = unsafe {
+                PostThreadMessageW(
+                    self.shared.ui_thread,
+                    BADGE_WAKE_MESSAGE,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        }
+    }
 }
 
 impl BadgeAutomation {
-    fn start(shared: Arc<SharedState>) -> Result<Self, WindowsError> {
+    fn start(shared: Arc<SharedState>, host: HWND) -> Result<Self, WindowsError> {
         let apartment = ComApartment::enter()?;
         let automation = unsafe {
             CoCreateInstance::<_, IUIAutomation>(
@@ -157,8 +312,6 @@ impl BadgeAutomation {
                 CLSCTX_INPROC_SERVER,
             )?
         };
-        let taskbar = discovery::taskbar_window()?;
-        let host = discovery::taskbar_content_host(taskbar)?;
         let root = unsafe { automation.ElementFromHandle(host)? };
         let handler: IUIAutomationPropertyChangedEventHandler =
             BadgeChangeHandler { shared }.into();
@@ -173,6 +326,7 @@ impl BadgeAutomation {
         }
 
         Ok(Self {
+            host,
             automation,
             root,
             handler,
@@ -191,13 +345,24 @@ impl BadgeAutomation {
         let mut supported_elements = 0;
         let mut provider_reads = 0;
         for index in 0..length {
-            let element = unsafe { elements.GetElement(index)? };
-            if unsafe { element.CurrentClassName()? } != TASKBAR_BUTTON_CLASS {
+            let Ok(element) = (unsafe { elements.GetElement(index) }) else {
+                continue;
+            };
+            if !unsafe { element.CurrentClassName() }
+                .is_ok_and(|class| class == TASKBAR_BUTTON_CLASS)
+            {
                 continue;
             }
-            let automation_id = unsafe { element.CurrentAutomationId()? }.to_string();
-            let help_text = unsafe { element.CurrentHelpText()? }.to_string();
-            let name = unsafe { element.CurrentName()? }.to_string();
+            let Ok(automation_id) = (unsafe { element.CurrentAutomationId() }) else {
+                continue;
+            };
+            let automation_id = automation_id.to_string();
+            let help_text = unsafe { element.CurrentHelpText() }
+                .unwrap_or_default()
+                .to_string();
+            let name = unsafe { element.CurrentName() }
+                .unwrap_or_default()
+                .to_string();
             if !providers::is_supported_application(&automation_id, &name) {
                 continue;
             }
@@ -245,75 +410,21 @@ impl Drop for BadgeAutomation {
     }
 }
 
-fn worker_message_loop(automation: &BadgeAutomation, shared: &SharedState) {
-    let mut message = MSG::default();
-    let mut debounce_timer = None;
-    let mut last_scan = Instant::now();
-    loop {
-        let received = unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0;
-        if received <= 0 {
-            if received < 0 {
-                crate::diagnostics::record_error(
-                    "taskbar_badges.message_pump",
-                    &WindowsError::from_thread(),
-                );
-            }
-            break;
-        }
-        match message.message {
-            BADGE_SCAN_MESSAGE => {
-                if !restart_debounce_timer(&mut debounce_timer) {
-                    shared.scan_queued.store(false, Ordering::Release);
-                    scan_and_publish(automation, shared);
-                    last_scan = Instant::now();
-                }
-            }
-            WM_TIMER if debounce_timer == Some(message.wParam.0) => {
-                cancel_timer(&mut debounce_timer);
-                if let Some(remaining) =
-                    BADGE_MIN_SCAN_INTERVAL.checked_sub(last_scan.elapsed())
-                    && restart_timer(&mut debounce_timer, remaining)
-                {
-                    continue;
-                }
-                shared.scan_queued.store(false, Ordering::Release);
-                scan_and_publish(automation, shared);
-                last_scan = Instant::now();
-            }
-            BADGE_SHUTDOWN_MESSAGE | WM_QUIT => break,
-            _ => unsafe {
-                let _ = TranslateMessage(&raw const message);
-                DispatchMessageW(&raw const message);
-            },
-        }
+fn scan_and_publish(automation: &BadgeAutomation, shared: &SharedState) -> bool {
+    if !shared.running.load(Ordering::Acquire) {
+        return true;
     }
-    cancel_timer(&mut debounce_timer);
-}
-
-fn scan_and_publish(automation: &BadgeAutomation, shared: &SharedState) {
     let started = Instant::now();
-    let Ok(scan) = automation.snapshot() else {
-        METRICS.record_badge_scan(started.elapsed());
-        return;
+    let scan = match automation.snapshot() {
+        Ok(scan) => scan,
+        Err(error) => {
+            METRICS.record_badge_scan(started.elapsed());
+            crate::diagnostics::record_error("taskbar_badges.scan", &error);
+            return false;
+        }
     };
     let comparison_started = Instant::now();
-    let Ok(mut latest) = shared.latest.lock() else {
-        METRICS.record_badge_phases(
-            scan.enumeration,
-            scan.property_reads,
-            comparison_started.elapsed(),
-            scan.elements,
-            scan.supported_elements,
-            scan.provider_reads,
-        );
-        METRICS.record_badge_scan(started.elapsed());
-        return;
-    };
-    let changed = *latest != scan.sources;
-    if changed {
-        *latest = scan.sources;
-    }
-    drop(latest);
+    publish_sources(shared, scan.sources);
     METRICS.record_badge_phases(
         scan.enumeration,
         scan.property_reads,
@@ -323,11 +434,21 @@ fn scan_and_publish(automation: &BadgeAutomation, shared: &SharedState) {
         scan.provider_reads,
     );
     METRICS.record_badge_scan(started.elapsed());
+    true
+}
 
-    if !changed {
+fn publish_sources(shared: &SharedState, sources: Vec<NotificationSource>) {
+    if !shared.running.load(Ordering::Acquire) {
         return;
     }
-
+    let Ok(mut latest) = shared.latest.lock() else {
+        return;
+    };
+    if *latest == sources {
+        return;
+    }
+    *latest = sources;
+    drop(latest);
     if shared.running.load(Ordering::Acquire)
         && !shared.ui_wake_queued.swap(true, Ordering::AcqRel)
         && unsafe {
@@ -437,5 +558,38 @@ impl Drop for ComApartment {
         if self.uninitialize {
             unsafe { CoUninitialize() };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_terminal_worker_cannot_return_cached_notification_counts() {
+        let shared = Arc::new(SharedState {
+            latest: Mutex::new(vec![NotificationSource {
+                display_name: "Discord".into(),
+                app_user_model_id: "com.squirrel.Discord.Discord".into(),
+                package_family_name: String::new(),
+                count: 5,
+                count_is_lower_bound: false,
+            }]),
+            ui_thread: 0,
+            worker_thread: std::sync::atomic::AtomicU32::new(0),
+            ui_wake_queued: AtomicBool::new(false),
+            scan_queued: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+        });
+        let worker = thread::spawn(|| {});
+        let controller = TaskbarBadgeController {
+            shared,
+            worker: BackgroundWorker::new(worker, || {}),
+        };
+        assert!(!controller.is_running());
+        assert_eq!(
+            controller.snapshot().unwrap(),
+            Vec::<NotificationSource>::new()
+        );
     }
 }
