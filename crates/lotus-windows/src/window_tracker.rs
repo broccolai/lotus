@@ -33,6 +33,7 @@ use crate::{NativeError, WindowHandle};
 const MAX_RECONCILE_INTERVAL_MS: u32 = 30_000;
 const UI_WAKE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const STALE_TARGET_TOMBSTONE_LIFETIME: Duration = Duration::from_secs(2);
+const APPLICATION_FACTS_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const IDENTITY_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_millis(50),
     Duration::from_millis(250),
@@ -248,8 +249,13 @@ struct WorkerState {
     reconcile_timer: usize,
     last_ui_wake_attempt: Option<Instant>,
     process_cache: enumeration::ProcessMetadataCache,
-    application_facts: HashMap<TrackedWindowKey, WindowApplicationFacts>,
+    application_facts: HashMap<TrackedWindowKey, CachedApplicationFacts>,
     identity_stabilization: HashMap<TrackedWindowKey, IdentityStabilization>,
+}
+
+struct CachedApplicationFacts {
+    facts: WindowApplicationFacts,
+    refresh_at: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -689,14 +695,17 @@ impl WorkerState {
         self.identity_stabilization
             .retain(|key, _| windows.iter().any(|window| window.key() == *key));
 
-        let now = Instant::now();
         for window in windows {
             if !self.shared.running.load(AtomicOrdering::Acquire) {
                 break;
             }
             let key = window.key();
+            let now = Instant::now();
             let retry = self.identity_stabilization.get(&key).copied();
-            if self.application_facts.contains_key(&key)
+            if self
+                .application_facts
+                .get(&key)
+                .is_some_and(|cached| cached.refresh_at > now)
                 && retry.is_none_or(|stabilization| stabilization.retry_at > now)
             {
                 METRICS.record_window_identity_fact(true, Duration::ZERO);
@@ -716,7 +725,7 @@ impl WorkerState {
         let Some(facts) = self.application_facts.get(&window.key()) else {
             return;
         };
-        window.application_facts.clone_from(facts);
+        window.application_facts.clone_from(&facts.facts);
         window.application_facts.process_app_user_model_id = process_app_user_model_id;
     }
 
@@ -729,31 +738,27 @@ impl WorkerState {
         let process_app_user_model_id =
             window.application_facts.process_app_user_model_id.clone();
         let started = Instant::now();
-        let mut facts =
-            window_application_identity_in_apartment(window.id).unwrap_or_default();
+        let key = window.key();
+        let cached = self.application_facts.get(&key);
+        let is_initial = cached.is_none();
+        let mut facts = cached
+            .map(|cached| cached.facts.clone())
+            .unwrap_or_default();
+        if let Some(observation) = window_application_identity_in_apartment(window.id) {
+            observation.apply_to(&mut facts);
+        }
         facts.process_app_user_model_id = process_app_user_model_id;
         METRICS.record_window_identity_fact(false, started.elapsed());
 
-        let key = window.key();
-        if let Some(previous) = self.application_facts.get(&key) {
-            if facts.window_app_user_model_id.is_none() {
-                facts
-                    .window_app_user_model_id
-                    .clone_from(&previous.window_app_user_model_id);
-            }
-            if facts.relaunch.is_none() {
-                facts.relaunch.clone_from(&previous.relaunch);
-            }
-            if facts.display_name.is_none() {
-                facts.display_name.clone_from(&previous.display_name);
-            }
-            if facts.icon_resource.is_none() {
-                facts.icon_resource.clone_from(&previous.icon_resource);
-            }
-            facts.prevent_pinning |= previous.prevent_pinning;
-        }
         let stabilized = has_strong_window_identity(&facts);
-        self.application_facts.insert(key, facts.clone());
+        self.application_facts.insert(
+            key,
+            CachedApplicationFacts {
+                facts: facts.clone(),
+                // Schedule from completion: a slow provider must not create a retry spin.
+                refresh_at: Instant::now() + APPLICATION_FACTS_REFRESH_INTERVAL,
+            },
+        );
         window.application_facts = facts;
 
         match (stabilized, retry) {
@@ -768,10 +773,11 @@ impl WorkerState {
                     self.identity_stabilization.remove(&key);
                 }
             },
-            (false, None) => {
+            (false, None) if is_initial => {
                 self.identity_stabilization
                     .insert(key, IdentityStabilization::first(now));
             }
+            (false, None) => {}
         }
     }
 
@@ -866,6 +872,11 @@ impl WorkerState {
             .identity_stabilization
             .values()
             .map(|stabilization| stabilization.retry_at)
+            .chain(
+                self.application_facts
+                    .values()
+                    .map(|cached| cached.refresh_at),
+            )
             .min()
         else {
             return;

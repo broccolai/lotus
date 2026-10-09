@@ -5,6 +5,8 @@ use crate::window::TrackedWindowKey;
 
 mod candidates;
 pub use candidates::ApplicationCandidates;
+mod facts;
+pub use facts::{ObservedProperty, WindowApplicationFactsObservation};
 
 /// A normalized runtime application identity.  This deliberately keeps registered,
 /// launch, executable, and ephemeral identities distinct.
