@@ -1,6 +1,8 @@
 use std::sync::mpsc::Sender;
 
-use lotus_media::{MediaControls, MediaSnapshot, PlaybackState};
+use lotus_media::{
+    MediaControls, MediaSession, MediaSessionId, MediaSnapshot, PlaybackState,
+};
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
@@ -12,13 +14,14 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 use windows::core::Error as WindowsError;
 
 use super::worker::{RefreshCallback, publish_event};
-use super::{MediaCommand, MediaEvent};
+use super::{MediaCommand, MediaEvent, MediaSessionSnapshot};
 
 const MAX_ARTWORK_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(super) struct MediaWorker {
     manager: GlobalSystemMediaTransportControlsSessionManager,
     _manager_events: ManagerEvents,
+    session: Option<MediaSession<GlobalSystemMediaTransportControlsSession>>,
     session_events: Option<SessionEvents>,
     callback: RefreshCallback,
     // Fields drop in declaration order: unsubscribe and release COM objects first.
@@ -35,6 +38,7 @@ impl MediaWorker {
         Ok(Self {
             manager,
             _manager_events: manager_events,
+            session: None,
             session_events: None,
             callback,
             _apartment: apartment,
@@ -43,23 +47,39 @@ impl MediaWorker {
 
     pub(super) fn refresh(&mut self, owner_thread: u32, events: &Sender<MediaEvent>) {
         let session = self.manager.GetCurrentSession().ok();
-        let session_changed = self
-            .session_events
-            .as_ref()
-            .is_none_or(|bound| Some(&bound.session) != session.as_ref());
+        let session_changed =
+            self.session.as_ref().map(MediaSession::value) != session.as_ref();
 
         if session_changed {
-            self.session_events = session.as_ref().and_then(|session| {
-                SessionEvents::subscribe(session.clone(), self.callback.clone()).ok()
-            });
+            self.session_events = None;
+            self.session = session.and_then(MediaSession::new);
+        }
+        if self.session_events.is_none()
+            && let Some(session) = &self.session
+        {
+            self.session_events =
+                SessionEvents::subscribe(session.value().clone(), self.callback.clone())
+                    .ok();
         }
 
-        let snapshot = session.as_ref().and_then(read_snapshot);
+        let snapshot = self.session.as_ref().and_then(|session| {
+            read_snapshot(session.value()).map(|snapshot| MediaSessionSnapshot {
+                session: session.id(),
+                snapshot,
+            })
+        });
         publish_event(owner_thread, events, MediaEvent::Snapshot(snapshot));
     }
 
-    pub(super) fn execute(&self, command: MediaCommand) {
-        let Ok(session) = self.manager.GetCurrentSession() else {
+    pub(super) fn execute(&self, requested: MediaSessionId, command: MediaCommand) {
+        let Ok(current) = self.manager.GetCurrentSession() else {
+            return;
+        };
+        let Some(session) = self
+            .session
+            .as_ref()
+            .and_then(|session| session.resolve(requested, &current))
+        else {
             return;
         };
 

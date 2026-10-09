@@ -1,6 +1,6 @@
 use lotus_media::{MediaHitTarget, MediaModel, MediaWidgetAction};
 use lotus_windows::dialog::show_error;
-use lotus_windows::media::{MediaCommand, MediaController, MediaEvent};
+use lotus_windows::media::{MediaCommand, MediaController, MediaEvent, MediaSessionId};
 
 use crate::app::activation;
 use crate::app::dock::DockRuntime;
@@ -8,6 +8,7 @@ use crate::app::dock::DockRuntime;
 pub(super) struct MediaRuntime {
     controller: Option<MediaController>,
     model: MediaModel,
+    session: Option<MediaSessionId>,
 }
 
 impl MediaRuntime {
@@ -15,6 +16,7 @@ impl MediaRuntime {
         Self {
             controller: enabled.then(MediaController::start).and_then(Result::ok),
             model: MediaModel::default(),
+            session: None,
         }
     }
 
@@ -29,6 +31,7 @@ impl MediaRuntime {
             },
             (false, true) => {
                 self.controller = None;
+                self.session = None;
                 let _ = self.model.replace(None);
             }
             (true, true) | (false, false) => {}
@@ -43,9 +46,14 @@ impl MediaRuntime {
         for event in controller.drain_events() {
             match event {
                 MediaEvent::Snapshot(snapshot) => {
+                    let (session, snapshot) = snapshot.map_or((None, None), |observed| {
+                        (Some(observed.session), Some(observed.snapshot))
+                    });
+                    self.session = session;
                     changed |= self.model.replace(snapshot);
                 }
                 MediaEvent::Unavailable(_) => {
+                    self.session = None;
                     changed |= self.model.replace(None);
                 }
             }
@@ -113,8 +121,8 @@ impl MediaRuntime {
     }
 
     fn execute(&self, command: MediaCommand) {
-        if let Some(controller) = &self.controller {
-            let _ = controller.execute(command);
+        if let (Some(controller), Some(session)) = (&self.controller, self.session) {
+            let _ = controller.execute(session, command);
         }
     }
 }

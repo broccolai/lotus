@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod session;
+
 use lotus_ui::geometry::{DpiScale, PhysicalRect, physical_rect};
+pub use session::{MediaSession, MediaSessionId};
 
 const ARTWORK_DIPS: u32 = 40;
 const CONTROL_DIPS: u32 = 28;

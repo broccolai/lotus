@@ -7,12 +7,15 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
 use super::session::MediaWorker;
-use super::{MediaCommand, MediaEvent};
+use super::{MediaCommand, MediaEvent, MediaSessionId};
 use crate::messages::MEDIA_WAKE as MEDIA_WAKE_MESSAGE;
 
 pub(super) enum WorkerCommand {
     Refresh,
-    Execute(MediaCommand),
+    Execute {
+        session: MediaSessionId,
+        command: MediaCommand,
+    },
     Shutdown,
 }
 
@@ -45,7 +48,7 @@ pub(super) fn run_worker(
                 refresh_pending.store(false, Ordering::Release);
                 media.refresh(owner_thread, events);
             }
-            WorkerCommand::Execute(command) => media.execute(command),
+            WorkerCommand::Execute { session, command } => media.execute(session, command),
             WorkerCommand::Shutdown => break,
         }
     }

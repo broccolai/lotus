@@ -7,6 +7,7 @@ use std::thread;
 pub use lotus_assets::{
     CustomImageError as MediaArtworkError, decode_media_artwork as decode_artwork,
 };
+pub use lotus_media::MediaSessionId;
 use lotus_media::MediaSnapshot;
 use thiserror::Error;
 
@@ -23,8 +24,14 @@ pub enum MediaCommand {
 }
 
 #[derive(Debug)]
+pub struct MediaSessionSnapshot {
+    pub session: MediaSessionId,
+    pub snapshot: MediaSnapshot,
+}
+
+#[derive(Debug)]
 pub enum MediaEvent {
-    Snapshot(Option<MediaSnapshot>),
+    Snapshot(Option<MediaSessionSnapshot>),
     Unavailable(String),
 }
 
@@ -69,9 +76,13 @@ impl MediaController {
         })
     }
 
-    pub fn execute(&self, command: MediaCommand) -> Result<(), MediaControllerError> {
+    pub fn execute(
+        &self,
+        session: MediaSessionId,
+        command: MediaCommand,
+    ) -> Result<(), MediaControllerError> {
         self.commands
-            .send(WorkerCommand::Execute(command))
+            .send(WorkerCommand::Execute { session, command })
             .map_err(|_| MediaControllerError::Disconnected)
     }
 
