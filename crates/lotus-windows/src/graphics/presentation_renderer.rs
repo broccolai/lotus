@@ -27,7 +27,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteFactory6, IDWriteFontCollection1, IDWriteTextFormat,
+    IDWriteFactory, IDWriteFactory6, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGISurface, IDXGISwapChain1};
 use windows::core::{Error as WindowsError, Interface, PCWSTR, w};
@@ -58,8 +58,6 @@ pub(super) struct PresentationRenderer {
     target: Option<ID2D1Bitmap1>,
     write_factory: IDWriteFactory,
     write_factory6: IDWriteFactory6,
-    _bundled_fonts: BundledFontCollection,
-    brand_collection: IDWriteFontCollection1,
     modern_symbol_font: bool,
     interface_font: InterfaceFont,
     interface_font_name: String,
@@ -69,6 +67,8 @@ pub(super) struct PresentationRenderer {
     assets: EmbeddedIconCache,
     embedded: BoundedResourceCache<EmbeddedKey, ID2D1Bitmap1>,
     rasters: BoundedResourceCache<(lotus_ui::icon::RasterIconId, u32, u32), ID2D1Bitmap1>,
+    // Text formats must release before the font collection unregisters its loader.
+    bundled_fonts: BundledFontCollection,
 }
 
 impl PresentationRenderer {
@@ -86,7 +86,6 @@ impl PresentationRenderer {
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         let write_factory6: IDWriteFactory6 = write_factory.cast()?;
         let bundled_fonts = BundledFontCollection::create(&write_factory6)?;
-        let brand_collection = bundled_fonts.collection().clone();
         let modern_symbol_font =
             system_font_family_exists(&write_factory, w!("Segoe Fluent Icons"))?;
         let default_interface_font_name =
@@ -98,8 +97,6 @@ impl PresentationRenderer {
             target: None,
             write_factory,
             write_factory6,
-            _bundled_fonts: bundled_fonts,
-            brand_collection,
             modern_symbol_font,
             interface_font: InterfaceFont::Segoe,
             interface_font_name: default_interface_font_name.clone(),
@@ -115,6 +112,7 @@ impl PresentationRenderer {
                 CacheClass::D2dRasterBitmaps,
                 BITMAP_CACHE_BYTES,
             ),
+            bundled_fonts,
         };
         renderer.attach_target(swap_chain)?;
         Ok(renderer)
@@ -552,7 +550,7 @@ impl PresentationRenderer {
         let format = unsafe {
             self.write_factory6.CreateTextFormat(
                 w!("Fraunces"),
-                &self.brand_collection,
+                self.bundled_fonts.collection(),
                 &axes,
                 style.size,
                 w!("en-us"),
