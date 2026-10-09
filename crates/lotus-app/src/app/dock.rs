@@ -275,6 +275,7 @@ impl DockRuntime {
     ) -> Result<MonitorReplicaInput, AppError> {
         let mut scene = Self::configured_scene(target.dpi, settings, metrics(settings)?)
             .ok_or(AppError::InvalidScene)?;
+        scene.set_mascot(self.mascot.icon());
         scene.replace_status_items(docked_status_items(settings, target.owner));
         if settings.show_media_controls && settings.media_zone == settings.dock_zone {
             scene.replace_media(self.media.clone());
@@ -438,7 +439,7 @@ impl DockRuntime {
 
     fn reset_mascot_animation(&mut self) {
         self.mascot = Mascot::load(self.model.settings().mascot_image_path.as_deref());
-        self.scene.set_mascot(self.mascot.initial_icon());
+        self.scene.set_mascot(self.mascot.icon());
     }
 
     fn media_item(&mut self, snapshot: &MediaSnapshot) -> MediaItem {

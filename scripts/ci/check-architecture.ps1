@@ -20,10 +20,11 @@ finally {
 
 $allowedLotusDependencies = [ordered]@{
     'lotus-app' = @(
-        'lotus-core', 'lotus-dock', 'lotus-media', 'lotus-search', 'lotus-settings',
+        'lotus-assets', 'lotus-core', 'lotus-dock', 'lotus-media', 'lotus-search', 'lotus-settings',
         'lotus-switcher', 'lotus-ui', 'lotus-windows'
     )
     'lotus-core' = @()
+    'lotus-assets' = @('lotus-ui')
     'lotus-dock' = @('lotus-core', 'lotus-media', 'lotus-ui')
     'lotus-explorer-bridge' = @()
     'lotus-media' = @('lotus-ui')
@@ -37,7 +38,7 @@ $allowedLotusDependencies = [ordered]@{
     'lotus-update' = @('lotus-core')
     # Transitional adapter edges: lotus-windows currently hosts renderer and native adapters.
     'lotus-windows' = @(
-        'lotus-core', 'lotus-dock', 'lotus-media', 'lotus-shell-bridge',
+        'lotus-assets', 'lotus-core', 'lotus-dock', 'lotus-media', 'lotus-shell-bridge',
         'lotus-switcher', 'lotus-ui', 'lotus-update'
     )
 }

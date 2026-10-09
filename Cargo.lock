@@ -538,6 +538,7 @@ name = "lotus-app"
 version = "1.2.0"
 dependencies = [
  "atomic-write-file",
+ "lotus-assets",
  "lotus-core",
  "lotus-dock",
  "lotus-media",
@@ -548,6 +549,18 @@ dependencies = [
  "lotus-windows",
  "thiserror",
  "winresource",
+]
+
+[[package]]
+name = "lotus-assets"
+version = "1.2.0"
+dependencies = [
+ "atomic-write-file",
+ "gif",
+ "image",
+ "lotus-ui",
+ "sha2",
+ "thiserror",
 ]
 
 [[package]]
@@ -659,6 +672,7 @@ version = "1.2.0"
 dependencies = [
  "atomic-write-file",
  "image",
+ "lotus-assets",
  "lotus-core",
  "lotus-dock",
  "lotus-media",

@@ -46,23 +46,23 @@ pub(in crate::app) fn choose_mascot_image(
     scene: &mut SettingsScene,
 ) -> MascotImageOutcome {
     match lotus_windows::image_picker::choose_image(owner) {
-        Ok(Some(path)) => match lotus_windows::custom_image::import_custom_image(
-            &path,
-            settings_directory,
-        ) {
-            Ok(stored) => {
-                scene.set_mascot_image_path(Some(stored.to_string_lossy().into_owned()));
-                MascotImageOutcome::Updated
+        Ok(Some(path)) => {
+            match lotus_assets::import_custom_image(&path, settings_directory) {
+                Ok(stored) => {
+                    scene
+                        .set_mascot_image_path(Some(stored.to_string_lossy().into_owned()));
+                    MascotImageOutcome::Updated
+                }
+                Err(error) => {
+                    show_error(
+                        owner,
+                        "Lotus Settings",
+                        &format!("Lotus could not use that image.\n\n{error}"),
+                    );
+                    MascotImageOutcome::Unchanged
+                }
             }
-            Err(error) => {
-                show_error(
-                    owner,
-                    "Lotus Settings",
-                    &format!("Lotus could not use that image.\n\n{error}"),
-                );
-                MascotImageOutcome::Unchanged
-            }
-        },
+        }
         Ok(None) => MascotImageOutcome::Unchanged,
         Err(error) => {
             show_error(
@@ -92,10 +92,7 @@ pub(in crate::app) fn choose_application_icon(
 
     match lotus_windows::image_picker::choose_image(owner) {
         Ok(Some(path)) => {
-            match lotus_windows::custom_image::import_application_icon(
-                &path,
-                settings_directory,
-            ) {
+            match lotus_assets::import_application_icon(&path, settings_directory) {
                 Ok(stored) => {
                     scene.set_application_icon_override(ApplicationIconOverride {
                         id: record.id,
