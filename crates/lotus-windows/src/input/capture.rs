@@ -130,6 +130,7 @@ pub(super) fn input_thread(
         }
     }
 
+    shared.stopping.store(true, Ordering::Release);
     let _ = health::enter_fail_open(&shared, InputFailOpenReason::Shutdown);
     let _ = health::request_cleanup(&shared);
     health::cleanup_input_state();

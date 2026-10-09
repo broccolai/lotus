@@ -81,6 +81,10 @@ pub(super) fn cleanup_is_complete(shared: &Shared) -> bool {
 }
 
 pub(super) fn try_recover_from_fail_open(shared: &Shared) {
+    if shared.stopping.load(Ordering::Acquire) {
+        shared.healthy_heartbeats.store(0, Ordering::Release);
+        return;
+    }
     let _decision = lock_decision(shared);
     let requested = shared.cleanup_requested_epoch.load(Ordering::Acquire);
     let completed = shared.cleanup_completed_epoch.load(Ordering::Acquire);
@@ -97,7 +101,9 @@ pub(super) fn try_recover_from_fail_open(shared: &Shared) {
         }
         if shared.healthy_heartbeats.fetch_add(1, Ordering::AcqRel) >= 2 {
             shared.fail_open.store(false, Ordering::Release);
-            if shared.cleanup_requested_epoch.load(Ordering::Acquire) == completed {
+            if !shared.stopping.load(Ordering::Acquire)
+                && shared.cleanup_requested_epoch.load(Ordering::Acquire) == completed
+            {
                 request_pressed_key_resync(shared);
             } else {
                 shared.fail_open.store(true, Ordering::Release);

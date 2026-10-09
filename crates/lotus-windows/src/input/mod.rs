@@ -141,6 +141,9 @@ impl InputController {
     }
 
     pub fn heartbeat(&self) {
+        if !self.worker_is_running() {
+            return;
+        }
         self.shared
             .heartbeat
             .store(health::tick_count(), Ordering::Release);
@@ -159,7 +162,15 @@ impl InputController {
     }
 
     pub fn is_healthy(&self) -> bool {
-        !self.shared.fail_open.load(Ordering::Acquire)
+        self.worker_is_running() && !self.shared.fail_open.load(Ordering::Acquire)
+    }
+
+    fn worker_is_running(&self) -> bool {
+        !self.shared.stopping.load(Ordering::Acquire)
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|worker| !worker.is_finished())
     }
 
     fn take_cancelled_sequence(&self) -> Option<u64> {
