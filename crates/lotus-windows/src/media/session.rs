@@ -1,7 +1,6 @@
-use std::sync::mpsc::Sender;
-
 use lotus_media::{
-    MediaControls, MediaRefresh, MediaSession, MediaSessionId, MediaSnapshot, PlaybackState,
+    MediaControls, MediaMailbox, MediaRefresh, MediaSession, MediaSessionId, MediaSnapshot,
+    MediaWorkerState, PlaybackState,
 };
 use lotus_ui::icon::RasterIcon;
 use windows::Foundation::TypedEventHandler;
@@ -55,7 +54,8 @@ impl MediaWorker {
         &mut self,
         refresh: MediaRefresh,
         owner_thread: u32,
-        events: &Sender<MediaEvent>,
+        mailbox: &MediaMailbox,
+        state: MediaWorkerState,
     ) {
         let session = self.manager.GetCurrentSession().ok();
         let session_changed =
@@ -93,7 +93,7 @@ impl MediaWorker {
                 })
             },
         );
-        publish_event(owner_thread, events, MediaEvent::Snapshot(snapshot));
+        publish_event(owner_thread, mailbox, state, MediaEvent::Snapshot(snapshot));
     }
 
     pub(super) fn execute(&self, requested: MediaSessionId, command: MediaCommand) {

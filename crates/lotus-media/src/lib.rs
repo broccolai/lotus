@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod mailbox;
 mod refresh;
 mod session;
 
 use lotus_ui::geometry::{DpiScale, PhysicalRect, physical_rect};
 use lotus_ui::icon::RasterIcon;
+pub use mailbox::{MediaEvent, MediaMailbox, MediaSessionSnapshot, MediaWorkerState};
 pub use refresh::{MediaRefresh, MediaRefreshRequests};
 pub use session::{MediaSession, MediaSessionId};
 

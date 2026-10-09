@@ -7,41 +7,59 @@ use crate::app::dock::DockRuntime;
 
 pub(super) struct MediaRuntime {
     controller: Option<MediaController>,
+    enabled: bool,
     model: MediaModel,
     session: Option<MediaSessionId>,
 }
 
 impl MediaRuntime {
     pub(super) fn new(enabled: bool) -> Self {
-        Self {
-            controller: enabled.then(MediaController::start).and_then(Result::ok),
+        let mut runtime = Self {
+            controller: None,
+            enabled: false,
             model: MediaModel::default(),
             session: None,
-        }
+        };
+        runtime.set_enabled(enabled);
+        runtime
     }
 
     pub(super) fn set_enabled(&mut self, enabled: bool) {
-        match (enabled, self.controller.is_some()) {
-            (true, false) => match MediaController::start() {
+        self.enabled = enabled;
+        if enabled
+            && self
+                .controller
+                .as_ref()
+                .is_none_or(|controller| !controller.is_running())
+        {
+            match MediaController::start() {
                 Ok(controller) => self.controller = Some(controller),
                 Err(error) => {
                     lotus_windows::diagnostics::record_error("media.enable", &error);
                     self.controller = None;
                 }
-            },
-            (false, true) => {
-                self.controller = None;
-                self.session = None;
-                let _ = self.model.replace(None);
             }
-            (true, true) | (false, false) => {}
+        } else if let Some(controller) = &self.controller {
+            controller.set_enabled(enabled);
+        }
+        if !enabled {
+            self.session = None;
+            let _ = self.model.replace(None);
         }
     }
 
     pub(super) fn drain(&mut self, dock: &mut DockRuntime) -> bool {
+        if !self.enabled {
+            return dock.replace_media(None);
+        }
         let Some(controller) = &self.controller else {
             return dock.replace_media(None);
         };
+        if !controller.is_running() {
+            self.session = None;
+            let _ = self.model.replace(None);
+            return dock.replace_media(None);
+        }
         let mut changed = false;
         for event in controller.drain_events() {
             match event {
@@ -53,7 +71,11 @@ impl MediaRuntime {
                     self.session = session;
                     changed |= self.model.replace(snapshot);
                 }
-                MediaEvent::Unavailable(_) => {
+                MediaEvent::Unavailable(error) => {
+                    lotus_windows::diagnostics::record_diagnostic(
+                        "media.unavailable",
+                        &error,
+                    );
                     changed |= self.session.take().is_some();
                     changed |= self.model.replace(None);
                 }
@@ -122,8 +144,10 @@ impl MediaRuntime {
     }
 
     fn execute(&self, command: MediaCommand) {
-        if let (Some(controller), Some(session)) = (&self.controller, self.session) {
-            let _ = controller.execute(session, command);
+        if let (Some(controller), Some(session)) = (&self.controller, self.session)
+            && let Err(error) = controller.execute(session, command)
+        {
+            lotus_windows::diagnostics::record_error("media.command", &error);
         }
     }
 }
