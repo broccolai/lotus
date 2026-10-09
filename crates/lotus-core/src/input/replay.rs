@@ -1,4 +1,4 @@
-use super::{AltFallback, AltKey, PressedKeys, Transition, key};
+use super::{AltFallback, AltKey, KeyEvent, PressedKeys, Transition, key};
 
 /// Maximum number of events delivered before yielding to the input message loop.
 pub const REPLAY_BATCH_CAPACITY: usize = 16;
@@ -20,6 +20,7 @@ pub struct AltTabReplay {
     physical: PressedKeys,
     owned_alt: Option<u16>,
     owned_shift: Option<u16>,
+    released_alt: u8,
     released_shift: u8,
     tab_down: bool,
     session_started: bool,
@@ -40,6 +41,7 @@ impl AltTabReplay {
             physical,
             owned_alt: None,
             owned_shift: None,
+            released_alt: 0,
             released_shift: 0,
             tab_down: false,
             session_started: false,
@@ -51,6 +53,7 @@ impl AltTabReplay {
     /// events must be excluded from this snapshot by the native adapter.
     pub fn refresh_modifiers(&mut self, physical: PressedKeys) {
         self.physical = physical;
+        self.released_alt &= alt_mask(physical);
         self.released_shift &= self.physical.shift_mask();
         if self.owned_alt.is_some_and(|key| physical.is_down(key)) {
             self.owned_alt = None;
@@ -65,6 +68,25 @@ impl AltTabReplay {
             // The physical release committed the native session. Further Tab
             // presses would be delivered to the foreground application.
             self.remaining = 0;
+        }
+    }
+
+    /// Observe every physical transition, including release/repress pairs whose
+    /// final held-key snapshot is unchanged. Own injected events are ignored.
+    pub fn observe_key(&mut self, event: KeyEvent) {
+        if !event.self_injected {
+            let mut physical = self.physical;
+            physical.set(event.key, event.transition == Transition::Down);
+            self.refresh_modifiers(physical);
+        }
+    }
+
+    /// Freeze the submitted events while the native call can reenter the hook.
+    pub fn begin_batch(self) -> AltTabReplayBatch {
+        AltTabReplayBatch {
+            keys: self.pending_keys(),
+            observed: 0,
+            replay: self,
         }
     }
 
@@ -99,6 +121,7 @@ impl AltTabReplay {
             && !self.tab_down
             && self.owned_alt.is_none()
             && self.owned_shift.is_none()
+            && self.released_alt == 0
             && self.released_shift == 0
     }
 
@@ -107,8 +130,13 @@ impl AltTabReplay {
     pub fn abort_keys(&self, physical: PressedKeys) -> ReplayBatch {
         let mut cancelled = *self;
         cancelled.refresh_modifiers(physical);
-        cancelled.remaining = 0;
+        cancelled.cancel();
         cancelled.pending_keys()
+    }
+
+    /// Keep only modifier and partially delivered Tab cleanup work.
+    pub const fn cancel(&mut self) {
+        self.remaining = 0;
     }
 
     fn apply(&mut self, event: ReplayKey) {
@@ -122,7 +150,23 @@ impl AltTabReplay {
                 }
             }
             key::LEFT_ALT | key::RIGHT_ALT => {
-                self.owned_alt = down.then_some(event.key);
+                let bit = if event.key == key::LEFT_ALT {
+                    1
+                } else {
+                    2
+                };
+                if down {
+                    self.released_alt &= !bit;
+                    self.owned_alt =
+                        (!self.physical.is_down(event.key)).then_some(event.key);
+                } else {
+                    if self.owned_alt == Some(event.key) {
+                        self.owned_alt = None;
+                    }
+                    if self.physical.is_down(event.key) {
+                        self.released_alt |= bit;
+                    }
+                }
             }
             key::LEFT_SHIFT | key::RIGHT_SHIFT => {
                 let bit = if event.key == key::LEFT_SHIFT {
@@ -146,6 +190,50 @@ impl AltTabReplay {
             }
             _ => {}
         }
+    }
+}
+
+/// An immutable submission and its ordered hook observations. A physical press
+/// can transfer ownership without changing which events `SendInput` submitted.
+pub struct AltTabReplayBatch {
+    keys: ReplayBatch,
+    observed: usize,
+    replay: AltTabReplay,
+}
+
+impl AltTabReplayBatch {
+    pub const fn keys(&self) -> &ReplayBatch {
+        &self.keys
+    }
+
+    pub fn observe_key(&mut self, event: KeyEvent) {
+        if event.self_injected {
+            let injected = ReplayKey {
+                key: event.key,
+                transition: event.transition,
+            };
+            if self.keys.get(self.observed).copied().flatten() == Some(injected) {
+                self.replay.apply(injected);
+                self.observed += 1;
+            }
+        } else {
+            self.replay.observe_key(event);
+        }
+    }
+
+    /// Complete the actual submitted prefix, never a newly generated batch.
+    /// Observed injected events have already been applied in physical-input order.
+    pub fn finish(mut self, delivered: usize) -> AltTabReplay {
+        for event in self
+            .keys
+            .into_iter()
+            .take(delivered)
+            .skip(self.observed)
+            .flatten()
+        {
+            self.replay.apply(event);
+        }
+        self.replay
     }
 }
 
@@ -206,9 +294,23 @@ impl BatchBuilder {
                 self.push(key, Transition::Down);
             }
         }
+        for (bit, key) in alt_keys() {
+            if self.state.released_alt & bit != 0 {
+                self.push(key, Transition::Down);
+            }
+        }
     }
 }
 
 const fn shift_keys() -> [(u8, u16); 2] {
     [(1, key::LEFT_SHIFT), (2, key::RIGHT_SHIFT)]
+}
+
+const fn alt_keys() -> [(u8, u16); 2] {
+    [(1, key::LEFT_ALT), (2, key::RIGHT_ALT)]
+}
+
+fn alt_mask(physical: PressedKeys) -> u8 {
+    u8::from(physical.is_down(key::LEFT_ALT))
+        | (u8::from(physical.is_down(key::RIGHT_ALT)) << 1)
 }

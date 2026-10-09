@@ -34,12 +34,14 @@ pub(super) fn flush_alt_tab_fallback() -> bool {
         };
         let shared = std::sync::Arc::clone(&state.shared);
         let requested = shared.cleanup_requested_epoch.load(Ordering::Acquire);
-        let Some(replay) = state.alt_fallback.as_mut() else {
+        let Some(mut replay) = state.alt_fallback.take() else {
             health::mark_cleanup_complete(&shared, requested);
             return true;
         };
         replay.refresh_modifiers(state.sequence.pressed_keys());
-        let keys = replay.pending_keys();
+        let delivery = replay.begin_batch();
+        let keys = *delivery.keys();
+        state.alt_delivery = Some(delivery);
         // SendInput can reenter the hook; never hold the thread-local borrow across it.
         drop(borrowed);
         let expected = keys.iter().flatten().count();
@@ -48,48 +50,55 @@ pub(super) fn flush_alt_tab_fallback() -> bool {
         let Some(state) = borrowed.as_mut() else {
             return false;
         };
-        let Some(replay) = state.alt_fallback.as_mut() else {
+        let Some(delivery) = state.alt_delivery.take() else {
             return false;
         };
-        replay.acknowledge(delivered);
+        let replay = delivery.finish(delivered);
         if replay.is_complete() {
-            state.alt_fallback = None;
             health::mark_cleanup_complete(&shared, requested);
-        } else if delivered < expected {
-            METRICS.record_input_replay_failure();
-            let _ = health::enter_fail_open(&shared, InputFailOpenReason::WakeFailure);
-        } else if !shared.stopping.load(Ordering::Acquire) {
-            // A bounded batch yields to the hook's message loop. If posting fails,
-            // the watchdog will schedule another attempt while cleanup is pending.
-            let _ = queue_alt_tab_fallback(shared.worker_thread.load(Ordering::Acquire));
+        } else {
+            state.alt_fallback = Some(replay);
+            if delivered < expected {
+                METRICS.record_input_replay_failure();
+                let _ = health::enter_fail_open(&shared, InputFailOpenReason::WakeFailure);
+            } else if !shared.stopping.load(Ordering::Acquire) {
+                // A bounded batch yields to the hook's message loop. If posting fails,
+                // the watchdog will schedule another attempt while cleanup is pending.
+                let _ =
+                    queue_alt_tab_fallback(shared.worker_thread.load(Ordering::Acquire));
+            }
         }
         delivered == expected
     })
 }
 
 pub(super) fn abort_alt_tab_fallback() {
-    let keys = HOOK_STATE.with(|slot| {
+    HOOK_STATE.with(|slot| {
         let mut borrowed = slot.borrow_mut();
-        let state = borrowed.as_mut()?;
-        let replay = state.alt_fallback.take()?;
-        Some(replay.abort_keys(state.sequence.pressed_keys()))
+        if let Some(state) = borrowed.as_mut()
+            && let Some(replay) = &mut state.alt_fallback
+        {
+            replay.cancel();
+        }
     });
-    if let Some(keys) = keys {
-        let expected = keys.iter().flatten().count();
-        let delivered = send_keys(&keys);
-        if delivered < expected {
-            // Teardown is bounded even if input injection is blocked. Retry only
-            // the remaining releases, never the already completed window cycles.
-            let remaining = keys.into_iter().flatten().skip(delivered);
-            let mut keys = [None; REPLAY_BATCH_CAPACITY];
-            for (slot, key) in keys.iter_mut().zip(remaining) {
-                *slot = Some(key);
-            }
-            if send_keys(&keys) < expected - delivered {
-                METRICS.record_input_replay_failure();
-            }
+    // Teardown is bounded even if injection is blocked. Each attempt still
+    // observes physical input and acknowledges only its actual cleanup prefix.
+    for _ in 0..2 {
+        let _ = flush_alt_tab_fallback();
+        if HOOK_STATE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_none_or(|state| state.alt_fallback.is_none())
+        }) {
+            return;
         }
     }
+    HOOK_STATE.with(|slot| {
+        if let Some(state) = slot.borrow_mut().as_mut() {
+            state.alt_fallback = None;
+        }
+    });
+    METRICS.record_input_replay_failure();
 }
 
 fn send_keys(keys: &[Option<ReplayKey>]) -> usize {

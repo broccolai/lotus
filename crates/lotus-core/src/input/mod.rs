@@ -4,7 +4,7 @@ mod replay;
 mod sequence;
 mod text;
 
-pub use replay::{AltTabReplay, REPLAY_BATCH_CAPACITY, ReplayKey};
+pub use replay::{AltTabReplay, AltTabReplayBatch, REPLAY_BATCH_CAPACITY, ReplayKey};
 pub use sequence::{
     AltFallback, HookDecision, InputSequence, KeyEvent, PressedKeys, SequenceEffect,
     Transition, is_physical_keyboard_key,

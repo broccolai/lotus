@@ -149,10 +149,14 @@ fn heartbeat_stale_shared() -> bool {
 pub(super) fn resync_pressed_keys_if_requested() {
     let requested = HOOK_STATE.with(|slot| {
         slot.borrow().as_ref().is_some_and(|state| {
-            state
-                .shared
-                .pressed_resync_requested
-                .swap(false, Ordering::AcqRel)
+            // GetAsyncKeyState also reports our synthetic holds. Wait for their
+            // retirement before replacing the hook's physical-key ledger.
+            state.alt_fallback.is_none()
+                && state.alt_delivery.is_none()
+                && state
+                    .shared
+                    .pressed_resync_requested
+                    .swap(false, Ordering::AcqRel)
         })
     });
     if requested {

@@ -42,6 +42,7 @@ pub(super) struct HookState {
     pub(super) shared: Arc<Shared>,
     pub(super) ui_thread: u32,
     pub(super) alt_fallback: Option<lotus_core::input::AltTabReplay>,
+    pub(super) alt_delivery: Option<lotus_core::input::AltTabReplayBatch>,
 }
 
 struct OwnedHook(HHOOK);
@@ -102,6 +103,7 @@ pub(super) fn input_thread(
             shared: Arc::clone(shared),
             ui_thread,
             alt_fallback: None,
+            alt_delivery: None,
         });
     });
     let watchdog = unsafe { SetTimer(None, 0, HEARTBEAT_INTERVAL_MS, None) };
@@ -249,6 +251,11 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
         let Some(state) = borrowed.as_mut() else {
             return HookOutcome::Pass;
         };
+        if let Some(delivery) = &mut state.alt_delivery {
+            delivery.observe_key(event);
+        } else if let Some(replay) = &mut state.alt_fallback {
+            replay.observe_key(event);
+        }
         if state.shared.fail_open.load(Ordering::Acquire)
             || health::heartbeat_stale(&state.shared)
         {

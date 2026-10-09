@@ -346,3 +346,146 @@ fn every_partial_delivery_size_preserves_native_cycles_and_restores_modifiers() 
         }
     }
 }
+
+fn physical(key: u16, transition: Transition) -> lotus_core::input::KeyEvent {
+    lotus_core::input::KeyEvent {
+        key,
+        transition,
+        self_injected: false,
+    }
+}
+
+fn injected(event: ReplayKey) -> lotus_core::input::KeyEvent {
+    lotus_core::input::KeyEvent {
+        key: event.key,
+        transition: event.transition,
+        self_injected: true,
+    }
+}
+
+#[test]
+fn an_alt_release_and_repress_between_batches_does_not_resume_the_committed_session() {
+    let mut replay = replay(20, true, 0);
+    replay.acknowledge(16);
+    replay.observe_key(physical(key::LEFT_ALT, Transition::Up));
+    replay.observe_key(physical(key::LEFT_ALT, Transition::Down));
+    replay.refresh_modifiers(pressed([key::LEFT_ALT]));
+    assert!(replay.is_complete());
+    assert_eq!(drain(replay), []);
+}
+
+#[test]
+fn a_fresh_shift_press_is_released_again_for_forward_cycles() {
+    let mut replay = replay(20, true, 1);
+    replay.acknowledge(3); // Shift up, Tab down/up.
+    replay.observe_key(physical(key::LEFT_SHIFT, Transition::Up));
+    replay.observe_key(physical(key::LEFT_SHIFT, Transition::Down));
+    replay.refresh_modifiers(pressed([key::LEFT_ALT, key::LEFT_SHIFT]));
+    assert_eq!(
+        replay.pending_keys()[0],
+        Some(ReplayKey {
+            key: key::LEFT_SHIFT,
+            transition: Transition::Up
+        })
+    );
+}
+
+#[test]
+fn physical_takeover_and_release_during_delivery_do_not_regenerate_the_acknowledged_prefix()
+{
+    let mut delivery = replay(20, false, 0).begin_batch();
+    let submitted = *delivery.keys();
+    for event in submitted.into_iter().flatten().take(3) {
+        delivery.observe_key(injected(event));
+    }
+    delivery.observe_key(physical(key::LEFT_ALT, Transition::Down));
+    delivery.observe_key(physical(key::LEFT_ALT, Transition::Up));
+    delivery.observe_key(physical(key::LEFT_ALT, Transition::Down));
+    assert_eq!(delivery.keys(), &submitted);
+    let replay = delivery.finish(3);
+    assert!(replay.is_complete());
+    assert_eq!(drain(replay), []);
+}
+
+#[test]
+fn a_physical_press_before_injection_is_restored_after_an_already_submitted_release() {
+    let mut delivery = replay(1, false, 0).begin_batch();
+    delivery.observe_key(physical(key::LEFT_ALT, Transition::Down));
+    let submitted = *delivery.keys();
+    for event in submitted.into_iter().flatten() {
+        delivery.observe_key(injected(event));
+    }
+    let replay = delivery.finish(4);
+    assert_eq!(
+        drain(replay),
+        [ReplayKey {
+            key: key::LEFT_ALT,
+            transition: Transition::Down
+        }]
+    );
+}
+
+#[test]
+fn a_physical_release_does_not_restore_a_modifier_after_an_in_flight_synthetic_release() {
+    let mut delivery = replay(1, false, 0).begin_batch();
+    delivery.observe_key(physical(key::LEFT_ALT, Transition::Down));
+    for event in (*delivery.keys()).into_iter().flatten() {
+        delivery.observe_key(injected(event));
+    }
+    delivery.observe_key(physical(key::LEFT_ALT, Transition::Up));
+    assert!(delivery.finish(4).is_complete());
+}
+
+#[test]
+fn physical_shift_takeover_during_partial_delivery_survives_cleanup() {
+    let mut delivery = replay(-20, false, 0).begin_batch();
+    for event in (*delivery.keys()).into_iter().flatten().take(4) {
+        delivery.observe_key(injected(event));
+    }
+    delivery.observe_key(physical(key::LEFT_SHIFT, Transition::Down));
+    let replay = delivery.finish(4);
+    let cleanup = replay
+        .abort_keys(pressed([key::LEFT_SHIFT]))
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cleanup,
+        [ReplayKey {
+            key: key::LEFT_ALT,
+            transition: Transition::Up
+        }]
+    );
+}
+
+#[test]
+fn hook_observations_and_api_delivery_counts_acknowledge_each_prefix_once() {
+    for steps in [-20, -3, 0, 3, 20] {
+        for delivered in 0..=REPLAY_BATCH_CAPACITY {
+            for observed in 0..=delivered {
+                let replay = replay(steps, false, 0);
+                let mut expected = replay;
+                expected.acknowledge(delivered);
+                let mut delivery = replay.begin_batch();
+                for event in (*delivery.keys()).into_iter().flatten().take(observed) {
+                    delivery.observe_key(injected(event));
+                }
+                assert_eq!(drain(delivery.finish(delivered)), drain(expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn unrelated_own_injection_does_not_advance_the_submitted_batch() {
+    let mut delivery = replay(2, false, 0).begin_batch();
+    delivery.observe_key(injected(ReplayKey {
+        key: 0xE8,
+        transition: Transition::Down,
+    }));
+    delivery.observe_key(injected(ReplayKey {
+        key: 0xE8,
+        transition: Transition::Up,
+    }));
+    assert_eq!(drain(delivery.finish(0)), drain(replay(2, false, 0)));
+}
