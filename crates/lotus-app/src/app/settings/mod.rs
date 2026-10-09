@@ -107,6 +107,7 @@ impl SettingsRuntime {
         self.dragging_slider = None;
         self.dragging_scrollbar = None;
         self.pointer_capture = None;
+        self.clear_icon_caches();
         self.surface.hide();
     }
 
@@ -311,6 +312,7 @@ impl SettingsRuntime {
         if let Some(grab_offset) = self.dragging_scrollbar {
             if self.scene.set_scrollbar_from_pointer(y, grab_offset) {
                 self.invalidate();
+                return Some(SettingsAction::Changed);
             }
             return None;
         }
@@ -354,7 +356,7 @@ impl SettingsRuntime {
             self.pointer_capture = None;
             self.invalidate();
             METRICS.record_layout(LayoutOperation::SettingsPointer, started.elapsed());
-            return None;
+            return Some(SettingsAction::Changed);
         }
         self.dragging_slider = self.scene.slider_at(x, y);
         self.pointer_capture = self
@@ -470,6 +472,8 @@ impl SettingsRuntime {
     pub(in crate::app) fn clear_icon_caches(&mut self) {
         self.hydrated_icons.clear();
         self.expected_icons.clear();
+        let _ = self.scene.retain_application_icons(&[]);
+        self.icon_hydrator.request_settings(Vec::new());
         self.icon_settings_revision = self.icon_settings_revision.wrapping_add(1);
     }
 

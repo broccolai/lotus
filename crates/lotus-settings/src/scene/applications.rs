@@ -65,6 +65,43 @@ impl SettingsScene {
             .and_then(|index| self.applications.get(index))
     }
 
+    pub fn application_preview_ids(&self) -> Vec<String> {
+        if self.page != SettingsPage::Apps {
+            return Vec::new();
+        }
+        let layout = self.layout();
+        let mut ids = layout
+            .controls
+            .iter()
+            .filter(|entry| layout.content_intersects_viewport(entry.bounds))
+            .filter_map(|entry| match entry.control {
+                SettingsControl::ApplicationRow(index) => self.applications.get(index),
+                _ => None,
+            })
+            .map(|application| application.id.clone())
+            .collect::<Vec<_>>();
+        if let Some(selected) = self.selected_application()
+            && !ids.iter().any(|id| id.eq_ignore_ascii_case(&selected.id))
+        {
+            ids.push(selected.id.clone());
+        }
+        ids
+    }
+
+    /// Row rasters share ownership with hydration caches; evict both owners.
+    pub fn retain_application_icons(&mut self, ids: &[String]) -> bool {
+        let mut changed = false;
+        for application in &mut self.applications {
+            if !ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&application.id))
+            {
+                changed |= application.icon.take().is_some();
+            }
+        }
+        changed
+    }
+
     pub fn application_actions_visible(&self, index: usize) -> bool {
         matches!(
             self.hovered,

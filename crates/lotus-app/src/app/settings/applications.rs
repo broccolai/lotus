@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use lotus_core::dock::DockItem;
 use lotus_core::settings::DockSettings;
-use lotus_settings::scene::{SettingsApplicationRecord, SettingsControl};
+use lotus_settings::scene::SettingsApplicationRecord;
 use lotus_windows::icon_hydrator::SettingsIconRequest;
 use lotus_windows::responsiveness::{LayoutOperation, METRICS};
 use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
@@ -47,7 +47,11 @@ pub(super) fn hydrate_previews(
     dock_items: &[DockItem],
 ) {
     let ids = visible_application_ids(runtime);
+    runtime.expected_icons.clear();
+    runtime.hydrated_icons.retain(|id, _| ids.contains(id));
+    let _ = runtime.scene.retain_application_icons(&ids);
     if ids.is_empty() {
+        runtime.icon_hydrator.request_settings(Vec::new());
         return;
     }
 
@@ -106,27 +110,11 @@ pub(super) fn hydrate_previews(
 }
 
 fn visible_application_ids(runtime: &SettingsRuntime) -> Vec<String> {
-    let started = Instant::now();
-    let layout = runtime.scene.layout();
-    METRICS.record_layout(LayoutOperation::SettingsVisibleRows, started.elapsed());
-    let mut ids = layout
-        .controls
-        .iter()
-        .filter(|entry| layout.content_intersects_viewport(entry.bounds))
-        .filter_map(|entry| match entry.control {
-            SettingsControl::ApplicationRow(index) => {
-                runtime.scene.applications().get(index)
-            }
-            _ => None,
-        })
-        .map(|application| application.id.clone())
-        .collect::<Vec<_>>();
-
-    if let Some(selected) = runtime.scene.selected_application()
-        && !ids.iter().any(|id| id.eq_ignore_ascii_case(&selected.id))
-    {
-        ids.push(selected.id.clone());
+    if !runtime.is_visible() {
+        return Vec::new();
     }
-
+    let started = Instant::now();
+    let ids = runtime.scene.application_preview_ids();
+    METRICS.record_layout(LayoutOperation::SettingsVisibleRows, started.elapsed());
     ids
 }

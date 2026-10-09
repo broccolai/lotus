@@ -6,6 +6,7 @@ use lotus_core::settings::{ApplicationIconOverride, DockSettings};
 use lotus_settings::scene::{
     SettingsAction, SettingsApplicationRecord, SettingsControl, SettingsKey, SettingsScene,
 };
+use lotus_ui::icon::RasterIcon;
 
 fn record(id: &str, name: &str) -> SettingsApplicationRecord {
     SettingsApplicationRecord {
@@ -138,6 +139,106 @@ fn scene() -> SettingsScene {
     scene.set_applications(vec![record("alpha", "Alpha"), record("beta", "Beta")]);
     assert!(scene.open_application_manager("beta"));
     scene
+}
+
+fn preview_scene() -> SettingsScene {
+    let mut scene = SettingsScene::new(96, DockSettings::default(), false).unwrap();
+    scene.set_applications(
+        (0..1000)
+            .map(|index| record(&format!("app-{index:04}"), &format!("App {index:04}")))
+            .collect(),
+    );
+    scene.open_application_manager("app-0000");
+    scene
+}
+
+fn preview(id: &str) -> RasterIcon {
+    RasterIcon::new(id.into(), 1, 1, vec![0, 0, 0, 255]).unwrap()
+}
+
+#[test]
+fn previews_include_visible_rows_and_an_offscreen_selection_only() {
+    let mut scene = preview_scene();
+    assert!(scene.select_application(999));
+    let ids = scene.application_preview_ids();
+    assert!(ids.len() < 20);
+    assert!(ids.iter().any(|id| id == "app-0000"));
+    assert!(ids.iter().any(|id| id == "app-0999"));
+    assert!(!ids.iter().any(|id| id == "app-0500"));
+    scene.set_application_query("App 0500");
+    assert_eq!(scene.application_preview_ids(), ["app-0500"]);
+}
+
+#[test]
+fn scrolling_a_large_catalog_retires_rasters_outside_the_current_preview_scope() {
+    let mut scene = preview_scene();
+    let initial = scene.application_preview_ids();
+    for _ in 0..100 {
+        let ids = scene.application_preview_ids();
+        scene.retain_application_icons(&ids);
+        for id in &ids {
+            scene.set_application_icon(id, preview(id));
+        }
+        let retained = scene
+            .applications()
+            .iter()
+            .filter(|application| application.icon.is_some())
+            .map(|application| application.id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(retained.len(), ids.len());
+        assert!(retained.iter().all(|id| ids.contains(id)));
+        assert!(retained.len() < 20);
+        assert!(scene.scroll(1));
+    }
+    assert_ne!(scene.application_preview_ids(), initial);
+    assert!(scene.retain_application_icons(&[]));
+    assert!(
+        scene
+            .applications()
+            .iter()
+            .all(|application| application.icon.is_none())
+    );
+    assert!(!scene.retain_application_icons(&[]));
+}
+
+#[test]
+fn leaving_the_apps_page_releases_previews_even_with_a_retained_selection() {
+    let mut scene = preview_scene();
+    for id in scene.application_preview_ids() {
+        scene.set_application_icon(&id, preview(&id));
+    }
+    let general = scene
+        .layout()
+        .bounds(SettingsControl::Navigate(
+            lotus_settings::scene::SettingsPage::General,
+        ))
+        .unwrap();
+    assert_eq!(
+        scene.pointer_activate(general.left + 1, general.top + 1),
+        SettingsAction::Changed
+    );
+    assert!(scene.selected_application().is_some());
+    let ids = scene.application_preview_ids();
+    assert_eq!(ids, Vec::<String>::new());
+    assert!(scene.retain_application_icons(&ids));
+    assert!(
+        scene
+            .applications()
+            .iter()
+            .all(|application| application.icon.is_none())
+    );
+}
+
+#[test]
+fn retaining_row_icons_matches_identity_without_rewriting_application_metadata() {
+    let mut scene = scene();
+    scene.set_application_icon("alpha", preview("alpha"));
+    scene.set_application_icon("beta", preview("beta"));
+    let alpha = scene.applications()[0].clone();
+    assert!(scene.retain_application_icons(&["ALPHA".into()]));
+    assert_eq!(scene.applications()[0], alpha);
+    assert!(scene.applications()[1].icon.is_none());
+    assert_eq!(scene.selected_application().unwrap().id, "beta");
 }
 
 fn choose_icon(scene: &mut SettingsScene, index: usize) {
