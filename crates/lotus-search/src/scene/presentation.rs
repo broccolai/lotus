@@ -27,9 +27,9 @@ impl<Asset: Clone> LauncherScene<Asset> {
         let radius = self.control_radius();
         presentation.push(fill(query, radius, theme.control));
         presentation.push(PresentationPrimitive::StrokeRoundedRect {
-            bounds: inset(query, 0.5),
-            radius: radius - 0.5,
-            width: 1.0,
+            bounds: inset(query, self.scale_length(0.5)),
+            radius: (radius - self.scale_length(0.5)).max(0.0),
+            width: self.scale_length(1.0),
             color: theme.border,
         });
         self.present_search_mode(&mut presentation, query, search_asset);
@@ -66,7 +66,7 @@ impl<Asset: Clone> LauncherScene<Asset> {
             }
             .to_owned(),
             bounds,
-            style: text_style(17.0, FontWeight::Semibold, HorizontalAlignment::Center),
+            style: self.text_style(17.0, FontWeight::Semibold, HorizontalAlignment::Center),
             color: self.theme().text_muted,
         });
     }
@@ -84,7 +84,7 @@ impl<Asset: Clone> LauncherScene<Asset> {
         } else {
             self.display_query()
         };
-        let style = text_style(18.0, FontWeight::Normal, HorizontalAlignment::Leading);
+        let style = self.text_style(18.0, FontWeight::Normal, HorizontalAlignment::Leading);
         presentation.push(PresentationPrimitive::Text {
             value: value.to_owned(),
             bounds,
@@ -99,9 +99,9 @@ impl<Asset: Clone> LauncherScene<Asset> {
             before: self.display_query_before_cursor().to_owned(),
             bounds,
             style,
-            top_inset: 13.0,
-            bottom_inset: 13.0,
-            width: 1.0,
+            top_inset: self.scale_length(13.0).min(bounds.height() / 2.0),
+            bottom_inset: self.scale_length(13.0).min(bounds.height() / 2.0),
+            width: self.scale_length(1.0).min(bounds.width()),
             color: self.theme().accent,
         });
     }
@@ -126,9 +126,9 @@ impl<Asset: Clone> LauncherScene<Asset> {
             let bounds = rect(*selected);
             presentation.push(fill(bounds, radius, self.theme().control_selected));
             presentation.push(PresentationPrimitive::StrokeRoundedRect {
-                bounds: inset(bounds, 0.5),
-                radius: radius - 0.5,
-                width: 1.0,
+                bounds: inset(bounds, self.scale_length(0.5)),
+                radius: (radius - self.scale_length(0.5)).max(0.0),
+                width: self.scale_length(1.0),
                 color: self.theme().border_strong,
             });
         }
@@ -155,7 +155,7 @@ impl<Asset: Clone> LauncherScene<Asset> {
                 presentation.push(PresentationPrimitive::Text {
                     value: entry.initial(),
                     bounds: rect(layout.row_icon_cells[index]),
-                    style: text_style(
+                    style: self.text_style(
                         15.0,
                         FontWeight::Semibold,
                         HorizontalAlignment::Center,
@@ -166,12 +166,20 @@ impl<Asset: Clone> LauncherScene<Asset> {
             presentation.push(PresentationPrimitive::Text {
                 value: entry.title.clone(),
                 bounds: rect(layout.row_texts[index]),
-                style: text_style(14.5, FontWeight::Normal, HorizontalAlignment::Leading),
+                style: self.text_style(
+                    14.5,
+                    FontWeight::Normal,
+                    HorizontalAlignment::Leading,
+                ),
                 color: self.theme().text,
             });
             if let Some(badge) = layout.action_badges[index] {
                 let badge = rect(badge);
-                presentation.push(fill(badge, 6.0, self.theme().control_selected));
+                presentation.push(fill(
+                    badge,
+                    self.scale_length(6.0),
+                    self.theme().control_selected,
+                ));
                 presentation.push(PresentationPrimitive::Text {
                     value: match entry.kind {
                         LauncherResultKind::Command => "RUN",
@@ -180,7 +188,7 @@ impl<Asset: Clone> LauncherScene<Asset> {
                     }
                     .to_owned(),
                     bounds: badge,
-                    style: text_style(
+                    style: self.text_style(
                         10.5,
                         FontWeight::Semibold,
                         HorizontalAlignment::Center,
@@ -198,7 +206,11 @@ impl<Asset: Clone> LauncherScene<Asset> {
                 }
                 .to_owned(),
                 bounds: rect(empty),
-                style: text_style(14.0, FontWeight::Normal, HorizontalAlignment::Center),
+                style: self.text_style(
+                    14.0,
+                    FontWeight::Normal,
+                    HorizontalAlignment::Center,
+                ),
                 color: self.theme().text_muted,
             });
         }
@@ -233,20 +245,39 @@ impl<Asset: Clone> LauncherScene<Asset> {
             bounds: rect(layout.footer_label),
             style: TextStyle {
                 family: lotus_ui::presentation::FontFamily::Brand,
-                ..text_style(12.5, FontWeight::Semibold, HorizontalAlignment::Leading)
+                ..self.text_style(12.5, FontWeight::Semibold, HorizontalAlignment::Leading)
             },
             color: self.theme().accent,
         });
         presentation.push(PresentationPrimitive::Text {
             value: self.footer_time().to_owned(),
             bounds: rect(layout.footer_time),
-            style: text_style(12.5, FontWeight::Normal, HorizontalAlignment::Trailing),
+            style: self.text_style(12.5, FontWeight::Normal, HorizontalAlignment::Trailing),
             color: self.theme().text_muted,
         });
     }
 
     fn control_radius(&self) -> f32 {
-        as_f32(self.dpi()) * self.theme().radii.control / 96.0
+        self.scale_length(self.theme().radii.control)
+    }
+
+    fn text_style(
+        &self,
+        size: f32,
+        weight: FontWeight,
+        horizontal: HorizontalAlignment,
+    ) -> TextStyle {
+        TextStyle {
+            size: self.scale_length(size),
+            family: lotus_ui::presentation::FontFamily::Interface,
+            weight,
+            horizontal,
+            vertical: VerticalAlignment::Center,
+        }
+    }
+
+    fn scale_length(&self, dips: f32) -> f32 {
+        dips * (as_f32(self.dpi()) / 96.0)
     }
 }
 
@@ -262,16 +293,6 @@ fn fill<Asset>(
     }
 }
 
-fn text_style(size: f32, weight: FontWeight, horizontal: HorizontalAlignment) -> TextStyle {
-    TextStyle {
-        size,
-        family: lotus_ui::presentation::FontFamily::Interface,
-        weight,
-        horizontal,
-        vertical: VerticalAlignment::Center,
-    }
-}
-
 fn rect(value: PixelRect) -> PresentationRect {
     PresentationRect::new(
         as_f32(value.left),
@@ -282,33 +303,32 @@ fn rect(value: PixelRect) -> PresentationRect {
 }
 
 fn inset(mut rect: PresentationRect, amount: f32) -> PresentationRect {
-    rect.left += amount;
-    rect.top += amount;
-    rect.right -= amount;
-    rect.bottom -= amount;
+    let horizontal = amount.min(rect.width() / 2.0);
+    let vertical = amount.min(rect.height() / 2.0);
+    rect.left += horizontal;
+    rect.top += vertical;
+    rect.right -= horizontal;
+    rect.bottom -= vertical;
     rect
 }
 
 fn search_text_rect(query: PresentationRect) -> PresentationRect {
     let scale = query.height() / 50.0;
+    let left = (query.left + 44.0 * scale).min(query.right);
     PresentationRect::new(
-        query.left + 44.0 * scale,
+        left,
         query.top,
-        query.right - 14.0 * scale,
+        (query.right - 14.0 * scale).max(left),
         query.bottom,
     )
 }
 
 fn search_glyph_rect(query: PresentationRect) -> PresentationRect {
     let scale = query.height() / 50.0;
-    let size = 17.0 * scale;
+    let size = (17.0 * scale).min(query.width());
+    let left = (query.left + 14.0 * scale).min(query.right - size);
     let top = query.top + (query.height() - size) / 2.0;
-    PresentationRect::new(
-        query.left + 14.0 * scale,
-        top,
-        query.left + 14.0 * scale + size,
-        top + size,
-    )
+    PresentationRect::new(left, top, left + size, top + size)
 }
 
 #[allow(

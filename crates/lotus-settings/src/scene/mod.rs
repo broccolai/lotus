@@ -9,15 +9,20 @@ use lotus_ui::theme::Theme;
 
 use crate::appearance::{AccentPreset, ForegroundPreset, SurfacePreset, theme_for};
 
+mod applications;
 mod draft;
+mod draft_merge;
 mod font_picker;
 mod layout;
 mod onboarding;
+mod pointer;
 mod presentation;
 
 use draft::SettingsDraft;
+pub use draft::SettingsSubmission;
 use font_picker::FontPickerState;
 use onboarding::OnboardingState;
+pub use pointer::SettingsPointerCapture;
 pub use presentation::SettingsAssets;
 
 const DIPS_PER_INCH: u64 = 96;
@@ -583,6 +588,7 @@ impl SettingsScene {
             return false;
         }
         self.dpi = dpi;
+        self.reconcile_geometry();
         true
     }
 
@@ -592,7 +598,16 @@ impl SettingsScene {
             return false;
         }
         self.available_size = size;
+        self.reconcile_geometry();
         true
+    }
+
+    fn reconcile_geometry(&mut self) {
+        self.hovered = None;
+        if let Some(mut picker) = self.font_picker.take() {
+            picker.reveal_selection(self);
+            self.font_picker = Some(picker);
+        }
     }
 
     pub const fn page(&self) -> SettingsPage {
@@ -615,6 +630,29 @@ impl SettingsScene {
     }
     pub fn is_dirty(&self) -> bool {
         self.draft.is_dirty()
+    }
+    pub fn can_apply(&self) -> bool {
+        self.is_dirty() || self.restart_ready()
+    }
+    pub fn submission(&self) -> SettingsSubmission {
+        self.draft.submission()
+    }
+    /// Rebase edits made after submission onto the saved settings.
+    /// Returns whether a pending restart can proceed without losing edits.
+    pub fn complete_save(
+        &mut self,
+        submitted: &SettingsSubmission,
+        applied: DockSettings,
+        requires_restart: bool,
+    ) -> bool {
+        self.draft
+            .complete_save(submitted, applied, requires_restart)
+    }
+    pub fn restart_ready(&self) -> bool {
+        self.draft.restart_ready()
+    }
+    pub const fn restart_pending(&self) -> bool {
+        self.draft.restart_pending()
     }
     pub const fn update_activity(&self) -> SettingsUpdateActivity {
         self.update_activity
@@ -670,129 +708,14 @@ impl SettingsScene {
             return false;
         }
         self.hovered = None;
-        let previous = self.focus_before_update_prompt.take();
-        self.focused = previous
-            .filter(|control| self.layout().bounds(*control).is_some())
-            .or(Some(SettingsControl::CheckForUpdates));
+        self.focused = self.focus_before_update_prompt.take();
+        if self
+            .focused
+            .is_none_or(|control| self.layout().bounds(control).is_none())
+        {
+            self.focused = Some(SettingsControl::CheckForUpdates);
+        }
         self.focus_visible = false;
-        true
-    }
-
-    pub fn applications(&self) -> &[SettingsApplicationRecord] {
-        &self.applications
-    }
-
-    pub fn selected_application(&self) -> Option<&SettingsApplicationRecord> {
-        self.selected_application
-            .and_then(|index| self.applications.get(index))
-    }
-
-    pub fn application_actions_visible(&self, index: usize) -> bool {
-        matches!(
-            self.hovered,
-            Some(
-                SettingsControl::ApplicationRow(candidate)
-                    | SettingsControl::ChooseApplicationIcon(candidate)
-                    | SettingsControl::ResetApplicationIcon(candidate)
-            ) if candidate == index
-        ) || matches!(
-            self.focused,
-            Some(
-                SettingsControl::ApplicationRow(candidate)
-                    | SettingsControl::ChooseApplicationIcon(candidate)
-                    | SettingsControl::ResetApplicationIcon(candidate)
-            ) if candidate == index
-        )
-    }
-
-    pub fn set_applications(
-        &mut self,
-        applications: Vec<SettingsApplicationRecord>,
-    ) -> bool {
-        if self.applications == applications {
-            return false;
-        }
-        self.applications = applications;
-        self.refresh_application_filter();
-        self.selected_application = None;
-        self.scroll_offset_dip = 0;
-        true
-    }
-
-    pub fn set_application_query(&mut self, query: &str) -> bool {
-        let query = query.to_owned();
-        if self.application_query == query {
-            return false;
-        }
-        self.application_query = query;
-        self.refresh_application_filter();
-        self.selected_application = None;
-        self.scroll_offset_dip = 0;
-        true
-    }
-
-    fn refresh_application_filter(&mut self) {
-        let query = self.application_query.trim().to_ascii_lowercase();
-        self.filtered_application_indices = self
-            .applications
-            .iter()
-            .enumerate()
-            .filter(|(_, application)| {
-                query.is_empty() || application.name.to_ascii_lowercase().contains(&query)
-            })
-            .map(|(index, _)| index)
-            .collect();
-    }
-
-    pub fn application_query(&self) -> &str {
-        &self.application_query
-    }
-
-    pub fn merge_application_icon_overrides(
-        &self,
-        current: &DockSettings,
-    ) -> Vec<ApplicationIconOverride> {
-        self.draft.merged_application_icon_overrides(current)
-    }
-
-    pub fn reconcile_application_icon_overrides(&mut self, current: &DockSettings) {
-        self.draft.reconcile_application_icon_overrides(current);
-    }
-
-    pub fn select_application(&mut self, index: usize) -> bool {
-        if index >= self.applications.len() || self.selected_application == Some(index) {
-            return false;
-        }
-        self.selected_application = Some(index);
-        true
-    }
-
-    pub fn set_application_icon(&mut self, id: &str, icon: RasterIcon) -> bool {
-        let Some(application) = self
-            .applications
-            .iter_mut()
-            .find(|application| application.id.eq_ignore_ascii_case(id))
-        else {
-            return false;
-        };
-        if application.icon.as_ref() == Some(&icon) {
-            return false;
-        }
-        application.icon = Some(icon);
-        true
-    }
-
-    pub fn open_application_manager(&mut self, id: &str) -> bool {
-        let Some(index) = self.applications.iter().position(|app| app.id == id) else {
-            return false;
-        };
-        self.page = SettingsPage::Apps;
-        self.application_query.clear();
-        self.refresh_application_filter();
-        self.selected_application = Some(index);
-        self.scroll_offset_dip = 0;
-        self.focused = Some(SettingsControl::ApplicationRow(index));
-        self.reveal_focused_control();
         true
     }
 
@@ -841,8 +764,11 @@ impl SettingsScene {
     pub fn scroll(&mut self, direction: i32) -> bool {
         if let Some(mut picker) = self.font_picker.take() {
             let changed = picker.scroll(direction, self);
+            self.reconcile_font_focus(&picker);
             self.font_picker = Some(picker);
-            self.hovered = None;
+            if changed {
+                self.hovered = None;
+            }
             return changed;
         }
         if self.update_prompt.is_some()
@@ -929,8 +855,11 @@ impl SettingsScene {
     pub fn set_scrollbar_from_pointer(&mut self, y: i32, grab_offset: u32) -> bool {
         if let Some(mut picker) = self.font_picker.take() {
             let changed = picker.drag_scroll(y, grab_offset, self);
+            self.reconcile_font_focus(&picker);
             self.font_picker = Some(picker);
-            self.hovered = None;
+            if changed {
+                self.hovered = None;
+            }
             return changed;
         }
         let layout = self.layout();
@@ -1054,9 +983,8 @@ impl SettingsScene {
                 SettingsPointerStyle::HorizontalAdjustment
             }
             SettingsControl::Slider(_) => SettingsPointerStyle::Default,
-            SettingsControl::Apply | SettingsControl::Revert if !self.is_dirty() => {
-                SettingsPointerStyle::Default
-            }
+            SettingsControl::Apply if !self.can_apply() => SettingsPointerStyle::Default,
+            SettingsControl::Revert if !self.is_dirty() => SettingsPointerStyle::Default,
             SettingsControl::CheckForUpdates
                 if self.update_activity != SettingsUpdateActivity::Idle =>
             {

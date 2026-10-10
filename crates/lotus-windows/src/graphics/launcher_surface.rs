@@ -8,9 +8,7 @@ use windows::core::Error as WindowsError;
 
 use super::composition_surface::{CompositionSurfaceCore, RecoverableSurface};
 use super::device::{DeviceLost, GraphicsDevice};
-use super::presentation_renderer::{
-    PresentationDrawResult, PresentationRenderer, PresentationRendererError,
-};
+use super::presentation_renderer::{PresentationRenderer, PresentationRendererError};
 use super::surface::{FrameResult, SurfaceError, SurfaceSize};
 use crate::WindowHandle;
 
@@ -45,16 +43,7 @@ impl LauncherCompositionSurface {
     }
 
     fn resize(&mut self, size: SurfaceSize) -> Result<(), WindowsError> {
-        if size == self.core.size() {
-            return if self.renderer.is_target_attached() {
-                Ok(())
-            } else {
-                self.renderer.attach_target(self.core.swap_chain())
-            };
-        }
-        self.renderer.detach_target();
-        self.core.resize_buffers(size)?;
-        self.renderer.attach_target(self.core.swap_chain())
+        self.core.resize(&mut self.renderer, size)
     }
 
     fn render(
@@ -64,9 +53,6 @@ impl LauncherCompositionSurface {
         opacity: f32,
         needs_animation: bool,
     ) -> Result<FrameResult, PresentationRendererError> {
-        if !self.renderer.is_target_attached() {
-            self.renderer.attach_target(self.core.swap_chain())?;
-        }
         let center_x = as_f32(self.core.size().width()) * 0.5;
         let center_y = as_f32(self.core.size().height()) * 0.08;
         unsafe {
@@ -77,17 +63,8 @@ impl LauncherCompositionSurface {
             self.effect.SetOpacity2(opacity)?;
             self.core.composition_device().Commit()?;
         }
-        match self.renderer.draw(presentation)? {
-            PresentationDrawResult::Complete => {
-                self.core.present()?;
-                Ok(FrameResult::Presented { needs_animation })
-            }
-            PresentationDrawResult::RecreateTarget => {
-                self.core.ensure_device_available()?;
-                self.renderer.attach_target(self.core.swap_chain())?;
-                Ok(FrameResult::TargetRecreated)
-            }
-        }
+        self.core
+            .render(&mut self.renderer, presentation, needs_animation)
     }
 
     fn commit(&self) -> Result<(), WindowsError> {

@@ -53,22 +53,27 @@ impl SettingsRuntime {
         let action = match event {
             SettingsEvent::Resized { width, height } => {
                 self.resize(graphics, width, height)?;
-                return Ok(SettingsInteraction::default());
+                return Ok(SettingsInteraction::refresh(
+                    ApplicationPreviewRefresh::Hydrate,
+                ));
             }
             SettingsEvent::DpiChanged { dpi } => {
                 self.set_dpi(dpi);
                 self.invalidate();
-                return Ok(SettingsInteraction::default());
+                return Ok(SettingsInteraction::refresh(
+                    ApplicationPreviewRefresh::Hydrate,
+                ));
             }
             SettingsEvent::RenderRequested => {
                 self.invalidate();
                 return Ok(SettingsInteraction::default());
             }
             SettingsEvent::PointerMoved { x, y } => {
-                return Ok(self.pointer_moved(x, y).map_or_else(
-                    SettingsInteraction::default,
-                    SettingsInteraction::action,
-                ));
+                return Ok(self
+                    .pointer_moved(x, y)
+                    .map_or_else(SettingsInteraction::default, |action| {
+                        self.interaction_for_action(action)
+                    }));
             }
             SettingsEvent::PointerLeft => {
                 self.pointer_left();
@@ -79,16 +84,16 @@ impl SettingsRuntime {
                     .ok()
                     .zip(u32::try_from(y).ok())
                     .and_then(|(x, y)| self.pointer_pressed(x, y))
-                    .map_or_else(
-                        SettingsInteraction::default,
-                        SettingsInteraction::action,
-                    ));
+                    .map_or_else(SettingsInteraction::default, |action| {
+                        self.interaction_for_action(action)
+                    }));
             }
             SettingsEvent::PointerReleased { x, y } => {
-                return Ok(self.pointer_released(x, y).map_or_else(
-                    SettingsInteraction::default,
-                    SettingsInteraction::action,
-                ));
+                return Ok(self
+                    .pointer_released(x, y)
+                    .map_or_else(SettingsInteraction::default, |action| {
+                        self.interaction_for_action(action)
+                    }));
             }
             SettingsEvent::PointerCancelled => {
                 self.pointer_cancelled();
@@ -120,7 +125,11 @@ impl SettingsRuntime {
             SettingsEvent::CloseRequested => SettingsAction::Close,
             SettingsEvent::KeyPressed(key) => self.translated_key(key),
         };
-        Ok(match action {
+        Ok(self.interaction_for_action(action))
+    }
+
+    fn interaction_for_action(&mut self, action: SettingsAction) -> SettingsInteraction {
+        match action {
             SettingsAction::Changed
                 if self.page_is_apps() && self.applications_are_empty() =>
             {
@@ -132,8 +141,12 @@ impl SettingsRuntime {
             SettingsAction::Reverted | SettingsAction::OpenApplications => {
                 SettingsInteraction::refresh(ApplicationPreviewRefresh::Reload)
             }
+            SettingsAction::Changed => {
+                self.clear_icon_caches();
+                SettingsInteraction::action(action)
+            }
             action => SettingsInteraction::action(action),
-        })
+        }
     }
 
     pub(in crate::app) fn paste_query(&mut self, clipboard: &str) -> bool {

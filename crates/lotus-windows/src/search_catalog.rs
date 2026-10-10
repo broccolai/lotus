@@ -1,5 +1,4 @@
 mod cache;
-mod identity;
 mod resolver;
 mod shortcuts;
 mod sources;

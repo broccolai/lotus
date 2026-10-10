@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
-use windows::core::{Error, w};
+use windows::core::Error;
 
 use super::auto_hide::RestingPlacement;
 use crate::NativeError;
@@ -55,11 +55,9 @@ impl DockWindow {
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0);
         let state = Box::<WindowState>::default();
 
-        let window = NativeWindow::create(
+        let window = class.create_window(
             WindowCreation {
-                instance,
-                class_name: WindowClass::NAME,
-                title: w!("Lotus"),
+                title: "Lotus",
                 extended_style,
                 style: WS_POPUP,
                 x: work_area.right - 1,
@@ -331,10 +329,7 @@ impl DockWindow {
         &mut self,
         limit: usize,
     ) -> impl Iterator<Item = DockEvent> + '_ {
-        self.window
-            .state_mut()
-            .drain_events_up_to(limit)
-            .into_iter()
+        self.window.state().drain_events_up_to(limit).into_iter()
     }
 
     pub fn has_pending_events(&self) -> bool {
@@ -347,11 +342,11 @@ impl DockWindow {
             .set_animation_active(self.hwnd(), active)
     }
 
-    pub fn set_mascot_animation_delay(
+    pub fn set_mascot_animation_deadline(
         &self,
-        delay: Option<std::time::Duration>,
+        deadline: Option<std::time::Instant>,
     ) -> Result<()> {
-        super::procedure::set_dock_mascot_animation_delay(self.hwnd(), delay)
+        super::procedure::set_dock_mascot_animation_deadline(self.hwnd(), deadline)
     }
 
     pub fn set_status_refresh_active(&self, active: bool) -> Result<()> {

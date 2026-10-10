@@ -2,20 +2,20 @@ mod diagnostics;
 mod enumeration;
 mod events;
 mod foreground;
+mod lifecycle;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lotus_core::application::{WindowApplicationFacts, is_reliable_registered_id};
 use lotus_core::window::{TrackedWindowKey, WindowId, WindowInfo};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, GetWindowThreadProcessId, IsWindow, KillTimer, MSG,
     PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, TranslateMessage, WM_QUIT,
@@ -25,6 +25,7 @@ use windows::core::Error;
 
 pub(crate) use self::enumeration::process_image_path;
 use crate::application_identity::window_application_identity_in_apartment;
+use crate::background_worker::BackgroundWorker;
 use crate::launch::ComApartment;
 use crate::responsiveness::METRICS;
 use crate::{NativeError, WindowHandle};
@@ -32,6 +33,7 @@ use crate::{NativeError, WindowHandle};
 const MAX_RECONCILE_INTERVAL_MS: u32 = 30_000;
 const UI_WAKE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const STALE_TARGET_TOMBSTONE_LIFETIME: Duration = Duration::from_secs(2);
+const APPLICATION_FACTS_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const IDENTITY_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_millis(50),
     Duration::from_millis(250),
@@ -192,7 +194,10 @@ fn tombstone_target(
 
 pub struct WindowTracker {
     shared: Arc<SharedState>,
-    worker: Option<JoinHandle<()>>,
+    worker: BackgroundWorker,
+    startup: Option<lifecycle::WorkerStartup>,
+    next_worker_start: Instant,
+    mode: crate::startup::StartupMode,
     windows: Arc<[WindowInfo]>,
     own_process_id: u32,
     fullscreen_window: Option<WindowId>,
@@ -247,8 +252,13 @@ struct WorkerState {
     reconcile_timer: usize,
     last_ui_wake_attempt: Option<Instant>,
     process_cache: enumeration::ProcessMetadataCache,
-    application_facts: HashMap<TrackedWindowKey, WindowApplicationFacts>,
+    application_facts: HashMap<TrackedWindowKey, CachedApplicationFacts>,
     identity_stabilization: HashMap<TrackedWindowKey, IdentityStabilization>,
+}
+
+struct CachedApplicationFacts {
+    facts: WindowApplicationFacts,
+    refresh_at: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -277,63 +287,10 @@ impl IdentityStabilization {
 }
 
 impl WindowTracker {
-    pub fn start(mode: crate::startup::StartupMode) -> Result<Self, NativeError> {
-        let (own_process_id, ui_thread) =
-            unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
-        let shared = Arc::new(SharedState {
-            latest: Mutex::new(PublishedSnapshot::default()),
-            ui_thread,
-            worker_thread: std::sync::atomic::AtomicU32::new(0),
-            snapshot_pending: AtomicBool::new(false),
-            running: AtomicBool::new(true),
-        });
-        let (startup_sender, startup_receiver) = mpsc::sync_channel(1);
-        let worker_shared = Arc::clone(&shared);
-        let worker = thread::Builder::new()
-            .name("lotus-window-tracker".to_owned())
-            .spawn(move || {
-                run_worker(
-                    own_process_id,
-                    worker_shared,
-                    startup_sender,
-                    mode.allows_shell_integration(),
-                );
-            })
-            .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
-
-        match startup_receiver.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(_)) => {}
-            Ok(Err(message)) => {
-                shared.running.store(false, AtomicOrdering::Release);
-                let _ = worker.join();
-                return Err(Error::new(E_FAIL, message).into());
-            }
-            Err(_) => {
-                shared.running.store(false, AtomicOrdering::Release);
-                request_worker_stop(&shared);
-                return Err(Error::new(E_FAIL, "Lotus window tracker did not start").into());
-            }
-        }
-        let snapshot = {
-            let latest = shared.latest.lock().map_err(|_| {
-                Error::new(E_FAIL, "Lotus window tracker state is unavailable")
-            })?;
-            shared
-                .snapshot_pending
-                .store(false, AtomicOrdering::Release);
-            latest.clone()
-        };
-
-        Ok(Self {
-            shared,
-            worker: Some(worker),
-            windows: snapshot.windows,
-            own_process_id,
-            fullscreen_window: snapshot.fullscreen_window,
-            window_revision: snapshot.window_revision,
-            fullscreen_revision: snapshot.fullscreen_revision,
-            presentation_revision: 0,
-        })
+    pub fn is_running(&self) -> bool {
+        self.startup.is_none()
+            && self.shared.running.load(AtomicOrdering::Acquire)
+            && self.worker_is_running()
     }
 
     pub fn current_windows(&self) -> &[WindowInfo] {
@@ -386,20 +343,34 @@ impl WindowTracker {
     pub fn drain_published_snapshot(
         &mut self,
     ) -> Result<Option<WindowTrackerEvent>, NativeError> {
-        if !self
-            .shared
-            .snapshot_pending
-            .swap(false, AtomicOrdering::AcqRel)
+        let snapshot = if self.shared.running.load(AtomicOrdering::Acquire)
+            && self.worker_is_running()
         {
-            return Ok(None);
-        }
-
-        let snapshot = self
-            .shared
-            .latest
-            .lock()
-            .map_err(|_| Error::new(E_FAIL, "Lotus window tracker state is unavailable"))?
-            .clone();
+            if !self
+                .shared
+                .snapshot_pending
+                .swap(false, AtomicOrdering::AcqRel)
+            {
+                return Ok(None);
+            }
+            self.shared
+                .latest
+                .lock()
+                .map_err(|_| {
+                    Error::new(E_FAIL, "Lotus window tracker state is unavailable")
+                })?
+                .clone()
+        } else {
+            self.shared
+                .snapshot_pending
+                .store(false, AtomicOrdering::Release);
+            retired_snapshot(
+                &self.windows,
+                self.fullscreen_window,
+                self.window_revision,
+                self.fullscreen_revision,
+            )
+        };
         let event = observe_published_snapshot(
             &mut self.windows,
             &mut self.fullscreen_window,
@@ -423,12 +394,59 @@ impl WindowTracker {
     }
 }
 
+// Declared before COM, hooks and timers so their owning-thread cleanup finishes
+// before another tracker can claim the global callback and incarnation registry.
+struct TrackerWorkerCompletion {
+    shared: Arc<SharedState>,
+    callback_thread: Option<u32>,
+}
+
+impl Drop for TrackerWorkerCompletion {
+    fn drop(&mut self) {
+        mark_worker_stopped(&self.shared);
+        if let Some(thread_id) = self.callback_thread {
+            if let Ok(mut registry) = TRACKED_WINDOWS.lock() {
+                registry.invalidate_all();
+            }
+            events::release_callback_thread(thread_id);
+        }
+        self.shared.worker_thread.store(0, AtomicOrdering::Release);
+    }
+}
+
+fn mark_worker_stopped(shared: &SharedState) {
+    if !shared.running.swap(false, AtomicOrdering::AcqRel) {
+        return;
+    }
+    shared.snapshot_pending.store(true, AtomicOrdering::Release);
+    crate::diagnostics::record_diagnostic(
+        "window_tracker.worker_exit",
+        "The window tracker stopped; its published windows have retired",
+    );
+    let _ = unsafe {
+        PostThreadMessageW(
+            shared.ui_thread,
+            events::REFRESH_MESSAGE,
+            WPARAM(0),
+            LPARAM(0),
+        )
+    };
+}
+
 fn run_worker(
     own_process_id: u32,
     shared: Arc<SharedState>,
     startup: mpsc::SyncSender<Result<PublishedSnapshot, String>>,
     hooks_allowed: bool,
+    initial: PublishedSnapshot,
 ) {
+    let mut completion = TrackerWorkerCompletion {
+        shared: Arc::clone(&shared),
+        callback_thread: None,
+    };
+    if !shared.running.load(AtomicOrdering::Acquire) {
+        return;
+    }
     let Some(_apartment) = ComApartment::enter() else {
         let _ = startup.send(Err(
             "Lotus window tracker could not initialize COM".to_owned()
@@ -440,43 +458,40 @@ fn run_worker(
     let thread_id = unsafe { GetCurrentThreadId() };
     if !events::claim_callback_thread(thread_id) {
         let _ = startup.send(Err("a Lotus window tracker is already active".to_owned()));
-        drop(startup);
         return;
     }
+    completion.callback_thread = Some(thread_id);
     shared
         .worker_thread
         .store(thread_id, AtomicOrdering::Release);
-    let hooks = match if hooks_allowed {
+    if !shared.running.load(AtomicOrdering::Acquire) {
+        return;
+    }
+    let _hooks = match if hooks_allowed {
         events::install_hooks()
     } else {
         Ok(Vec::new())
     } {
         Ok(hooks) => hooks,
         Err(error) => {
-            events::release_callback_thread(thread_id);
-            shared.worker_thread.store(0, AtomicOrdering::Release);
             let _ = startup.send(Err(error.to_string()));
-            drop(startup);
             return;
         }
     };
     let reconcile_timer = create_thread_timer(events::RECONCILE_INTERVAL_MS);
     if reconcile_timer == 0 {
-        events::release_callback_thread(thread_id);
-        shared.worker_thread.store(0, AtomicOrdering::Release);
-        drop(hooks);
-        let _ = startup.send(Err(Error::from_thread().to_string()));
-        drop(startup);
+        let error = Error::from_thread();
+        let _ = startup.send(Err(error.to_string()));
         return;
     }
 
     let mut state = WorkerState {
         own_process_id,
         shared,
-        windows: Arc::from([]),
-        fullscreen_window: None,
-        window_revision: 0,
-        fullscreen_revision: 0,
+        windows: initial.windows,
+        fullscreen_window: initial.fullscreen_window,
+        window_revision: initial.window_revision,
+        fullscreen_revision: initial.fullscreen_revision,
         failures: 0,
         debounce_timer: None,
         identity_timer: None,
@@ -488,30 +503,36 @@ fn run_worker(
     };
     state.refresh();
     if !state.shared.running.load(AtomicOrdering::Acquire) {
-        state.cancel_timers();
-        events::release_callback_thread(thread_id);
-        state.shared.worker_thread.store(0, AtomicOrdering::Release);
-        drop(hooks);
         let _ = startup.send(Err(
             "Lotus window tracker was stopped during startup".to_owned()
         ));
-        drop(startup);
         return;
     }
     let _ = startup.send(Ok(state.snapshot()));
     drop(startup);
+    // Empty discovery must also wake the UI to acknowledge replacement readiness.
+    state.publish();
     events::activate_callbacks();
 
     worker_message_loop(&mut state);
-    events::release_callback_thread(thread_id);
-    state.shared.worker_thread.store(0, AtomicOrdering::Release);
-    state.cancel_timers();
-    drop(hooks);
 }
 
 fn worker_message_loop(state: &mut WorkerState) {
     let mut message = MSG::default();
-    while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.as_bool() {
+    while state.shared.running.load(AtomicOrdering::Acquire) {
+        let received = unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0;
+        if received <= 0 {
+            if received < 0 {
+                crate::diagnostics::record_error(
+                    "window_tracker.message_pump",
+                    &Error::from_thread(),
+                );
+            }
+            break;
+        }
+        if !state.shared.running.load(AtomicOrdering::Acquire) {
+            break;
+        }
         match message.message {
             events::REFRESH_MESSAGE => state.restart_debounce_timer(),
             WM_TIMER if state.debounce_timer == Some(message.wParam.0) => {
@@ -537,6 +558,9 @@ fn worker_message_loop(state: &mut WorkerState) {
 
 impl WorkerState {
     fn refresh(&mut self) {
+        if !self.shared.running.load(AtomicOrdering::Acquire) {
+            return;
+        }
         METRICS.record_tracker_worker_refresh_execution();
         self.apply_retirement_evidence();
         let enumeration_started = Instant::now();
@@ -548,9 +572,15 @@ impl WorkerState {
             self.reschedule_reconcile();
             return;
         };
+        if !self.shared.running.load(AtomicOrdering::Acquire) {
+            return;
+        }
         assign_window_incarnations(&mut windows, &self.process_cache);
         suppress_stale_targets(&mut windows, Instant::now());
         self.hydrate_application_facts(&mut windows);
+        if !self.shared.running.load(AtomicOrdering::Acquire) {
+            return;
+        }
         METRICS.record_window_enumeration(enumeration_started.elapsed());
 
         self.failures = 0;
@@ -614,11 +644,17 @@ impl WorkerState {
         self.identity_stabilization
             .retain(|key, _| windows.iter().any(|window| window.key() == *key));
 
-        let now = Instant::now();
         for window in windows {
+            if !self.shared.running.load(AtomicOrdering::Acquire) {
+                break;
+            }
             let key = window.key();
+            let now = Instant::now();
             let retry = self.identity_stabilization.get(&key).copied();
-            if self.application_facts.contains_key(&key)
+            if self
+                .application_facts
+                .get(&key)
+                .is_some_and(|cached| cached.refresh_at > now)
                 && retry.is_none_or(|stabilization| stabilization.retry_at > now)
             {
                 METRICS.record_window_identity_fact(true, Duration::ZERO);
@@ -638,7 +674,7 @@ impl WorkerState {
         let Some(facts) = self.application_facts.get(&window.key()) else {
             return;
         };
-        window.application_facts.clone_from(facts);
+        window.application_facts.clone_from(&facts.facts);
         window.application_facts.process_app_user_model_id = process_app_user_model_id;
     }
 
@@ -651,31 +687,27 @@ impl WorkerState {
         let process_app_user_model_id =
             window.application_facts.process_app_user_model_id.clone();
         let started = Instant::now();
-        let mut facts =
-            window_application_identity_in_apartment(window.id).unwrap_or_default();
+        let key = window.key();
+        let cached = self.application_facts.get(&key);
+        let is_initial = cached.is_none();
+        let mut facts = cached
+            .map(|cached| cached.facts.clone())
+            .unwrap_or_default();
+        if let Some(observation) = window_application_identity_in_apartment(window.id) {
+            observation.apply_to(&mut facts);
+        }
         facts.process_app_user_model_id = process_app_user_model_id;
         METRICS.record_window_identity_fact(false, started.elapsed());
 
-        let key = window.key();
-        if let Some(previous) = self.application_facts.get(&key) {
-            if facts.window_app_user_model_id.is_none() {
-                facts
-                    .window_app_user_model_id
-                    .clone_from(&previous.window_app_user_model_id);
-            }
-            if facts.relaunch.is_none() {
-                facts.relaunch.clone_from(&previous.relaunch);
-            }
-            if facts.display_name.is_none() {
-                facts.display_name.clone_from(&previous.display_name);
-            }
-            if facts.icon_resource.is_none() {
-                facts.icon_resource.clone_from(&previous.icon_resource);
-            }
-            facts.prevent_pinning |= previous.prevent_pinning;
-        }
         let stabilized = has_strong_window_identity(&facts);
-        self.application_facts.insert(key, facts.clone());
+        self.application_facts.insert(
+            key,
+            CachedApplicationFacts {
+                facts: facts.clone(),
+                // Schedule from completion: a slow provider must not create a retry spin.
+                refresh_at: Instant::now() + APPLICATION_FACTS_REFRESH_INTERVAL,
+            },
+        );
         window.application_facts = facts;
 
         match (stabilized, retry) {
@@ -690,10 +722,11 @@ impl WorkerState {
                     self.identity_stabilization.remove(&key);
                 }
             },
-            (false, None) => {
+            (false, None) if is_initial => {
                 self.identity_stabilization
                     .insert(key, IdentityStabilization::first(now));
             }
+            (false, None) => {}
         }
     }
 
@@ -766,6 +799,10 @@ impl WorkerState {
     fn restart_debounce_timer(&mut self) {
         let timer = create_thread_timer(events::REFRESH_DELAY_MS);
         if timer == 0 {
+            if self.debounce_timer.is_none() {
+                events::clear_refresh_notification();
+                self.refresh();
+            }
             return;
         }
         self.cancel_debounce_timer();
@@ -784,6 +821,11 @@ impl WorkerState {
             .identity_stabilization
             .values()
             .map(|stabilization| stabilization.retry_at)
+            .chain(
+                self.application_facts
+                    .values()
+                    .map(|cached| cached.refresh_at),
+            )
             .min()
         else {
             return;
@@ -900,6 +942,21 @@ fn publish_pending_snapshot(
     snapshot
 }
 
+fn retired_snapshot(
+    windows: &[WindowInfo],
+    fullscreen_window: Option<WindowId>,
+    window_revision: u64,
+    fullscreen_revision: u64,
+) -> PublishedSnapshot {
+    PublishedSnapshot {
+        windows: Arc::from([]),
+        fullscreen_window: None,
+        window_revision: window_revision.wrapping_add(u64::from(!windows.is_empty())),
+        fullscreen_revision: fullscreen_revision
+            .wrapping_add(u64::from(fullscreen_window.is_some())),
+    }
+}
+
 fn observe_published_snapshot(
     windows: &mut Arc<[WindowInfo]>,
     fullscreen_window: &mut Option<WindowId>,
@@ -961,12 +1018,13 @@ fn compare_window_info(left: &WindowInfo, right: &WindowInfo) -> Ordering {
         .then_with(|| left.application_facts.cmp(&right.application_facts))
 }
 
-impl Drop for WindowTracker {
+impl Drop for WorkerState {
     fn drop(&mut self) {
-        self.shared.running.store(false, AtomicOrdering::Release);
-        request_worker_stop(&self.shared);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        // Publish terminal health before any hook or COM cleanup can block.
+        if let Ok(mut registry) = TRACKED_WINDOWS.lock() {
+            registry.invalidate_all();
         }
+        mark_worker_stopped(&self.shared);
+        self.cancel_timers();
     }
 }

@@ -322,11 +322,12 @@ pub enum RestartWaitOutcome {
     CurrentProcessIgnored,
     AlreadyExited,
     Exited,
-    TimedOut,
 }
 
 #[derive(Debug, Error)]
 pub enum RestartWaitError {
+    #[error("restart source process {process_id} did not exit before the timeout")]
+    TimedOut { process_id: u32 },
     #[error("could not open restart source process {process_id}: {source}")]
     OpenProcess {
         process_id: u32,
@@ -369,7 +370,7 @@ pub fn wait_for_restart_source(
     let status = unsafe { WaitForSingleObject(process.0, RESTART_WAIT_MILLISECONDS) };
     match status {
         WAIT_OBJECT_0 => Ok(RestartWaitOutcome::Exited),
-        WAIT_TIMEOUT => Ok(RestartWaitOutcome::TimedOut),
+        WAIT_TIMEOUT => Err(RestartWaitError::TimedOut { process_id }),
         WAIT_FAILED => Err(RestartWaitError::Wait {
             process_id,
             source: windows::core::Error::from_thread().into(),

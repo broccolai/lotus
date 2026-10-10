@@ -15,7 +15,12 @@ pub(super) enum CyclePush {
 }
 
 pub(super) fn push_cycle(shared: &Shared, sequence: u64, delta: i32) -> CyclePush {
-    let generation = u32::try_from(sequence).unwrap_or(u32::MAX);
+    let Ok(generation) = u32::try_from(sequence) else {
+        return CyclePush::Exhausted;
+    };
+    if generation == 0 {
+        return CyclePush::Exhausted;
+    }
     let slot = &shared.cycle_slots[(generation & 1) as usize];
     loop {
         let current = slot.load(Ordering::Acquire);
@@ -38,7 +43,12 @@ pub(super) fn push_cycle(shared: &Shared, sequence: u64, delta: i32) -> CyclePus
 }
 
 pub(super) fn take_cycles(shared: &Shared, sequence: u64) -> i32 {
-    let generation = u32::try_from(sequence).unwrap_or(u32::MAX);
+    let Ok(generation) = u32::try_from(sequence) else {
+        return 0;
+    };
+    if generation == 0 {
+        return 0;
+    }
     let slot = &shared.cycle_slots[(generation & 1) as usize];
     loop {
         let current = slot.load(Ordering::Acquire);

@@ -1,23 +1,22 @@
+use std::time::{Duration, Instant};
+
+use lotus_core::notification::{NotificationCount, count_from_description};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Accessibility::{IUIAutomation, TreeScope_Descendants};
+use windows::Win32::UI::Accessibility::{
+    IUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker,
+};
 
 use super::discovery;
 
-pub fn badge_count(automation_id: &str, description: &str) -> Option<u32> {
-    if description.eq_ignore_ascii_case("no notifications") || description.trim().is_empty()
-    {
-        return None;
-    }
-    let number = description
-        .split(|character: char| !character.is_ascii_digit())
-        .find(|part| !part.is_empty())
-        .and_then(|part| part.parse::<u32>().ok());
-    match number {
-        Some(_) if is_discord(automation_id) => Some(10),
-        Some(0) => None,
-        Some(value) => Some(value),
-        None => Some(1),
-    }
+const DISCORD_SCAN_BUDGET: Duration = Duration::from_millis(200);
+const DISCORD_NODE_BUDGET: usize = 1_024;
+const DISCORD_MAX_DEPTH: usize = 64;
+
+pub fn badge_count(automation_id: &str, description: &str) -> Option<NotificationCount> {
+    count_from_description(description).map(|mut count| {
+        count.is_lower_bound |= is_discord(automation_id);
+        count
+    })
 }
 
 pub fn discord_badge_count(automation: &IUIAutomation, automation_id: &str) -> Option<u32> {
@@ -26,49 +25,71 @@ pub fn discord_badge_count(automation: &IUIAutomation, automation_id: &str) -> O
         "Appid: com.squirrel.DiscordCanary.DiscordCanary" => "DiscordCanary.exe",
         _ => return None,
     };
-    discovery::discord_windows(executable_name)
+    let deadline = Instant::now() + DISCORD_SCAN_BUDGET;
+    let mut remaining = DISCORD_NODE_BUDGET;
+    discovery::discord_windows(executable_name, deadline)
         .into_iter()
-        .find_map(|window| discord_window_badge_count(automation, window))
+        .find_map(|window| {
+            discord_window_badge_count(automation, window, &mut remaining, deadline)
+        })
 }
 
-fn discord_window_badge_count(automation: &IUIAutomation, window: HWND) -> Option<u32> {
-    // SAFETY: `window` is a live top-level HWND found synchronously above.
+/// Walk lazily rather than asking the provider to materialize its entire tree.
+/// Exhausted discovery leaves the taskbar's lower-bound evidence available.
+fn discord_window_badge_count(
+    automation: &IUIAutomation,
+    window: HWND,
+    remaining: &mut usize,
+    deadline: Instant,
+) -> Option<u32> {
+    if *remaining == 0 || Instant::now() >= deadline {
+        return None;
+    }
+    // SAFETY: The handle was discovered synchronously; stale handles fail the query.
     let root = unsafe { automation.ElementFromHandle(window) }.ok()?;
-    // SAFETY: The condition and returned elements belong to this automation client.
-    let condition = unsafe { automation.CreateTrueCondition() }.ok()?;
-    // SAFETY: The query is synchronous and all COM values remain alive while traversed.
-    let elements = unsafe { root.FindAll(TreeScope_Descendants, &condition) }.ok()?;
-    // SAFETY: The walker belongs to this automation client.
     let walker = unsafe { automation.RawViewWalker() }.ok()?;
-    // SAFETY: The returned array stays alive for all bounded indexed reads below.
-    let length = unsafe { elements.Length() }.ok()?;
-    for index in 0..length {
-        // SAFETY: `index` is bounded by the array length returned above.
-        let Ok(element) = (unsafe { elements.GetElement(index) }) else {
-            continue;
-        };
-        // SAFETY: UI Automation owns the returned BSTR and windows-rs copies it safely.
-        let Ok(value) = (unsafe { element.CurrentName() }) else {
-            continue;
-        };
-        let value = value.to_string();
-        let Ok(count) = value.parse::<u32>() else {
-            continue;
-        };
-        // SAFETY: `element` belongs to this tree and the parent query is read-only.
-        let Ok(parent) = (unsafe { walker.GetParentElement(&element) }) else {
-            continue;
-        };
-        // SAFETY: UI Automation owns the returned BSTR and windows-rs copies it safely.
-        let Ok(parent_class) = (unsafe { parent.CurrentClassName() }) else {
-            continue;
-        };
-        let parent_class = parent_class.to_string();
-        if parent_class.starts_with("lowerBadge_") {
+    let mut element = unsafe { walker.GetFirstChildElement(&root) }.ok()?;
+    let mut ancestors = Vec::new();
+    loop {
+        if *remaining == 0 || Instant::now() >= deadline {
+            return None;
+        }
+        *remaining -= 1;
+        if let Some(count) = discord_element_badge_count(&walker, &element) {
             return Some(count);
         }
+        if ancestors.len() + 1 < DISCORD_MAX_DEPTH
+            && let Ok(child) = unsafe { walker.GetFirstChildElement(&element) }
+        {
+            ancestors.push(element);
+            element = child;
+            continue;
+        }
+        loop {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            if let Ok(sibling) = unsafe { walker.GetNextSiblingElement(&element) } {
+                element = sibling;
+                break;
+            }
+            element = ancestors.pop()?;
+        }
     }
-    None
+}
+
+fn discord_element_badge_count(
+    walker: &IUIAutomationTreeWalker,
+    element: &IUIAutomationElement,
+) -> Option<u32> {
+    let value = unsafe { element.CurrentName() }.ok()?.to_string();
+    let count = value.parse::<u32>().ok()?;
+    let parent = unsafe { walker.GetParentElement(element) }.ok()?;
+    unsafe { parent.CurrentClassName() }
+        .ok()?
+        .to_string()
+        .starts_with("lowerBadge_")
+        .then_some(count)
 }
 
 pub fn is_discord(automation_id: &str) -> bool {

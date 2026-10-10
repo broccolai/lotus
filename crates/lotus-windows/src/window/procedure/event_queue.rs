@@ -87,6 +87,23 @@ impl EventQueue {
         self.0.borrow_mut().clear();
     }
 
+    /// Scene cycling changes pointer targets without changing native geometry.
+    pub(super) fn clear_switcher_input(&self) {
+        let mut queue = self.0.borrow_mut();
+        let PendingEvents::Switcher(events) = &mut *queue else {
+            unreachable!("switcher input invalidation requires a switcher queue");
+        };
+        events.retain(|event| {
+            matches!(
+                event,
+                SwitcherEvent::Resized { .. }
+                    | SwitcherEvent::DpiChanged { .. }
+                    | SwitcherEvent::RenderRequested
+                    | SwitcherEvent::CloseRequested
+            )
+        });
+    }
+
     pub(super) fn kind(&self) -> WindowKind {
         self.0.borrow().kind()
     }

@@ -15,16 +15,33 @@ use self::replica::{MonitorDock, ReplicaEventDrain};
 #[derive(Clone, Copy)]
 pub(super) enum DockAction {
     Activate {
+        interaction_revision: u64,
         target: DockHitTarget,
         owner: WindowHandle,
         anchor: Option<SignedPoint>,
     },
     Context {
+        interaction_revision: u64,
         target: DockHitTarget,
         anchor: SignedPoint,
         alignment: PopupAlignment,
         shift_held: bool,
     },
+}
+
+impl DockAction {
+    pub(super) const fn interaction_revision(self) -> u64 {
+        match self {
+            Self::Activate {
+                interaction_revision,
+                ..
+            }
+            | Self::Context {
+                interaction_revision,
+                ..
+            } => interaction_revision,
+        }
+    }
 }
 
 pub(super) struct MonitorDockEventDrain {
@@ -42,6 +59,7 @@ pub(super) struct MonitorPresentationInput {
 pub(super) struct MonitorReplicaInput {
     pub(super) owner: WindowHandle,
     pub(super) scene: DockScene,
+    pub(super) interaction_revision: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -333,7 +351,12 @@ impl MonitorDocks {
         for (window, replica_input) in windows.into_iter().zip(inputs) {
             let scene = replica_input.scene;
             docks.push(MonitorDock::create(
-                dock, window, scene, settings, graphics,
+                dock,
+                window,
+                scene,
+                replica_input.interaction_revision,
+                settings,
+                graphics,
             )?);
         }
         self.docks = docks;
@@ -362,7 +385,13 @@ impl MonitorDocks {
         }
 
         for (replica, replica_input) in self.docks.iter_mut().zip(inputs) {
-            replica.refresh(dock, replica_input.scene, settings, graphics)?;
+            replica.refresh(
+                dock,
+                replica_input.scene,
+                replica_input.interaction_revision,
+                settings,
+                graphics,
+            )?;
         }
         Ok(())
     }

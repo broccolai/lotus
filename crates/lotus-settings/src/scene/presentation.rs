@@ -556,8 +556,12 @@ impl SettingsScene {
                     output,
                     bounds,
                     control,
-                    "Apply",
-                    self.is_dirty(),
+                    if self.restart_ready() {
+                        "Restart"
+                    } else {
+                        "Apply"
+                    },
+                    self.can_apply(),
                     true,
                 );
             }
@@ -683,7 +687,13 @@ impl SettingsScene {
                 preset.map_or("Custom", |preset| preset.name()),
                 settings_rect(segment),
                 small(self, true),
-                self.theme().text,
+                self.theme()
+                    .canvas
+                    .blend(color, color.alpha)
+                    .contrasting_color(
+                        Color::rgb(0x18, 0x1A, 0x20),
+                        Color::rgb(0xF7, 0xF8, 0xFB),
+                    ),
             ));
         }
         self.present_focus(output, SettingsControl::SurfacePreset, bounds);
@@ -786,11 +796,13 @@ impl SettingsScene {
                     "+",
                     settings_rect(swatch),
                     small(self, true),
-                    if color.relative_luminance() > 0.5 {
-                        Color::rgb(0x18, 0x1A, 0x20)
-                    } else {
-                        Color::rgb(0xF7, 0xF8, 0xFB)
-                    },
+                    self.theme()
+                        .canvas
+                        .blend(color, color.alpha)
+                        .contrasting_color(
+                            Color::rgb(0x18, 0x1A, 0x20),
+                            Color::rgb(0xF7, 0xF8, 0xFB),
+                        ),
                 ));
             }
         }
@@ -1149,9 +1161,15 @@ impl SettingsScene {
         output: &mut Presentation<Asset>,
         layout: &SettingsLayout,
     ) {
-        if self.is_dirty() {
+        if self.is_dirty() || self.restart_pending() {
             output.push(text(
-                "Unsaved changes",
+                if self.is_dirty() && self.restart_pending() {
+                    "Save edits before restarting"
+                } else if self.is_dirty() {
+                    "Unsaved changes"
+                } else {
+                    "Restart to finish applying settings"
+                },
                 rect(
                     scale(self, 244),
                     layout.size.height().saturating_sub(scale(self, 72)),

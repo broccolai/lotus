@@ -24,6 +24,7 @@ pub(super) struct MonitorDock {
     window: DockReplicaWindow,
     surface: ScheduledSurface<CompositionSurfaceState>,
     scene: DockScene,
+    interaction_revision: u64,
     presenter: DockPresenter,
     auto_hide_engaged: bool,
     auto_hidden: bool,
@@ -43,6 +44,7 @@ impl MonitorDock {
         dock: &DockWindow,
         window: DockReplicaWindow,
         scene: DockScene,
+        interaction_revision: u64,
         settings: &DockSettings,
         graphics: &mut DeviceState,
     ) -> Result<Self, AppError> {
@@ -58,6 +60,7 @@ impl MonitorDock {
             window,
             surface: ScheduledSurface::new(surface),
             scene,
+            interaction_revision,
             presenter: DockPresenter::default(),
             auto_hide_engaged: false,
             auto_hidden: false,
@@ -168,17 +171,31 @@ impl MonitorDock {
     pub(super) fn refresh(
         &mut self,
         dock: &DockWindow,
-        scene: DockScene,
+        mut scene: DockScene,
+        interaction_revision: u64,
         settings: &DockSettings,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        let interaction_changed = self.interaction_revision != interaction_revision;
+        if !interaction_changed {
+            scene.retain_interaction_from(&self.scene);
+        }
+        let size = scene.desired_size();
+        if interaction_changed
+            || self.scene.desired_size() != size
+            || self.scene.dpi() != scene.dpi()
+        {
+            let physical = NonZeroPhysicalSize::new(size.width(), size.height())
+                .ok_or(AppError::ZeroSizedSurface)?;
+            dock.place_secondary_dock_window(&self.window, physical, settings)?;
+            resize_surface(graphics, self.surface.value_mut(), surface_size(size))?;
+        }
+        if interaction_changed {
+            lotus_windows::backdrop::apply_dock_settings(self.window.handle(), settings);
+        }
         self.scene = scene;
-        let size = self.scene.desired_size();
-        let physical = NonZeroPhysicalSize::new(size.width(), size.height())
-            .ok_or(AppError::ZeroSizedSurface)?;
-        dock.place_secondary_dock_window(&self.window, physical, settings)?;
-        lotus_windows::backdrop::apply_dock_settings(self.window.handle(), settings);
-        resize_surface(graphics, self.surface.value_mut(), surface_size(size))?;
+        self.interaction_revision = interaction_revision;
+        self.surface.invalidate();
         Ok(())
     }
 
@@ -214,6 +231,7 @@ impl MonitorDock {
                         self.popup_target_anchor(*request)
                     {
                         actions.push(DockAction::Context {
+                            interaction_revision: self.interaction_revision,
                             target,
                             anchor,
                             alignment,
@@ -277,6 +295,7 @@ impl MonitorDock {
                 let changed = self.scene.set_pressed(None);
                 let action = if pressed == target {
                     target.map(|target| DockAction::Activate {
+                        interaction_revision: self.interaction_revision,
                         target,
                         owner: self.window.handle(),
                         anchor: self.activation_anchor(target, x, y),

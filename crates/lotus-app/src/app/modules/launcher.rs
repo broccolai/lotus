@@ -85,9 +85,9 @@ impl ModuleHost {
 
     pub(in crate::app) fn record_successful_launcher_launch(
         &mut self,
-        launch_target: &str,
+        entry: &lotus_core::search::ApplicationEntry,
     ) {
-        self.launcher.record_successful_launch(launch_target);
+        self.launcher.record_successful_launch(entry);
     }
 
     pub(in crate::app) fn dismiss_popups_for_activation(&mut self) {

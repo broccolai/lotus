@@ -58,6 +58,9 @@ fn identifiers_are_supported(expression: &str) -> bool {
                     | "int"
                     | "pi"
                     | "e"
+                    // Scientific notation also uses E; the expression parser
+                    // validates its numeric context and rejects an unbound E.
+                    | "E"
             )
         })
 }
@@ -77,7 +80,7 @@ fn normalized_expression(query: &str) -> Option<String> {
         || expression
             .split_whitespace()
             .any(|part| matches!(part, "x" | "X"));
-    if !has_math_shape || !expression.bytes().any(|byte| byte.is_ascii_digit()) {
+    if !has_math_shape {
         return None;
     }
 
@@ -100,12 +103,19 @@ fn normalize_word_multiply(expression: &str) -> String {
 }
 
 fn format_value(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    let integer = value.round();
     let integer_tolerance = f64::EPSILON * value.abs().max(1.0) * 8.0;
-    if value.fract().abs() <= integer_tolerance && value.abs() < 1.0e15 {
-        return format!("{value:.0}");
+    if integer != 0.0
+        && (value - integer).abs() <= integer_tolerance
+        && value.abs() < 1.0e15
+    {
+        return format!("{integer:.0}");
     }
 
-    if value == 0.0 || (1.0e-9..1.0e12).contains(&value.abs()) {
+    if (1.0e-9..1.0e12).contains(&value.abs()) {
         return format!("{value:.10}")
             .trim_end_matches('0')
             .trim_end_matches('.')

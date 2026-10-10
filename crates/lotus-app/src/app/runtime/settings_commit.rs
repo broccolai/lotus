@@ -1,6 +1,6 @@
 use lotus_core::settings::DockSettings;
 use lotus_dock::model::SettingsImpact;
-use lotus_windows::activation::launch_target;
+use lotus_settings::scene::SettingsSubmission;
 use lotus_windows::dialog::show_error;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::interaction::request_exit;
@@ -62,7 +62,6 @@ enum PresentationRefresh {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum IntegrationRefresh {
-    None,
     StartupSyncOnly { start_with_windows: bool },
     FullRuntime { start_with_windows: bool },
 }
@@ -78,25 +77,29 @@ pub(super) fn apply_changed_settings(
     context: &mut SettingsEventContext<'_>,
     mode: SettingsApplyMode,
 ) -> Result<bool, AppError> {
+    let submitted = context.auxiliary.settings_submission();
     next.application_icon_overrides = context
         .auxiliary
         .merge_application_icon_overrides(context.dock_model.settings());
     let Some(settings) = context.dock_model.prepare_settings(next)? else {
+        if context.settings_persistence.has_pending_operation() {
+            show_settings_persistence_rejection(PersistenceRequestError::Busy, context);
+            return Ok(false);
+        }
+        let settings = context.dock_model.settings().clone();
+        let mut change = prepare_settings_change(settings.clone(), &settings, mode);
+        complete_submission(&submitted, settings, &mut change.effects, context);
         if mode == SettingsApplyMode::OnboardingRestart {
             context.auxiliary.end_onboarding();
-            let change = prepare_settings_change(
-                context.dock_model.settings().clone(),
-                context.dock_model.settings(),
-                mode,
-            );
-            apply_committed_settings(change.effects, context)?;
-            return Ok(true);
         }
-        return Ok(false);
+        let restarting = change.effects.restart != RestartDisposition::None;
+        apply_committed_settings(change.effects, context)?;
+        return Ok(restarting);
     };
     let request = context.settings_persistence.request_save(
         SettingsSaveReason::Apply {
             onboarding: mode == SettingsApplyMode::OnboardingRestart,
+            submitted: Box::new(submitted),
         },
         settings,
     );
@@ -129,13 +132,17 @@ pub(super) fn apply_persisted_settings(
     settings: DockSettings,
     context: &mut SettingsEventContext<'_>,
 ) -> Result<(), AppError> {
-    let mode = match reason {
-        SettingsSaveReason::Apply { onboarding } => {
-            if onboarding {
+    let (mode, submitted) = match reason {
+        SettingsSaveReason::Apply {
+            onboarding,
+            submitted,
+        } => {
+            let mode = if onboarding {
                 SettingsApplyMode::OnboardingRestart
             } else {
                 SettingsApplyMode::Ordinary
-            }
+            };
+            (mode, submitted)
         }
         SettingsSaveReason::Reorder | SettingsSaveReason::Pin => {
             let applications = context.auxiliary.reconcile_application_view(
@@ -162,7 +169,7 @@ pub(super) fn apply_persisted_settings(
             return Ok(());
         }
     };
-    let change =
+    let mut change =
         prepare_settings_change(settings.clone(), context.dock_model.settings(), mode);
     let applications = context.auxiliary.reconcile_application_view(
         context.window_tracker.current_windows(),
@@ -170,10 +177,11 @@ pub(super) fn apply_persisted_settings(
         context.window_tracker.window_revision(),
     );
     context.dock_model.commit_persisted_settings(
-        settings,
+        settings.clone(),
         context.window_tracker.current_windows(),
         applications.clone(),
     )?;
+    complete_submission(&submitted, settings, &mut change.effects, context);
     context.auxiliary.reconcile_switcher_windows(
         context.window_tracker.current_windows(),
         applications,
@@ -183,6 +191,35 @@ pub(super) fn apply_persisted_settings(
         context.auxiliary.end_onboarding();
     }
     apply_committed_settings(change.effects, context)
+}
+
+fn complete_submission(
+    submitted: &SettingsSubmission,
+    settings: DockSettings,
+    effects: &mut SettingsEffects,
+    context: &mut SettingsEventContext<'_>,
+) {
+    let requested = effects.restart;
+    let ready = context.auxiliary.complete_settings_save(
+        submitted,
+        settings,
+        requested != RestartDisposition::None,
+    );
+    effects.restart = if ready {
+        if requested == RestartDisposition::Onboarding {
+            RestartDisposition::Onboarding
+        } else {
+            RestartDisposition::Ordinary
+        }
+    } else {
+        if requested != RestartDisposition::None {
+            lotus_windows::diagnostics::record_message(
+                "settings.restart_deferred",
+                "preserved unsaved edits made while settings were being saved",
+            );
+        }
+        RestartDisposition::None
+    };
 }
 
 pub(super) fn show_settings_persistence_failure(
@@ -215,15 +252,8 @@ fn prepare_settings_change(
         SettingsChangeKind::Unchanged
     };
 
-    let effects = match mode {
-        SettingsApplyMode::OnboardingRestart => SettingsEffects {
-            change,
-            restart: RestartDisposition::Onboarding,
-            applications: ApplicationManagerRefresh::None,
-            presentation: PresentationRefresh::SettingsMaterialOnly,
-            integration: IntegrationRefresh::None,
-        },
-        SettingsApplyMode::Ordinary if impact.changed => SettingsEffects {
+    let mut effects = if impact.changed {
+        SettingsEffects {
             change,
             restart: if impact.restart_required {
                 RestartDisposition::Ordinary
@@ -233,15 +263,19 @@ fn prepare_settings_change(
             applications: ApplicationManagerRefresh::IfApplicationsPageIsOpen,
             presentation: PresentationRefresh::FullRuntime,
             integration: IntegrationRefresh::FullRuntime { start_with_windows },
-        },
-        SettingsApplyMode::Ordinary => SettingsEffects {
+        }
+    } else {
+        SettingsEffects {
             change,
             restart: RestartDisposition::None,
             applications: ApplicationManagerRefresh::None,
             presentation: PresentationRefresh::SettingsMaterialOnly,
             integration: IntegrationRefresh::StartupSyncOnly { start_with_windows },
-        },
+        }
     };
+    if mode == SettingsApplyMode::OnboardingRestart {
+        effects.restart = RestartDisposition::Onboarding;
+    }
 
     SettingsChange { effects }
 }
@@ -267,6 +301,11 @@ fn apply_committed_settings(
         context.startup_registration_allowed,
     );
     if result.change == SettingsChangeKind::Unchanged {
+        restart_if_required(
+            result.restart,
+            context.auxiliary.settings_owner(),
+            context.startup_mode,
+        );
         return Ok(());
     }
 
@@ -298,7 +337,6 @@ fn restart_after_onboarding(
     graphics: &mut DeviceState,
     startup_mode: StartupMode,
 ) -> Result<(), AppError> {
-    auxiliary.mark_settings_applied(settings.clone());
     auxiliary.hide_settings();
     if let Err(error) = restart_current_process(startup_mode) {
         auxiliary.open_settings_without_refresh(settings, graphics)?;
@@ -328,7 +366,6 @@ fn synchronize_startup(
     startup_registration_allowed: bool,
 ) {
     let start_with_windows = match integration {
-        IntegrationRefresh::None => return,
         IntegrationRefresh::StartupSyncOnly { start_with_windows }
         | IntegrationRefresh::FullRuntime { start_with_windows } => start_with_windows,
     };
@@ -409,7 +446,6 @@ fn finish_runtime_refresh(
     auxiliary: &mut ModuleHost,
     dock_model: &DockRuntime,
 ) {
-    auxiliary.mark_settings_applied(dock_model.settings().clone());
     auxiliary.clear_icon_caches();
     if application_manager == ApplicationManagerRefresh::IfApplicationsPageIsOpen
         && auxiliary.settings_on_apps_page()
@@ -443,9 +479,18 @@ fn show_restart_error(owner: WindowHandle, error: &RestartError) {
 
 pub(super) fn restart_current_process(mode: StartupMode) -> Result<(), RestartError> {
     let executable = std::env::current_exe()?;
-    let mut arguments = format!("--restart-after {} --open-settings", std::process::id());
-    arguments.push(' ');
-    arguments.push_str(mode.restart_argument());
-    launch_target(&executable.to_string_lossy(), Some(&arguments))?;
+    // Start the known executable directly: a shell extension must not delay the
+    // handoff, and the current process exits only after creation succeeds.
+    std::process::Command::new(executable)
+        .args([
+            "--restart-after",
+            &std::process::id().to_string(),
+            "--open-settings",
+            mode.restart_argument(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
     Ok(())
 }

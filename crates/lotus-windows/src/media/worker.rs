@@ -1,53 +1,116 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::time::Duration;
 
+use lotus_media::{MediaMailbox, MediaRefresh, MediaRefreshRequests, MediaWorkerState};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
 use super::session::MediaWorker;
-use super::{MediaCommand, MediaEvent};
+use super::{MediaCommand, MediaEvent, MediaSessionId};
 use crate::messages::MEDIA_WAKE as MEDIA_WAKE_MESSAGE;
 
 pub(super) enum WorkerCommand {
-    Refresh,
-    Execute(MediaCommand),
-    Shutdown,
+    Wake,
+    Execute {
+        state: MediaWorkerState,
+        session: MediaSessionId,
+        command: MediaCommand,
+    },
 }
 
 pub(super) fn run_worker(
     owner_thread: u32,
     commands: &Receiver<WorkerCommand>,
-    callback_sender: Sender<WorkerCommand>,
-    events: &Sender<MediaEvent>,
+    callback_sender: &SyncSender<WorkerCommand>,
+    mailbox: &Arc<MediaMailbox>,
 ) {
-    let refresh_pending = Arc::new(AtomicBool::new(true));
-    let callback = RefreshCallback::new(callback_sender, Arc::clone(&refresh_pending));
-    let mut media = match MediaWorker::start(callback) {
-        Ok(media) => media,
-        Err(error) => {
-            publish_event(
-                owner_thread,
-                events,
-                MediaEvent::Unavailable(error.to_string()),
-            );
-            return;
+    let _completion = WorkerCompletion(Arc::clone(mailbox));
+    let refresh_pending = Arc::new(MediaRefreshRequests::default());
+    let mut applied = None;
+    let mut media = None;
+    loop {
+        let state = mailbox.state();
+        if state.is_stopped() {
+            break;
         }
-    };
-
-    refresh_pending.store(false, Ordering::Release);
-    media.refresh(owner_thread, events);
-
-    while let Ok(command) = commands.recv() {
-        match command {
-            WorkerCommand::Refresh => {
-                refresh_pending.store(false, Ordering::Release);
-                media.refresh(owner_thread, events);
+        if applied != Some(state) {
+            // Subscriptions and all COM objects retire on their owning worker.
+            media = None;
+            applied = Some(state);
+            let _ = refresh_pending.take();
+            if state.is_enabled() {
+                let callback = RefreshCallback::new(
+                    callback_sender.clone(),
+                    Arc::clone(&refresh_pending),
+                    Arc::clone(mailbox),
+                    state,
+                );
+                match MediaWorker::start(callback) {
+                    Ok(worker) => {
+                        media = Some(worker);
+                        refresh_pending.request(MediaRefresh::Properties);
+                    }
+                    Err(error) => publish_event(
+                        owner_thread,
+                        mailbox,
+                        state,
+                        MediaEvent::Unavailable(error.to_string()),
+                    ),
+                }
             }
-            WorkerCommand::Execute(command) => media.execute(command),
-            WorkerCommand::Shutdown => break,
         }
+        // Foreign calls can outlive a toggle. Recheck before doing more work,
+        // and tag publications with the configuration captured before the call.
+        if mailbox.state() != state {
+            continue;
+        }
+        if let Some(worker) = &mut media
+            && let Some(refresh) = refresh_pending.take()
+        {
+            worker.refresh(refresh, owner_thread, mailbox, state);
+        }
+        if mailbox.state() != state {
+            continue;
+        }
+        let command = match commands.recv_timeout(Duration::from_secs(30)) {
+            Ok(command) => command,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if state.is_enabled() {
+                    if media.is_none() {
+                        applied = None;
+                    } else {
+                        refresh_pending.request(MediaRefresh::Properties);
+                    }
+                }
+                continue;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        match command {
+            WorkerCommand::Wake => {}
+            WorkerCommand::Execute {
+                state,
+                session,
+                command,
+            } => {
+                if mailbox.accepts(state)
+                    && applied == Some(state)
+                    && let Some(worker) = &media
+                {
+                    worker.execute(session, command);
+                }
+            }
+        }
+    }
+}
+
+struct WorkerCompletion(Arc<MediaMailbox>);
+
+impl Drop for WorkerCompletion {
+    fn drop(&mut self) {
+        self.0.stop();
     }
 }
 
@@ -61,31 +124,44 @@ pub(super) fn current_thread_id() -> u32 {
 
 #[derive(Clone)]
 pub(super) struct RefreshCallback {
-    sender: Sender<WorkerCommand>,
-    pending: Arc<AtomicBool>,
+    sender: SyncSender<WorkerCommand>,
+    pending: Arc<MediaRefreshRequests>,
+    mailbox: Arc<MediaMailbox>,
+    state: MediaWorkerState,
 }
 
 impl RefreshCallback {
-    pub(super) fn new(sender: Sender<WorkerCommand>, pending: Arc<AtomicBool>) -> Self {
-        Self { sender, pending }
+    pub(super) fn new(
+        sender: SyncSender<WorkerCommand>,
+        pending: Arc<MediaRefreshRequests>,
+        mailbox: Arc<MediaMailbox>,
+        state: MediaWorkerState,
+    ) -> Self {
+        Self {
+            sender,
+            pending,
+            mailbox,
+            state,
+        }
     }
 
-    pub(super) fn request(&self) {
-        if self.pending.swap(true, Ordering::AcqRel) {
+    pub(super) fn request(&self, refresh: MediaRefresh) {
+        if !self.mailbox.accepts(self.state) || !self.pending.request(refresh) {
             return;
         }
-        if self.sender.send(WorkerCommand::Refresh).is_err() {
-            self.pending.store(false, Ordering::Release);
-        }
+        // Keep the dirty flag if the bounded queue is full: the worker checks
+        // it while consuming the commands that already provide a wake.
+        let _ = self.sender.try_send(WorkerCommand::Wake);
     }
 }
 
 pub(super) fn publish_event(
     owner_thread: u32,
-    events: &Sender<MediaEvent>,
+    mailbox: &MediaMailbox,
+    state: MediaWorkerState,
     event: MediaEvent,
 ) {
-    if events.send(event).is_err() {
+    if !mailbox.publish(state, event) {
         return;
     }
 

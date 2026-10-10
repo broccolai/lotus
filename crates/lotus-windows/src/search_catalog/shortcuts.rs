@@ -5,7 +5,7 @@ use lotus_core::search::ApplicationEntry;
 
 use super::super::application_identity::shortcut_application_id;
 use super::super::launch::{
-    command_line_arguments, resolve_executable, shortcut_arguments,
+    command_line_parameters, resolve_executable, shortcut_arguments,
 };
 
 pub(super) fn shortcut_entry(
@@ -63,7 +63,7 @@ fn chromium_web_app_identity(arguments: Option<&str>, target: Option<&Path>) -> 
 }
 
 fn chromium_web_app_arguments(arguments: &str) -> bool {
-    command_line_arguments(arguments).iter().any(|argument| {
+    command_line_parameters(arguments).iter().any(|argument| {
         let argument = argument.to_ascii_lowercase();
         argument.starts_with("--app-id=") || argument.starts_with("--app=")
     })

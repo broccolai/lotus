@@ -1,27 +1,21 @@
 use std::thread::JoinHandle;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WorkerJoinPolicy {
-    Always,
-    WhenFinished,
-}
-
 pub(crate) struct BackgroundWorker {
     handle: Option<JoinHandle<()>>,
     stop: Option<Box<dyn FnOnce()>>,
-    join_policy: WorkerJoinPolicy,
 }
 
 impl BackgroundWorker {
-    pub(crate) fn new(
-        handle: JoinHandle<()>,
-        join_policy: WorkerJoinPolicy,
-        stop: impl FnOnce() + 'static,
-    ) -> Self {
+    pub(crate) fn is_running(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+    }
+
+    pub(crate) fn new(handle: JoinHandle<()>, stop: impl FnOnce() + 'static) -> Self {
         Self {
             handle: Some(handle),
             stop: Some(Box::new(stop)),
-            join_policy,
         }
     }
 
@@ -32,7 +26,7 @@ impl BackgroundWorker {
         let Some(handle) = self.handle.take() else {
             return;
         };
-        if self.join_policy == WorkerJoinPolicy::Always || handle.is_finished() {
+        if handle.is_finished() {
             let _ = handle.join();
         }
     }

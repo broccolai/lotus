@@ -1,6 +1,6 @@
 use lotus_core::dock::DockItem;
 use lotus_core::settings::{ApplicationIconOverride, DockSettings};
-use lotus_settings::scene::SettingsApplicationRecord;
+use lotus_settings::scene::{SettingsApplicationRecord, SettingsSubmission};
 use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::SettingsEvent;
@@ -47,20 +47,36 @@ impl ModuleHost {
         source_index: usize,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        let Some(record) = application_icon_manager_record(dock_model, source_index) else {
+        let icon = dock_model.application_icon_preview(source_index);
+        let Some(item) = dock_model.item(source_index) else {
             return Ok(());
         };
-        let identity = record.id.clone();
         let application_catalog = self.applications.snapshot();
+        let mut record = application_catalog
+            .application_index_for_key(&item.application_key)
+            .and_then(|index| application_catalog.applications.get(index))
+            .map_or_else(
+                || SettingsApplicationRecord::from_dock(item, dock_model.settings()),
+                |application| {
+                    SettingsApplicationRecord::from_registered(
+                        application,
+                        dock_model.settings(),
+                    )
+                },
+            );
+        record.icon = icon;
+        let identity = record.id.clone();
         let mut applications = application_records(
             &application_catalog,
             dock_model.items(),
             dock_model.settings(),
         );
-        if !applications
-            .iter()
-            .any(|application| application.id == identity)
+        if let Some(application) = applications
+            .iter_mut()
+            .find(|application| application.id.eq_ignore_ascii_case(&identity))
         {
+            application.icon = record.icon;
+        } else {
             applications.push(record);
         }
 
@@ -103,8 +119,18 @@ impl ModuleHost {
         self.settings.merged_application_icon_overrides(current)
     }
 
-    pub(in crate::app) fn mark_settings_applied(&mut self, applied: DockSettings) {
-        self.settings.mark_applied(applied);
+    pub(in crate::app) fn settings_submission(&self) -> SettingsSubmission {
+        self.settings.submission()
+    }
+
+    pub(in crate::app) fn complete_settings_save(
+        &mut self,
+        submitted: &SettingsSubmission,
+        applied: DockSettings,
+        requires_restart: bool,
+    ) -> bool {
+        self.settings
+            .complete_save(submitted, applied, requires_restart)
     }
 
     pub(in crate::app) fn apply_material_to_settings_window(
@@ -277,42 +303,12 @@ impl ModuleHost {
     }
 
     fn refresh_application_records(&mut self, dock_items: &[DockItem]) {
-        let selected = self.settings.selected_application_id().clone();
         let settings = self.settings.draft().clone();
         let application_catalog = self.applications.snapshot();
         let applications = application_records(&application_catalog, dock_items, &settings);
 
         self.settings.set_applications(applications);
-        if let Some(selected) = selected {
-            self.settings.open_application_manager(&selected);
-        }
-
         self.settings
             .hydrate_application_previews(&application_catalog, dock_items);
     }
-}
-
-fn application_icon_manager_record(
-    dock_model: &mut DockRuntime,
-    source_index: usize,
-) -> Option<SettingsApplicationRecord> {
-    let icon = dock_model.application_icon_preview(source_index);
-    let item = dock_model.item(source_index)?;
-    let custom = dock_model
-        .settings()
-        .application_icon_override_for(&item.application_identity());
-    let id = custom.map_or_else(|| item.id.clone(), |override_| override_.id.clone());
-    Some(SettingsApplicationRecord {
-        id: id.clone(),
-        name: item.display_name.clone(),
-        icon,
-        app_user_model_id: item.app_user_model_id.clone(),
-        match_executables: std::path::Path::new(&item.executable_path)
-            .file_name()
-            .and_then(|name| name.to_str().map(str::to_owned))
-            .into_iter()
-            .collect(),
-        customized: custom.is_some(),
-        missing_icon: false,
-    })
 }

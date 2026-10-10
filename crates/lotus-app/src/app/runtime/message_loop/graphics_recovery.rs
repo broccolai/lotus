@@ -60,6 +60,10 @@ impl MessageLoop<'_, '_> {
                     self.primary_dock.invalidate();
                     self.auxiliary.invalidate_surfaces();
                     self.last_monitor_key = None;
+                    // The recovery wake returns before normal event processing.
+                    // Recreated surfaces need a frame even when the tracker is idle.
+                    self.pending_monitor_sync = true;
+                    self.pending_frame = true;
                     lotus_windows::diagnostics::record_diagnostic(
                         "graphics.recovered",
                         &format!("generation={}", self.graphics.generation()),

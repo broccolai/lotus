@@ -139,7 +139,9 @@ fn native_panel_or_fallback(
 ) -> Result<(), String> {
     match native {
         Ok(true) => Ok(()),
-        Ok(false) => launch_target(fallback, None).map_err(|error| error.to_string()),
+        Ok(false) => launch_target(fallback, None)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         Err(error) => Err(error.to_string()),
     }
 }

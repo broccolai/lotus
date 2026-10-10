@@ -250,9 +250,6 @@ impl ResponsivenessMetrics {
             resolution_unregistered: self
                 .application_resolution_unregistered
                 .load(Ordering::Relaxed),
-            resolution_prevented: self
-                .application_resolution_prevented
-                .load(Ordering::Relaxed),
             resolution_total_us: self
                 .application_resolution_total_us
                 .load(Ordering::Relaxed),

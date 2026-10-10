@@ -128,17 +128,10 @@ fn apply_settings_minimum_size(hwnd: HWND, lparam: LPARAM) -> LRESULT {
     let Ok(display) = nearest_display(hwnd) else {
         return LRESULT(0);
     };
-    let work_width = display
-        .work_area
-        .right
-        .saturating_sub(display.work_area.left);
-    let work_height = display
-        .work_area
-        .bottom
-        .saturating_sub(display.work_area.top);
     let margin = dpi.physical_i32(SETTINGS_WORK_AREA_MARGIN_DIPS);
-    let maximum_width = work_width.saturating_sub(margin.saturating_mul(2)).max(1);
-    let maximum_height = work_height.saturating_sub(margin.saturating_mul(2)).max(1);
+    let available = display.work_area.inset(margin);
+    let maximum_width = available.width().max(1);
+    let maximum_height = available.height().max(1);
     let minimum = fit_size_within(
         dpi.physical_i32(SETTINGS_MIN_WIDTH_DIPS),
         dpi.physical_i32(SETTINGS_MIN_HEIGHT_DIPS),
@@ -213,49 +206,24 @@ fn settings_dpi_bounds(hwnd: HWND, suggested: &RECT, wparam: WPARAM) -> RECT {
     }
     let center_x = suggested
         .left
-        .saturating_add((suggested.right - suggested.left) / 2);
+        .saturating_add(suggested.right.saturating_sub(suggested.left) / 2);
     let center_y = suggested
         .top
-        .saturating_add((suggested.bottom - suggested.top) / 2);
+        .saturating_add(suggested.bottom.saturating_sub(suggested.top) / 2);
     let Ok(display) = nearest_display_to_point(center_x, center_y) else {
         return *suggested;
     };
     let dpi = DpiScale::from_system(u32::try_from(wparam.0 & 0xFFFF).unwrap_or_default());
     let margin = dpi.physical_i32(SETTINGS_WORK_AREA_MARGIN_DIPS);
-    let maximum_width = display
-        .work_area
-        .right
-        .saturating_sub(display.work_area.left)
-        .saturating_sub(margin.saturating_mul(2))
-        .max(1);
-    let maximum_height = display
-        .work_area
-        .bottom
-        .saturating_sub(display.work_area.top)
-        .saturating_sub(margin.saturating_mul(2))
-        .max(1);
+    let available = display.work_area.inset(margin);
     let (width, height) = fit_size_within(
         suggested.right.saturating_sub(suggested.left),
         suggested.bottom.saturating_sub(suggested.top),
-        maximum_width,
-        maximum_height,
+        available.width().max(1),
+        available.height().max(1),
     );
-    let left = suggested.left.clamp(
-        display.work_area.left.saturating_add(margin),
-        display
-            .work_area
-            .right
-            .saturating_sub(margin)
-            .saturating_sub(width),
-    );
-    let top = suggested.top.clamp(
-        display.work_area.top.saturating_add(margin),
-        display
-            .work_area
-            .bottom
-            .saturating_sub(margin)
-            .saturating_sub(height),
-    );
+    let (left, top) =
+        available.clamp_origin_for_size(suggested.left, suggested.top, width, height);
     RECT {
         left,
         top,
@@ -272,7 +240,7 @@ fn apply_configured_region(hwnd: HWND) {
 fn stop_animation_timer(hwnd: HWND) {
     with_window_state(hwnd, |state| {
         let _ = state.set_animation_active(hwnd, false);
-        let _ = state.set_mascot_animation_delay(hwnd, None);
+        let _ = state.set_mascot_animation_deadline(hwnd, None);
     });
 }
 fn size_from_lparam(lparam: LPARAM) -> (u32, u32) {

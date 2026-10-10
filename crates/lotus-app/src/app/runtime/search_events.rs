@@ -1,9 +1,8 @@
 use lotus_core::window::WindowInfo;
 use lotus_search::command::CommandId;
-use lotus_windows::activation::launch_target;
 use lotus_windows::clipboard::{read_text, write_text};
 use lotus_windows::dialog::show_error;
-use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth};
+use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::DockWindow;
 
 use super::presentation::present_dock_change;
@@ -57,10 +56,7 @@ pub(super) fn drain_search_events_up_to(
         let outcome =
             match auxiliary.handle_launcher_event(event, dock, graphics, dock_model) {
                 Ok(outcome) => outcome,
-                Err(error)
-                    if error.mark_graphics_lost(graphics)
-                        || graphics.health() == GraphicsDeviceHealth::Lost =>
-                {
+                Err(error) if error.defer_for_graphics_recovery(graphics) => {
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -94,12 +90,7 @@ fn paste_search_clipboard(
 
     match auxiliary.paste_into_launcher(&text, dock, graphics) {
         Ok(()) => Ok(()),
-        Err(error)
-            if error.mark_graphics_lost(graphics)
-                || graphics.health() == GraphicsDeviceHealth::Lost =>
-        {
-            Ok(())
-        }
+        Err(error) if error.defer_for_graphics_recovery(graphics) => Ok(()),
         Err(error) => Err(error),
     }
 }
@@ -116,7 +107,7 @@ fn execute_search_submission(
             execute_search_command(command, dock, graphics, dock_model, auxiliary)
         }
         LauncherSubmission::Calculation(value) => {
-            if let Err(error) = write_text(&value) {
+            if let Err(error) = write_text(dock.handle(), &value) {
                 show_error(
                     dock.handle(),
                     "Lotus Calculator",
@@ -126,13 +117,13 @@ fn execute_search_submission(
             Ok(())
         }
         LauncherSubmission::Application(entry) => {
-            match launch_target(&entry.launch_target, entry.invocation_arguments()) {
-                Ok(()) => auxiliary.record_successful_launcher_launch(&entry.launch_target),
-                Err(error) => show_error(
+            let name = entry.name.clone();
+            if let Err(error) = crate::app::shell_launch::launch_search(entry) {
+                show_error(
                     dock.handle(),
                     "Lotus Search",
-                    &format!("Lotus could not open {}.\n\n{error}", entry.name),
-                ),
+                    &format!("Lotus could not open {name}.\n\n{error}"),
+                );
             }
             Ok(())
         }

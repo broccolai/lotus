@@ -2,7 +2,7 @@ use lotus_core::module::ModuleId;
 use lotus_media::MediaHitTarget;
 use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
-use lotus_windows::window::StatusEvent;
+use lotus_windows::window::{DockWindow, StatusEvent};
 
 use super::{ModuleHost, StatusZoneActivation};
 use crate::app::AppError;
@@ -75,10 +75,19 @@ impl ModuleHost {
         &mut self,
         zone_index: usize,
         event: StatusEvent,
+        dock: &DockWindow,
+        dock_model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<Option<StatusZoneActivation>, AppError> {
         self.status
-            .handle_event(zone_index, event, graphics)
+            .handle_event(
+                zone_index,
+                event,
+                dock,
+                dock_model.settings(),
+                dock_model.media(),
+                graphics,
+            )
             .map(|activation| {
                 activation.map(|(action, owner, anchor)| StatusZoneActivation {
                     action,

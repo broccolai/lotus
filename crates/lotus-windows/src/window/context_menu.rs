@@ -5,7 +5,6 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::w;
 
 use crate::NativeError;
 
@@ -13,7 +12,7 @@ type Result<T> = std::result::Result<T, NativeError>;
 
 use crate::platform::windows::backdrop;
 use crate::platform::windows::display::nearest_display_to_point;
-use crate::platform::windows::native_window::{NativeWindow, WindowCreation, WindowHandle};
+use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
 use crate::window::procedure::{
     ContextMenuEvent, DismissRequest, SignedPoint, WindowClass, WindowState,
 };
@@ -35,11 +34,9 @@ pub enum PopupAlignment {
 impl ContextMenuWindow {
     pub(super) fn create(class: Rc<WindowClass>, owner: HWND) -> Result<Self> {
         let extended_style = WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0);
-        let window = NativeWindow::create(
+        let window = class.create_window(
             WindowCreation {
-                instance: class.instance(),
-                class_name: WindowClass::NAME,
-                title: w!("Lotus actions"),
+                title: "Lotus actions",
                 extended_style,
                 style: WS_POPUP,
                 x: 0,
@@ -71,6 +68,104 @@ impl ContextMenuWindow {
         alignment: PopupAlignment,
         size: NonZeroPhysicalSize,
     ) -> Result<u32> {
+        self.place_at(anchor, alignment, size, false)
+    }
+
+    /// Refresh a scene with unchanged input targets. Queued events survive only
+    /// when the resolved native position, size and DPI also remain unchanged.
+    pub fn refresh_at(
+        &mut self,
+        anchor: SignedPoint,
+        alignment: PopupAlignment,
+        size: NonZeroPhysicalSize,
+    ) -> Result<u32> {
+        self.place_at(anchor, alignment, size, true)
+    }
+
+    fn place_at(
+        &mut self,
+        anchor: SignedPoint,
+        alignment: PopupAlignment,
+        size: NonZeroPhysicalSize,
+        preserve_input: bool,
+    ) -> Result<u32> {
+        if !preserve_input {
+            self.window.state().advance_interaction();
+        }
+        let placement = match PopupPlacement::resolve(anchor, alignment, size) {
+            Ok(placement) => placement,
+            Err(error) => {
+                if preserve_input {
+                    self.window.state().advance_interaction();
+                }
+                return Err(error);
+            }
+        };
+        if preserve_input
+            && self.window.dpi() == placement.dpi
+            && self.window.matches_placement(
+                placement.x,
+                placement.y,
+                placement.width,
+                placement.height,
+            )
+        {
+            return Ok(placement.dpi);
+        }
+        if preserve_input {
+            self.window.state().advance_interaction();
+        }
+        self.window.update_topmost(
+            placement.x,
+            placement.y,
+            placement.width,
+            placement.height,
+        )?;
+        Ok(placement.dpi)
+    }
+
+    pub fn show(&mut self) {
+        self.window.show_and_focus();
+    }
+
+    pub fn hide(&mut self) {
+        self.window.hide();
+    }
+
+    pub fn drain_events_up_to(
+        &mut self,
+        limit: usize,
+    ) -> impl Iterator<Item = ContextMenuEvent> + '_ {
+        self.window.state().drain_events_up_to(limit).into_iter()
+    }
+
+    pub fn has_pending_events(&self) -> bool {
+        self.window.state().has_pending_events()
+    }
+
+    pub fn accepts_dismiss(&self, request: DismissRequest) -> bool {
+        self.window.state().accepts_dismiss(request)
+    }
+
+    pub fn interaction_generation(&self) -> usize {
+        self.window.state().interaction_generation()
+    }
+}
+
+struct PopupPlacement {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    dpi: u32,
+}
+
+impl PopupPlacement {
+    fn resolve(
+        anchor: SignedPoint,
+        alignment: PopupAlignment,
+        size: NonZeroPhysicalSize,
+    ) -> Result<Self> {
         let display = nearest_display_to_point(anchor.x, anchor.y)?;
         let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
         let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
@@ -86,38 +181,12 @@ impl ContextMenuWindow {
             width,
             height,
         );
-
-        self.window.prepare_topmost(x, y, width, height)?;
-        Ok(display.dpi()?.dpi())
-    }
-
-    pub fn show(&mut self) {
-        self.window.show_and_focus();
-    }
-
-    pub fn hide(&mut self) {
-        self.window.hide();
-    }
-
-    pub fn drain_events_up_to(
-        &mut self,
-        limit: usize,
-    ) -> impl Iterator<Item = ContextMenuEvent> + '_ {
-        self.window
-            .state_mut()
-            .drain_events_up_to(limit)
-            .into_iter()
-    }
-
-    pub fn has_pending_events(&self) -> bool {
-        self.window.state().has_pending_events()
-    }
-
-    pub fn accepts_dismiss(&self, request: DismissRequest) -> bool {
-        self.window.state().accepts_dismiss(request)
-    }
-
-    pub fn interaction_generation(&self) -> usize {
-        self.window.state().interaction_generation()
+        Ok(Self {
+            x,
+            y,
+            width,
+            height,
+            dpi: display.dpi()?.dpi(),
+        })
     }
 }

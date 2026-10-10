@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::search::{ApplicationEntry, SearchCatalog, SearchUsage};
+use crate::search::{ApplicationEntry, SearchCatalog, SearchUsage, application_identity};
 
 pub const DEFAULT_VISIBLE_RESULT_LIMIT: usize = 5;
 
@@ -76,8 +76,18 @@ impl LauncherModel {
     }
 
     pub fn replace_catalog(&mut self, catalog: SearchCatalog) {
+        let selected = self.selected_entry().map(application_identity);
         self.catalog = catalog;
         self.refresh_results();
+        if let Some(identity) = selected
+            && let Some(index) = self
+                .results
+                .iter()
+                .position(|entry| application_identity(entry) == identity)
+        {
+            self.selected = Some(index);
+            self.ensure_selected_visible();
+        }
     }
 
     pub fn set_result_limit(&mut self, result_limit: usize) -> bool {
@@ -85,7 +95,12 @@ impl LauncherModel {
             return false;
         }
         self.result_limit = result_limit;
-        self.refresh_results();
+        self.selected = if result_limit == 0 || self.results.is_empty() {
+            None
+        } else {
+            Some(self.selected.unwrap_or(0))
+        };
+        self.ensure_selected_visible();
         true
     }
 
@@ -130,8 +145,8 @@ impl LauncherModel {
         self.selected.and_then(|index| self.results.get(index))
     }
 
-    pub fn record_launch(&mut self, launch_target: &str) -> bool {
-        let changed = self.usage.record_launch(launch_target);
+    pub fn record_launch(&mut self, entry: &ApplicationEntry) -> bool {
+        let changed = self.usage.record_launch(entry);
         if changed && self.query.is_empty() {
             self.refresh_results();
         }
@@ -171,7 +186,7 @@ impl LauncherModel {
     }
 
     pub fn move_selection(&mut self, movement: SelectionMove) {
-        if self.results.is_empty() {
+        if self.result_limit == 0 || self.results.is_empty() {
             self.selected = None;
             return;
         }
@@ -185,6 +200,9 @@ impl LauncherModel {
     }
 
     pub fn select_index(&mut self, index: usize) -> bool {
+        if index >= self.results().len() {
+            return false;
+        }
         let Some(index) = self.visible_start.checked_add(index) else {
             return false;
         };

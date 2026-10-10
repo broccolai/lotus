@@ -1,12 +1,16 @@
 use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use lotus_media::{MediaControls, MediaHitTarget, PlaybackState};
+use lotus_media::{MediaControls, MediaHitTarget, MediaSessionId, PlaybackState};
 pub use lotus_ui::icon::{RasterIcon, RasterIconId};
 use lotus_ui::theme::Theme;
 
 pub type DockIcon<Asset> = lotus_ui::icon::Icon<Asset>;
 
+mod departure;
 mod layout;
+mod pointer;
 mod presentation;
 
 pub use presentation::DockPresenter;
@@ -17,6 +21,13 @@ const DEFAULT_HORIZONTAL_PADDING_DIP: u32 = 12;
 const DEFAULT_VERTICAL_PADDING_DIP: u32 = 8;
 const DRAG_VERTICAL_TOLERANCE_DIP: u32 = 24;
 const DIPS_PER_INCH: u64 = 96;
+pub const EXIT_DURATION: Duration = Duration::from_millis(80);
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum DockItemIdentity {
+    Source(usize),
+    Named(Arc<str>),
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DockBadge {
@@ -28,10 +39,11 @@ pub enum DockBadge {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DockItem<Asset> {
     source_index: usize,
+    identity: DockItemIdentity,
     pub icon: DockIcon<Asset>,
     pub badge: Option<DockBadge>,
     running: bool,
-    exiting: bool,
+    exit_started: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,6 +73,7 @@ pub struct SystemStatusItem<Asset> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MediaItem<Asset> {
+    pub session: MediaSessionId,
     pub source_id: String,
     pub title: String,
     pub artist: String,
@@ -121,20 +134,22 @@ impl<Asset> DockItem<Asset> {
     pub const fn new(icon: Asset) -> Self {
         Self {
             source_index: 0,
+            identity: DockItemIdentity::Source(0),
             icon: DockIcon::Embedded(icon),
             badge: None,
             running: false,
-            exiting: false,
+            exit_started: None,
         }
     }
 
     pub const fn with_source_index(source_index: usize, icon: DockIcon<Asset>) -> Self {
         Self {
             source_index,
+            identity: DockItemIdentity::Source(source_index),
             icon,
             badge: None,
             running: false,
-            exiting: false,
+            exit_started: None,
         }
     }
 
@@ -155,11 +170,23 @@ impl<Asset> DockItem<Asset> {
     }
 
     pub fn set_exiting(&mut self, exiting: bool) {
-        self.exiting = exiting;
+        if exiting {
+            self.exit_started.get_or_insert_with(Instant::now);
+        } else {
+            self.exit_started = None;
+        }
     }
 
     pub const fn is_exiting(&self) -> bool {
-        self.exiting
+        self.exit_started.is_some()
+    }
+
+    pub fn set_identity(&mut self, identity: impl Into<Arc<str>>) {
+        self.identity = DockItemIdentity::Named(identity.into());
+    }
+
+    pub const fn identity(&self) -> &DockItemIdentity {
+        &self.identity
     }
 
     pub fn set_badge(&mut self, badge: Option<DockBadge>) {
@@ -223,7 +250,7 @@ impl DockMetrics {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct DockScene<Asset> {
     dpi: NonZeroU32,
     metrics: DockMetrics,
@@ -234,6 +261,7 @@ pub struct DockScene<Asset> {
     media: Option<MediaItem<Asset>>,
     status_items: Vec<SystemStatusItem<Asset>>,
     items: Vec<DockItem<Asset>>,
+    departure_targets: Option<Vec<DockItem<Asset>>>,
     interaction: DockInteractionState,
     drag: Option<DockDragState>,
     theme: Theme,
@@ -256,6 +284,7 @@ impl<Asset: Clone> DockScene<Asset> {
             media: None,
             status_items: Vec::new(),
             items,
+            departure_targets: None,
             interaction: DockInteractionState::default(),
             drag: None,
             theme: Theme::default(),
@@ -287,11 +316,17 @@ impl<Asset: Clone> DockScene<Asset> {
         let Some(dpi) = NonZeroU32::new(dpi) else {
             return false;
         };
+        if self.dpi == dpi {
+            return false;
+        }
         self.dpi = dpi;
+        self.interaction = DockInteractionState::default();
+        self.drag = None;
         true
     }
 
     pub fn replace_items(&mut self, items: Vec<DockItem<Asset>>) {
+        self.departure_targets = None;
         self.items = items;
         if self.drag.is_some_and(|drag| {
             !self
@@ -331,16 +366,20 @@ impl<Asset: Clone> DockScene<Asset> {
         self.show_desktop_button = visible;
     }
 
-    pub fn replace_media(&mut self, media: Option<MediaItem<Asset>>) {
+    pub fn replace_media(&mut self, media: Option<MediaItem<Asset>>) -> bool {
+        let targets = self.pointer_targets();
         self.media = media;
+        self.reconcile_pointer_targets(&targets)
     }
 
     pub const fn media(&self) -> Option<&MediaItem<Asset>> {
         self.media.as_ref()
     }
 
-    pub fn replace_status_items(&mut self, items: Vec<SystemStatusItem<Asset>>) {
+    pub fn replace_status_items(&mut self, items: Vec<SystemStatusItem<Asset>>) -> bool {
+        let targets = self.pointer_targets();
         self.status_items = items;
+        self.reconcile_pointer_targets(&targets)
     }
 
     pub fn status_items(&self) -> &[SystemStatusItem<Asset>] {
@@ -367,7 +406,7 @@ impl<Asset: Clone> DockScene<Asset> {
         if !self
             .items
             .iter()
-            .any(|item| item.source_index == source_index)
+            .any(|item| item.source_index == source_index && !item.is_exiting())
         {
             return false;
         }
@@ -469,10 +508,12 @@ impl PixelRect {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LaidOutItem<Asset> {
     pub source_index: usize,
+    pub identity: DockItemIdentity,
     pub icon: DockIcon<Asset>,
     pub badge: Option<DockBadge>,
     pub running: bool,
     pub exiting: bool,
+    pub exit_started: Option<Instant>,
     pub bounds: PixelRect,
     pub hit_bounds: PixelRect,
 }
@@ -529,7 +570,7 @@ impl<Asset> DockLayout<Asset> {
     pub fn hit_test(&self, x: u32, y: u32) -> Option<DockHitTarget> {
         self.items
             .iter()
-            .find(|item| item.hit_bounds.contains(x, y))
+            .find(|item| !item.exiting && item.hit_bounds.contains(x, y))
             .map_or_else(
                 || {
                     (self.launcher_button_visible && self.jirachi_hit_bounds.contains(x, y))

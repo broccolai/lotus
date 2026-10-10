@@ -2,12 +2,15 @@ use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
-use lotus_core::application::{LaunchSpec, WindowApplicationFacts};
+use lotus_core::application::{
+    LaunchSpec, ObservedProperty, WindowApplicationFactsObservation,
+};
 use lotus_core::window::WindowId;
 use windows::Win32::Foundation::{HWND, PROPERTYKEY};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
 };
+use windows::Win32::System::Variant::VT_NULL;
 use windows::Win32::UI::Shell::PropertiesSystem::{
     IPropertyStore, SHGetPropertyStoreForWindow,
 };
@@ -47,7 +50,7 @@ struct RelaunchApplication {
 
 pub(crate) fn window_application_identity_in_apartment(
     window: WindowId,
-) -> Option<WindowApplicationFacts> {
+) -> Option<WindowApplicationFactsObservation> {
     let window = window_handle(window)?;
 
     let properties: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(window) }.ok()?;
@@ -55,17 +58,23 @@ pub(crate) fn window_application_identity_in_apartment(
     // This runs on the tracker worker. Resolving the executable is required to find the
     // complete unquoted target instead of treating the first whitespace-delimited token
     // as an executable.
-    let relaunch = string_property(&properties, &RELAUNCH_COMMAND)
-        .as_deref()
-        .and_then(relaunch_application)
-        .and_then(|launch| LaunchSpec::new(&launch.target, launch.arguments.as_deref()));
-    Some(WindowApplicationFacts {
-        window_app_user_model_id: string_property(&properties, &APP_USER_MODEL_ID),
-        process_app_user_model_id: None,
+    let relaunch = match observed_string_property(&properties, &RELAUNCH_COMMAND) {
+        ObservedProperty::Unavailable => ObservedProperty::Unavailable,
+        ObservedProperty::Value(command) => ObservedProperty::Value(
+            command
+                .as_deref()
+                .and_then(relaunch_application)
+                .and_then(|launch| {
+                    LaunchSpec::new(&launch.target, launch.arguments.as_deref())
+                }),
+        ),
+    };
+    Some(WindowApplicationFactsObservation {
+        window_app_user_model_id: observed_string_property(&properties, &APP_USER_MODEL_ID),
         relaunch,
-        display_name: string_property(&properties, &RELAUNCH_DISPLAY_NAME),
-        icon_resource: string_property(&properties, &RELAUNCH_ICON),
-        prevent_pinning: bool_property(&properties, &PREVENT_PINNING).unwrap_or(false),
+        display_name: observed_string_property(&properties, &RELAUNCH_DISPLAY_NAME),
+        icon_resource: observed_string_property(&properties, &RELAUNCH_ICON),
+        prevent_pinning: observed_bool_property(&properties, &PREVENT_PINNING),
     })
 }
 
@@ -78,7 +87,10 @@ pub(crate) fn shortcut_application_id(path: &Path) -> Option<String> {
     unsafe { persist.Load(PCWSTR(path.as_ptr()), STGM_READ) }.ok()?;
     let properties: IPropertyStore = shortcut.cast().ok()?;
 
-    string_property(&properties, &APP_USER_MODEL_ID)
+    match observed_string_property(&properties, &APP_USER_MODEL_ID) {
+        ObservedProperty::Value(value) => value,
+        ObservedProperty::Unavailable => None,
+    }
 }
 
 fn relaunch_application(command: &str) -> Option<RelaunchApplication> {
@@ -113,17 +125,39 @@ fn parse_relaunch_application(
     })
 }
 
-fn string_property(properties: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
-    let value = unsafe { properties.GetValue(key) }.ok()?;
-    let value = BSTR::try_from(&value).ok()?.to_string();
+fn observed_string_property(
+    properties: &IPropertyStore,
+    key: &PROPERTYKEY,
+) -> ObservedProperty<Option<String>> {
+    let Ok(value) = (unsafe { properties.GetValue(key) }) else {
+        return ObservedProperty::Unavailable;
+    };
+    if value.is_empty() || value.vt() == VT_NULL {
+        return ObservedProperty::Value(None);
+    }
+    let Ok(value) = BSTR::try_from(&value) else {
+        return ObservedProperty::Unavailable;
+    };
+    let value = value.to_string();
     let value = value.trim();
 
-    (!value.is_empty()).then(|| value.to_owned())
+    ObservedProperty::Value((!value.is_empty()).then(|| value.to_owned()))
 }
 
-fn bool_property(properties: &IPropertyStore, key: &PROPERTYKEY) -> Option<bool> {
-    let value = unsafe { properties.GetValue(key) }.ok()?;
-    bool::try_from(&value).ok()
+fn observed_bool_property(
+    properties: &IPropertyStore,
+    key: &PROPERTYKEY,
+) -> ObservedProperty<bool> {
+    let Ok(value) = (unsafe { properties.GetValue(key) }) else {
+        return ObservedProperty::Unavailable;
+    };
+    if value.is_empty() || value.vt() == VT_NULL {
+        return ObservedProperty::Value(false);
+    }
+    match bool::try_from(&value) {
+        Ok(value) => ObservedProperty::Value(value),
+        Err(_) => ObservedProperty::Unavailable,
+    }
 }
 
 fn window_handle(window: WindowId) -> Option<HWND> {

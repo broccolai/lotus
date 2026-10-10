@@ -3,6 +3,11 @@ use std::path::Path;
 
 use crate::window::TrackedWindowKey;
 
+mod candidates;
+pub use candidates::ApplicationCandidates;
+mod facts;
+pub use facts::{ObservedProperty, WindowApplicationFactsObservation};
+
 /// A normalized runtime application identity.  This deliberately keeps registered,
 /// launch, executable, and ephemeral identities distinct.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -31,7 +36,7 @@ impl LaunchSpec {
     pub fn signature(&self) -> String {
         format!(
             "{}\u{1f}{}",
-            normalized_path(&self.target).unwrap_or_default(),
+            normalized_launch_target(&self.target).unwrap_or_default(),
             self.arguments
                 .as_deref()
                 .and_then(trimmed_value)
@@ -49,6 +54,7 @@ impl ApplicationKey {
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
         if launch.arguments.is_none()
+            && launch_uri_parts(&launch.target).is_none()
             && is_executable
             && let Some(path) = normalized_path(&launch.target)
         {
@@ -266,7 +272,7 @@ impl ApplicationIdentity {
         Self {
             registered_id: registered_id
                 .filter(|value| is_reliable_registered_id(value))
-                .map(normalized),
+                .and_then(normalized_value),
             stable_id: stable_id.and_then(normalized_value),
             executable_path,
             executable_aliases: aliases,
@@ -551,6 +557,30 @@ fn chromium_profile_context(arguments: &[String]) -> (String, String) {
         user_data.unwrap_or_else(|| "default-user-data".into()),
         profile.unwrap_or_else(|| "default-profile".into()),
     )
+}
+
+#[must_use]
+pub fn normalized_launch_target(value: &str) -> Option<String> {
+    let value = value.trim();
+    if let Some((scheme, payload)) = launch_uri_parts(value) {
+        // URI payloads can contain case-sensitive paths, queries, and opaque data.
+        Some(format!("{}:{payload}", scheme.to_ascii_lowercase()))
+    } else {
+        normalized_path(value)
+    }
+}
+
+fn launch_uri_parts(value: &str) -> Option<(&str, &str)> {
+    let (scheme, payload) = value.split_once(':')?;
+    (scheme.len() > 1
+        && scheme
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+        && scheme
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')))
+    .then_some((scheme, payload))
 }
 
 #[must_use]

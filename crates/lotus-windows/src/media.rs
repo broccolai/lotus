@@ -1,17 +1,17 @@
-mod artwork;
 mod session;
 mod worker;
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread;
 
-use lotus_media::MediaSnapshot;
+use lotus_media::MediaMailbox;
+pub use lotus_media::{MediaEvent, MediaSessionId, MediaSessionSnapshot};
 use thiserror::Error;
 
-pub use self::artwork::{MediaArtworkError, decode_artwork};
 pub use self::worker::is_media_wake;
 use self::worker::{WorkerCommand, current_thread_id, run_worker};
-use crate::background_worker::{BackgroundWorker, WorkerJoinPolicy};
+use crate::background_worker::BackgroundWorker;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaCommand {
@@ -21,31 +21,28 @@ pub enum MediaCommand {
     Next,
 }
 
-#[derive(Debug)]
-pub enum MediaEvent {
-    Snapshot(Option<MediaSnapshot>),
-    Unavailable(String),
-}
-
 #[derive(Debug, Error)]
 pub enum MediaControllerError {
     #[error("Lotus could not start its media worker: {0}")]
     Start(#[from] std::io::Error),
     #[error("the Lotus media worker is no longer available")]
     Disconnected,
+    #[error("the Lotus media command queue is full")]
+    Busy,
 }
 
 pub struct MediaController {
-    commands: Sender<WorkerCommand>,
-    events: Receiver<MediaEvent>,
+    commands: SyncSender<WorkerCommand>,
+    mailbox: Arc<MediaMailbox>,
     worker: BackgroundWorker,
 }
 
 impl MediaController {
     pub fn start() -> Result<Self, MediaControllerError> {
         let owner_thread = current_thread_id();
-        let (command_sender, command_receiver) = mpsc::channel();
-        let (event_sender, event_receiver) = mpsc::channel();
+        let (command_sender, command_receiver) = mpsc::sync_channel(32);
+        let mailbox = Arc::new(MediaMailbox::new(true));
+        let worker_mailbox = Arc::clone(&mailbox);
         let callback_sender = command_sender.clone();
         let worker = thread::Builder::new()
             .name("lotus-media-controls".into())
@@ -53,29 +50,58 @@ impl MediaController {
                 run_worker(
                     owner_thread,
                     &command_receiver,
-                    callback_sender,
-                    &event_sender,
+                    &callback_sender,
+                    &worker_mailbox,
                 );
             })?;
 
         let stop_sender = command_sender.clone();
+        let stop_mailbox = Arc::clone(&mailbox);
         Ok(Self {
             commands: command_sender,
-            events: event_receiver,
-            worker: BackgroundWorker::new(worker, WorkerJoinPolicy::Always, move || {
-                let _ = stop_sender.send(WorkerCommand::Shutdown);
+            mailbox,
+            worker: BackgroundWorker::new(worker, move || {
+                stop_mailbox.stop();
+                let _ = stop_sender.try_send(WorkerCommand::Wake);
             }),
         })
     }
 
-    pub fn execute(&self, command: MediaCommand) -> Result<(), MediaControllerError> {
+    pub fn is_running(&self) -> bool {
+        self.worker.is_running()
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        if self.mailbox.set_enabled(enabled) {
+            // A full queue already has work to wake the worker. Configuration
+            // and stop state are checked before every queued command.
+            let _ = self.commands.try_send(WorkerCommand::Wake);
+        }
+    }
+
+    pub fn execute(
+        &self,
+        session: MediaSessionId,
+        command: MediaCommand,
+    ) -> Result<(), MediaControllerError> {
+        let state = self.mailbox.state();
+        if !state.is_enabled() || !self.is_running() {
+            return Err(MediaControllerError::Disconnected);
+        }
         self.commands
-            .send(WorkerCommand::Execute(command))
-            .map_err(|_| MediaControllerError::Disconnected)
+            .try_send(WorkerCommand::Execute {
+                state,
+                session,
+                command,
+            })
+            .map_err(|error| match error {
+                TrySendError::Full(_) => MediaControllerError::Busy,
+                TrySendError::Disconnected(_) => MediaControllerError::Disconnected,
+            })
     }
 
     pub fn drain_events(&self) -> impl Iterator<Item = MediaEvent> + '_ {
-        self.events.try_iter()
+        self.mailbox.take().into_iter()
     }
 }
 

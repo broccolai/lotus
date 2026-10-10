@@ -9,7 +9,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
-use windows::core::w;
 
 use super::auto_hide::RestingPlacement;
 use super::procedure::{DockEvent, StatusEvent, WindowClass, WindowState};
@@ -60,11 +59,9 @@ impl StatusWindow {
     ) -> Result<Self> {
         let extended_style =
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0);
-        let window = NativeWindow::create(
+        let window = class.create_window(
             WindowCreation {
-                instance: class.instance(),
-                class_name: WindowClass::NAME,
-                title: w!("Lotus system status"),
+                title: "Lotus system status",
                 extended_style,
                 style: WS_POPUP,
                 x: initial_display.bounds.right - 1,
@@ -307,10 +304,7 @@ impl StatusWindow {
         &mut self,
         limit: usize,
     ) -> impl Iterator<Item = StatusEvent> + '_ {
-        self.window
-            .state_mut()
-            .drain_events_up_to(limit)
-            .into_iter()
+        self.window.state().drain_events_up_to(limit).into_iter()
     }
 
     pub fn has_pending_events(&self) -> bool {
@@ -398,11 +392,7 @@ impl DockReplicaWindow {
         &mut self,
         limit: usize,
     ) -> impl Iterator<Item = DockEvent> + '_ {
-        self.0
-            .window
-            .state_mut()
-            .drain_events_up_to(limit)
-            .into_iter()
+        self.0.window.state().drain_events_up_to(limit).into_iter()
     }
     pub fn has_pending_events(&self) -> bool {
         self.0.has_pending_events()

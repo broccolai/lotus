@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use minhook::{MH_STATUS, MinHook};
 use windows::Win32::Foundation::HWND;
@@ -10,7 +10,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-use crate::protocol::{DISABLE_SENTINEL, acknowledge, config_message, decode_anchor};
+use crate::lease::PlacementLease;
+use crate::protocol::{
+    DISABLE_SENTINEL, acknowledge, config_message, configuration_anchor, decode_anchor,
+    encode_anchor,
+};
 use crate::{target, worker};
 
 const LEASE_MILLISECONDS: u64 = 1_500;
@@ -18,11 +22,8 @@ const LEASE_MILLISECONDS: u64 = 1_500;
 type SetWindowPosFn =
     unsafe extern "system" fn(HWND, HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS) -> BOOL;
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
+static LEASE: PlacementLease = PlacementLease::new();
 static HOOK_CREATED: AtomicBool = AtomicBool::new(false);
-static ANCHOR_X: AtomicI32 = AtomicI32::new(0);
-static ANCHOR_Y: AtomicI32 = AtomicI32::new(0);
-static LEASE_DEADLINE: AtomicU64 = AtomicU64::new(0);
 static ORIGINAL_SET_WINDOW_POS: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn handle_message(message: &CWPSTRUCT) {
@@ -30,34 +31,34 @@ pub(crate) fn handle_message(message: &CWPSTRUCT) {
         return;
     }
     if message.lParam.0 == DISABLE_SENTINEL {
-        ENABLED.store(false, Ordering::Release);
-        LEASE_DEADLINE.store(0, Ordering::Release);
-        acknowledge(message.wParam, true);
+        LEASE.cancel();
         return;
     }
 
-    let (anchor_x, anchor_y) = decode_anchor(message.lParam.0);
-    ANCHOR_X.store(anchor_x, Ordering::Release);
-    ANCHOR_Y.store(anchor_y, Ordering::Release);
-    LEASE_DEADLINE.store(
-        tick_count().saturating_add(LEASE_MILLISECONDS),
-        Ordering::Release,
-    );
-
-    let Some(_configuration) = worker::begin_configuration() else {
-        acknowledge(message.wParam, false);
+    let Some((anchor_x, anchor_y)) = configuration_anchor(message.wParam, message.lParam)
+    else {
         return;
     };
-
-    let active = install();
-    if active {
-        LEASE_DEADLINE.store(
-            tick_count().saturating_add(LEASE_MILLISECONDS),
-            Ordering::Release,
-        );
+    // Capture cancellation ownership before waiting for the native hook guard.
+    let ticket = LEASE.begin_configuration();
+    let Some(_configuration) = worker::begin_configuration() else {
+        acknowledge(message.wParam, message.lParam, false);
+        return;
+    };
+    // A previous timed-out configuration can still be finishing in ShellHost.
+    // Validate again after acquiring the hook's configuration guard.
+    if configuration_anchor(message.wParam, message.lParam) != Some((anchor_x, anchor_y)) {
+        return;
     }
-    ENABLED.store(active, Ordering::Release);
-    acknowledge(message.wParam, active);
+    let active = install()
+        && configuration_anchor(message.wParam, message.lParam)
+            == Some((anchor_x, anchor_y))
+        && LEASE.publish(
+            ticket,
+            encode_anchor(anchor_x, anchor_y),
+            tick_count().saturating_add(LEASE_MILLISECONDS),
+        );
+    acknowledge(message.wParam, message.lParam, active);
 }
 
 fn install() -> bool {
@@ -111,7 +112,7 @@ fn enable_hook_at(target: *mut c_void) -> bool {
 }
 
 pub(crate) fn disable_after_lease() -> bool {
-    ENABLED.store(false, Ordering::Release);
+    LEASE.cancel();
     if !HOOK_CREATED.load(Ordering::Acquire) {
         return true;
     }
@@ -133,7 +134,7 @@ fn disable_hook_at(target: *mut c_void) -> bool {
 }
 
 pub(crate) fn lease_deadline() -> u64 {
-    LEASE_DEADLINE.load(Ordering::Acquire)
+    LEASE.deadline()
 }
 
 unsafe extern "system" fn hooked_set_window_pos(
@@ -151,18 +152,16 @@ unsafe extern "system" fn hooked_set_window_pos(
     }
     let original: SetWindowPosFn = unsafe { std::mem::transmute(original) };
 
-    if lease_active()
+    if let Some(lease) = LEASE.snapshot(tick_count())
         && target::is_control_center_window(window)
         && let Some(position) = target::desired_position(
             window,
             width,
             height,
             flags,
-            (
-                ANCHOR_X.load(Ordering::Acquire),
-                ANCHOR_Y.load(Ordering::Acquire),
-            ),
+            decode_anchor(lease.anchor),
         )
+        && LEASE.is_current(lease, tick_count())
     {
         x = position.0;
         y = position.1;
@@ -170,18 +169,6 @@ unsafe extern "system" fn hooked_set_window_pos(
     }
 
     unsafe { original(window, insert_after, x, y, width, height, flags) }
-}
-
-fn lease_active() -> bool {
-    if !ENABLED.load(Ordering::Acquire) {
-        return false;
-    }
-    if tick_count() <= LEASE_DEADLINE.load(Ordering::Acquire) {
-        return true;
-    }
-
-    ENABLED.store(false, Ordering::Release);
-    false
 }
 
 fn tick_count() -> u64 {

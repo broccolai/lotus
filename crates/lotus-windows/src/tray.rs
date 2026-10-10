@@ -1,9 +1,10 @@
 mod discovery;
 mod input;
 mod placement;
+mod worker;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
@@ -14,6 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use self::placement::PlacementOutcome;
+use self::worker::{TrayCoordinator, TrayCoordinatorState};
 use crate::WindowHandle;
 use crate::responsiveness::{FlyoutPhaseMetrics, METRICS};
 use crate::shell_bridge::ShellBridgeLease;
@@ -51,13 +53,6 @@ fn open_overflow_with_anchor(
     owner: WindowHandle,
     screen_x: Option<i32>,
 ) -> Result<(), TrayError> {
-    coordinator().send_input(&[
-        input::key(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
-        input::key(VK_B, KEYBD_EVENT_FLAGS::default()),
-        input::key(VK_B, KEYEVENTF_KEYUP),
-        input::key(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
-    ])?;
-
     submit(TrayRequest::Overflow {
         owner: owner.raw().0.addr(),
         screen_x,
@@ -94,19 +89,9 @@ fn open_windows_11_panel(
         return Ok(false);
     }
 
-    let owner_window = owner.raw();
-    let Some(_anchor) = discovery::window_anchor(owner_window) else {
-        return Ok(true);
-    };
-    coordinator().send_input(&[
-        input::key(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
-        input::key(key_code, KEYBD_EVENT_FLAGS::default()),
-        input::key(key_code, KEYEVENTF_KEYUP),
-        input::key(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
-    ])?;
-
     submit(TrayRequest::Panel {
-        owner: owner_window.0.addr(),
+        owner: owner.raw().0.addr(),
+        key_code,
         screen_x,
         submitted: Instant::now(),
         epoch: 0,
@@ -123,13 +108,7 @@ pub fn recover() -> TrayIntegrationHealth {
 }
 
 pub fn current_health() -> Option<TrayIntegrationHealth> {
-    COORDINATOR.get().map(|coordinator| {
-        if coordinator.state.worker_running.load(Ordering::Acquire) {
-            TrayIntegrationHealth::Healthy
-        } else {
-            TrayIntegrationHealth::Degraded
-        }
-    })
+    COORDINATOR.get().map(TrayCoordinator::health)
 }
 
 #[derive(Clone, Copy)]
@@ -142,167 +121,17 @@ enum TrayRequest {
     },
     Panel {
         owner: usize,
+        key_code: VIRTUAL_KEY,
         screen_x: Option<i32>,
         submitted: Instant,
         epoch: u64,
     },
 }
 
-struct TrayCoordinator {
-    state: Arc<TrayCoordinatorState>,
-}
-
-struct TrayCoordinatorState {
-    pending: Mutex<Option<TrayRequest>>,
-    wake: Condvar,
-    worker_running: AtomicBool,
-    recovery_epoch: AtomicU64,
-    side_effect: Mutex<()>,
-}
-
 static COORDINATOR: OnceLock<TrayCoordinator> = OnceLock::new();
 
 fn coordinator() -> &'static TrayCoordinator {
-    COORDINATOR.get_or_init(|| {
-        let state = Arc::new(TrayCoordinatorState {
-            pending: Mutex::new(None),
-            wake: Condvar::new(),
-            worker_running: AtomicBool::new(false),
-            recovery_epoch: AtomicU64::new(0),
-            side_effect: Mutex::new(()),
-        });
-        let coordinator = TrayCoordinator { state };
-        let _ = coordinator.ensure_worker();
-        coordinator
-    })
-}
-
-impl TrayCoordinator {
-    fn submit(&self, request: TrayRequest) -> Result<(), TrayError> {
-        if !self.ensure_worker() {
-            return Err(TrayError::WorkerUnavailable);
-        }
-
-        let mut pending = self
-            .state
-            .pending
-            .lock()
-            .map_err(|_| TrayError::WorkerUnavailable)?;
-        let request = request.with_epoch(self.state.recovery_epoch.load(Ordering::Acquire));
-        if pending.replace(request).is_some() {
-            METRICS.record_flyout_superseded();
-        }
-        self.state.wake.notify_one();
-        Ok(())
-    }
-
-    fn recover(&self) -> TrayIntegrationHealth {
-        self.state.recovery_epoch.fetch_add(1, Ordering::AcqRel);
-        let side_effect_drained = self.state.side_effect.lock().is_ok();
-        let pending_cleared = self
-            .state
-            .pending
-            .lock()
-            .is_ok_and(|mut pending| pending.take().is_some());
-        if pending_cleared {
-            crate::diagnostics::record_diagnostic(
-                "tray.recovery_pending_cleared",
-                "a stale flyout placement request was discarded",
-            );
-        }
-        self.state.wake.notify_all();
-
-        if side_effect_drained && self.ensure_worker() {
-            crate::diagnostics::record_diagnostic("tray.recovery", "worker=healthy");
-            TrayIntegrationHealth::Healthy
-        } else {
-            crate::diagnostics::record_diagnostic("tray.recovery", "worker=degraded");
-            TrayIntegrationHealth::Degraded
-        }
-    }
-
-    fn send_input(
-        &self,
-        inputs: &[windows::Win32::UI::Input::KeyboardAndMouse::INPUT],
-    ) -> Result<(), TrayError> {
-        let epoch = self.state.recovery_epoch.load(Ordering::Acquire);
-        self.with_current_side_effect(epoch, || input::send(inputs))
-            .ok_or(TrayError::WorkerUnavailable)??;
-        Ok(())
-    }
-
-    fn with_current_side_effect<T>(
-        &self,
-        epoch: u64,
-        effect: impl FnOnce() -> T,
-    ) -> Option<T> {
-        with_current_side_effect(&self.state, epoch, effect)
-    }
-
-    fn ensure_worker(&self) -> bool {
-        if self.state.worker_running.load(Ordering::Acquire) {
-            return true;
-        }
-        if self
-            .state
-            .worker_running
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return true;
-        }
-
-        let worker_state = Arc::clone(&self.state);
-        let spawned = std::thread::Builder::new()
-            .name("lotus-tray-placement".to_owned())
-            .spawn(move || run_worker(&worker_state))
-            .is_ok();
-        if !spawned {
-            self.state.worker_running.store(false, Ordering::Release);
-            crate::diagnostics::record_diagnostic(
-                "tray.worker_start_failed",
-                "worker=unavailable",
-            );
-        }
-        spawned
-    }
-}
-
-fn run_worker(state: &Arc<TrayCoordinatorState>) {
-    let _running = WorkerRunningGuard { state };
-    loop {
-        let request = {
-            let Ok(mut pending) = state.pending.lock() else {
-                return;
-            };
-            while pending.is_none() {
-                pending = match state.wake.wait(pending) {
-                    Ok(pending) => pending,
-                    Err(_) => return,
-                };
-            }
-            pending.take()
-        };
-
-        if let Some(request) = request
-            && std::panic::catch_unwind(|| process_request(state, request)).is_err()
-        {
-            crate::diagnostics::record_diagnostic(
-                "tray.worker_request_failed",
-                "panic=contained",
-            );
-        }
-    }
-}
-
-struct WorkerRunningGuard<'a> {
-    state: &'a TrayCoordinatorState,
-}
-
-impl Drop for WorkerRunningGuard<'_> {
-    fn drop(&mut self) {
-        self.state.worker_running.store(false, Ordering::Release);
-    }
+    COORDINATOR.get_or_init(TrayCoordinator::new)
 }
 
 impl TrayRequest {
@@ -321,11 +150,13 @@ impl TrayRequest {
             },
             Self::Panel {
                 owner,
+                key_code,
                 screen_x,
                 submitted,
                 ..
             } => Self::Panel {
                 owner,
+                key_code,
                 screen_x,
                 submitted,
                 epoch,
@@ -347,19 +178,52 @@ fn process_request(state: &TrayCoordinatorState, request: TrayRequest) {
             submitted
         }
     };
+    let owner = match request {
+        TrayRequest::Overflow { owner, .. } | TrayRequest::Panel { owner, .. } => owner,
+    };
+    let anchor = state
+        .with_current(request.epoch(), || {
+            discovery::window_anchor(HWND(std::ptr::with_exposed_provenance_mut(owner)))
+        })
+        .flatten();
+    let Some(anchor) = anchor else {
+        record_flyout_phases(
+            worker_started,
+            submitted,
+            PlacementOutcome::cancelled(Duration::ZERO),
+        );
+        return;
+    };
+    let key_code = match request {
+        TrayRequest::Overflow { .. } => VK_B,
+        TrayRequest::Panel { key_code, .. } => key_code,
+    };
+    let input_result = state.with_current(request.epoch(), || {
+        input::send(&[
+            input::key(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
+            input::key(key_code, KEYBD_EVENT_FLAGS::default()),
+            input::key(key_code, KEYEVENTF_KEYUP),
+            input::key(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+        ])
+    });
+    if let Some(Err(error)) = &input_result {
+        log_worker_error(error);
+    }
+    if !matches!(input_result, Some(Ok(()))) {
+        record_flyout_phases(
+            worker_started,
+            submitted,
+            PlacementOutcome::cancelled(Duration::ZERO),
+        );
+        return;
+    }
     let outcome = match request {
-        TrayRequest::Overflow {
-            owner,
-            screen_x,
-            submitted: _,
-            epoch: _,
-        } => process_overflow(state, request.epoch(), owner, screen_x),
+        TrayRequest::Overflow { screen_x, .. } => {
+            process_overflow(state, request.epoch(), screen_x, anchor)
+        }
         TrayRequest::Panel {
-            owner,
-            screen_x,
-            submitted: _,
-            epoch: _,
-        } => process_panel(state, request.epoch(), owner, screen_x),
+            owner, screen_x, ..
+        } => process_panel(state, request.epoch(), owner, screen_x, anchor),
     };
     record_flyout_phases(worker_started, submitted, outcome);
 }
@@ -367,16 +231,16 @@ fn process_request(state: &TrayCoordinatorState, request: TrayRequest) {
 fn process_overflow(
     state: &TrayCoordinatorState,
     epoch: u64,
-    owner: usize,
     screen_x: Option<i32>,
+    anchor: (i32, i32),
 ) -> PlacementOutcome {
     let settle_started = Instant::now();
     std::thread::sleep(FOCUS_SETTLE_TIME);
     let settled = settle_started.elapsed();
-    if !current_epoch_matches(state, epoch) {
+    if !state.is_current(epoch) {
         return PlacementOutcome::cancelled(settled);
     }
-    if let Some(Err(error)) = with_current_side_effect(state, epoch, || {
+    if let Some(Err(error)) = state.with_current(epoch, || {
         input::send(&[
             input::key(VK_RETURN, KEYBD_EVENT_FLAGS::default()),
             input::key(VK_RETURN, KEYEVENTF_KEYUP),
@@ -384,13 +248,6 @@ fn process_overflow(
     }) {
         log_worker_error(&error);
     }
-    let owner = HWND(std::ptr::with_exposed_provenance_mut(owner));
-    let Some(anchor) =
-        with_current_side_effect(state, epoch, || discovery::window_anchor(owner))
-            .flatten()
-    else {
-        return PlacementOutcome::cancelled(settled);
-    };
     let mut outcome = placement::place_flyout(
         placement::PlacementRequest {
             screen_x,
@@ -400,12 +257,11 @@ fn process_overflow(
             bridge_setup: Duration::ZERO,
         },
         discovery::find_overflow,
-        || current_epoch_matches(state, epoch),
+        || state.is_current(epoch),
         |window, x, y| {
-            with_current_side_effect(state, epoch, || {
-                placement::set_window_position(window, x, y)
-            })
-            .unwrap_or(false)
+            state
+                .with_current(epoch, || placement::set_window_position(window, x, y))
+                .unwrap_or(false)
         },
         |_bridge, _x, _y| false,
     );
@@ -418,18 +274,14 @@ fn process_panel(
     epoch: u64,
     owner: usize,
     screen_x: Option<i32>,
+    anchor: (i32, i32),
 ) -> PlacementOutcome {
     let owner = HWND(std::ptr::with_exposed_provenance_mut(owner));
-    let Some(anchor) =
-        with_current_side_effect(state, epoch, || discovery::window_anchor(owner))
-            .flatten()
-    else {
-        return PlacementOutcome::cancelled(Duration::ZERO);
-    };
     let bridge_started = Instant::now();
     let bridge_window = discovery::find_shell_bridge_window();
     let bridge = bridge_window.and_then(|window| {
-        with_current_side_effect(state, epoch, || ShellBridgeLease::attach(window, owner))
+        state
+            .with_current(epoch, || ShellBridgeLease::attach(window, owner))
             .flatten()
     });
     placement::place_flyout(
@@ -441,15 +293,15 @@ fn process_panel(
             bridge_setup: bridge_started.elapsed(),
         },
         discovery::find_shell_panel,
-        || current_epoch_matches(state, epoch),
+        || state.is_current(epoch),
         |window, x, y| {
-            with_current_side_effect(state, epoch, || {
-                placement::set_window_position(window, x, y)
-            })
-            .unwrap_or(false)
+            state
+                .with_current(epoch, || placement::set_window_position(window, x, y))
+                .unwrap_or(false)
         },
         |bridge, x, y| {
-            with_current_side_effect(state, epoch, || bridge.configure(x, y))
+            state
+                .with_current(epoch, || bridge.configure(x, y))
                 .unwrap_or(false)
         },
     )
@@ -469,22 +321,6 @@ fn record_flyout_phases(
         timeout: outcome.timed_out,
         success: outcome.success,
     });
-}
-
-fn current_epoch_matches(state: &TrayCoordinatorState, epoch: u64) -> bool {
-    state
-        .side_effect
-        .lock()
-        .is_ok_and(|_| state.recovery_epoch.load(Ordering::Acquire) == epoch)
-}
-
-fn with_current_side_effect<T>(
-    state: &TrayCoordinatorState,
-    epoch: u64,
-    effect: impl FnOnce() -> T,
-) -> Option<T> {
-    let _permit = state.side_effect.lock().ok()?;
-    (state.recovery_epoch.load(Ordering::Acquire) == epoch).then(effect)
 }
 
 fn log_worker_error(error: &dyn std::fmt::Display) {

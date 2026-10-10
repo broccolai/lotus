@@ -9,6 +9,7 @@ authors.workspace = true
 
 [dependencies]
 atomic-write-file.workspace = true
+lotus-assets.workspace = true
 lotus-core.workspace = true
 lotus-dock.workspace = true
 lotus-media.workspace = true

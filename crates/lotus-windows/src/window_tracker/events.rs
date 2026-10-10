@@ -63,17 +63,19 @@ pub(super) fn activate_callbacks() {
 }
 
 pub(super) fn release_callback_thread(thread_id: u32) {
-    if CALLBACK_THREAD
-        .compare_exchange(thread_id, 0, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
-    {
-        CALLBACKS_ACTIVE.store(false, Ordering::Release);
-        REFRESH_QUEUED.store(false, Ordering::Release);
-        RETIREMENT_EVIDENCE_OVERFLOWED.store(false, Ordering::Release);
-        if let Ok(mut evidence) = RETIREMENT_EVIDENCE.lock() {
-            evidence.clear();
-        }
+    if CALLBACK_THREAD.load(Ordering::Acquire) != thread_id {
+        return;
     }
+    // Keep the claim until shared callback state is retired. A replacement
+    // must not have its freshly initialized state cleared by this owner.
+    CALLBACKS_ACTIVE.store(false, Ordering::Release);
+    REFRESH_QUEUED.store(false, Ordering::Release);
+    RETIREMENT_EVIDENCE_OVERFLOWED.store(false, Ordering::Release);
+    if let Ok(mut evidence) = RETIREMENT_EVIDENCE.lock() {
+        evidence.clear();
+    }
+    let _ =
+        CALLBACK_THREAD.compare_exchange(thread_id, 0, Ordering::AcqRel, Ordering::Acquire);
 }
 
 pub(super) fn clear_refresh_notification() {

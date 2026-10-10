@@ -9,7 +9,7 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 
-use crate::NativeError;
+use crate::{NativeError, WindowHandle};
 
 const CF_UNICODETEXT: u32 = 13;
 
@@ -41,7 +41,7 @@ pub fn read_text() -> Result<String, ClipboardError> {
     decode_unicode_text(units)
 }
 
-pub fn write_text(text: &str) -> Result<(), ClipboardError> {
+pub fn write_text(owner: WindowHandle, text: &str) -> Result<(), ClipboardError> {
     let units = text.encode_utf16().chain([0]).collect::<Vec<_>>();
     let bytes = units
         .len()
@@ -56,7 +56,9 @@ pub fn write_text(text: &str) -> Result<(), ClipboardError> {
     unsafe { pointer.copy_from_nonoverlapping(units.as_ptr(), units.len()) };
     let _ = unsafe { GlobalUnlock(global) };
 
-    unsafe { OpenClipboard(None).map_err(NativeError::from)? };
+    // EmptyClipboard must establish a window owner before SetClipboardData transfers
+    // the allocation to Windows. Opening with a null owner prevents that transfer.
+    unsafe { OpenClipboard(Some(owner.raw())).map_err(NativeError::from)? };
     let _clipboard = OpenClipboardGuard;
     unsafe { EmptyClipboard().map_err(NativeError::from)? };
     unsafe {

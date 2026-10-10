@@ -4,17 +4,19 @@ mod lifecycle;
 mod pointer_capture;
 mod timer_paint;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 
 use event_queue::{EventQueue, QueuedEvent};
 pub use lifecycle::{apply_auto_hide_region, apply_rounded_region};
+use lotus_core::input::Utf16TextInput;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW, GWLP_USERDATA,
-    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, RegisterClassExW, SetWindowLongPtrW,
-    UnregisterClassW, WNDCLASSEXW,
+    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW, GWLP_USERDATA, IDC_ARROW,
+    LoadCursorW, RegisterClassExW, SetWindowLongPtrW, UnregisterClassW, WNDCLASSEXW,
 };
 use windows::core::w;
 
@@ -25,6 +27,11 @@ pub(crate) use super::events::{
 };
 use crate::NativeError;
 use crate::platform::windows::interaction::{PointerCursor, WindowTimer, request_exit};
+use crate::platform::windows::native_window::{NativeWindow, WindowCreation};
+
+thread_local! {
+    static WINDOW_STATES: RefCell<HashMap<usize, Rc<WindowState>>> = RefCell::default();
+}
 
 type Result<T> = std::result::Result<T, NativeError>;
 
@@ -56,8 +63,8 @@ pub struct WindowState {
     pub(super) tracking_mouse_leave: Cell<bool>,
     pub(super) left_button_pressed: Cell<bool>,
     pub(super) animation_active: Cell<bool>,
-    pub(super) mascot_animation_delay_ms: Cell<Option<u32>>,
-    pub(super) pending_high_surrogate: Cell<Option<u16>>,
+    pub(super) mascot_animation_deadline: Cell<Option<std::time::Instant>>,
+    pub(super) text_input: RefCell<Utf16TextInput>,
     pub(super) pointer_cursor: Cell<PointerCursor>,
     pub(super) settings_layout_dpi: Cell<u32>,
 }
@@ -71,8 +78,8 @@ impl WindowState {
             tracking_mouse_leave: Cell::new(false),
             left_button_pressed: Cell::new(false),
             animation_active: Cell::new(false),
-            mascot_animation_delay_ms: Cell::new(None),
-            pending_high_surrogate: Cell::new(None),
+            mascot_animation_deadline: Cell::new(None),
+            text_input: RefCell::default(),
             pointer_cursor: Cell::new(PointerCursor::Arrow),
             settings_layout_dpi: Cell::new(0),
         }
@@ -162,7 +169,12 @@ impl WindowState {
                 PointerEvent::LeftButtonReleased { x, y } => {
                     self.push_event(SwitcherEvent::PointerReleased { x, y });
                 }
-                PointerEvent::LeftButtonPressed { .. } | PointerEvent::Cancelled => {}
+                PointerEvent::LeftButtonPressed { x, y } => {
+                    self.push_event(SwitcherEvent::PointerPressed { x, y });
+                }
+                PointerEvent::Cancelled => {
+                    self.push_event(SwitcherEvent::PointerCancelled);
+                }
             },
         }
     }
@@ -175,13 +187,21 @@ impl WindowState {
     }
     pub fn clear_events(&self) {
         self.pending.clear();
-        self.pending_high_surrogate.set(None);
+        self.text_input.borrow_mut().reset();
+        self.left_button_pressed.set(false);
     }
 
     pub(super) fn advance_interaction(&self) {
         self.interaction_generation
             .set(self.interaction_generation.get().wrapping_add(1));
         self.clear_events();
+    }
+
+    pub(super) fn advance_switcher_input(&self) {
+        self.interaction_generation
+            .set(self.interaction_generation.get().wrapping_add(1));
+        self.pending.clear_switcher_input();
+        self.left_button_pressed.set(false);
     }
 
     pub(super) fn accepts_dismiss(&self, request: DismissRequest) -> bool {
@@ -232,22 +252,24 @@ impl WindowState {
         Ok(())
     }
 
-    pub fn set_mascot_animation_delay(
+    pub fn set_mascot_animation_deadline(
         &self,
         hwnd: HWND,
-        delay: Option<std::time::Duration>,
+        deadline: Option<std::time::Instant>,
     ) -> Result<()> {
-        let delay =
-            delay.map(|delay| u32::try_from(delay.as_millis()).unwrap_or(u32::MAX).max(1));
-        if self.mascot_animation_delay_ms.get() == delay {
+        if self.mascot_animation_deadline.get() == deadline {
             return Ok(());
         }
-        if let Some(delay) = delay {
-            MASCOT_ANIMATION_TIMER.start_with_interval(hwnd, delay)?;
+        if let Some(deadline) = deadline {
+            let delay = deadline.saturating_duration_since(std::time::Instant::now());
+            let millis = delay.as_millis()
+                + u128::from(!delay.subsec_nanos().is_multiple_of(1_000_000));
+            let interval = u32::try_from(millis).unwrap_or(u32::MAX).max(1);
+            MASCOT_ANIMATION_TIMER.start_with_interval(hwnd, interval)?;
         } else {
             MASCOT_ANIMATION_TIMER.stop(hwnd);
         }
-        self.mascot_animation_delay_ms.set(delay);
+        self.mascot_animation_deadline.set(deadline);
         Ok(())
     }
 }
@@ -285,8 +307,14 @@ impl WindowClass {
         Ok(Self { instance })
     }
 
-    pub const fn instance(&self) -> HINSTANCE {
-        self.instance
+    pub(super) fn create_window(
+        &self,
+        specification: WindowCreation,
+        state: Box<WindowState>,
+    ) -> Result<NativeWindow<WindowState>> {
+        // SAFETY: this class is registered with window_procedure, whose creation and
+        // destruction callbacks borrow WindowState and maintain its userdata lifetime.
+        unsafe { NativeWindow::create(self.instance, Self::NAME, specification, state) }
     }
 }
 
@@ -319,9 +347,12 @@ fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
 }
 
 pub(super) fn with_window_state(hwnd: HWND, action: impl FnOnce(&WindowState)) {
-    let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState;
-    if !pointer.is_null() {
-        action(unsafe { &*pointer });
+    // Activation messages also name foreign windows. Their userdata is untyped and
+    // must never be interpreted as our state. Release the registry borrow before
+    // invoking an action, which may reenter the procedure through a native call.
+    let state = WINDOW_STATES.with(|states| states.borrow().get(&hwnd.0.addr()).cloned());
+    if let Some(state) = state {
+        action(&state);
     }
 }
 pub(super) fn push_pointer_event(hwnd: HWND, event: PointerEvent) {
@@ -413,9 +444,21 @@ pub(super) fn is_dock_context_window(hwnd: HWND) -> bool {
 }
 pub(super) fn initialize_window_state(hwnd: HWND, lparam: LPARAM) {
     let events = unsafe { (*(lparam.0 as *const CREATESTRUCTW)).lpCreateParams };
-    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, events.addr().cast_signed()) };
+    if !events.is_null() {
+        let pointer = events.cast::<WindowState>();
+        // SAFETY: WindowClass::create_window passes an Rc-owned WindowState through
+        // NativeWindow::create. Acquire a distinct owner until WM_NCDESTROY, so a
+        // failed DestroyWindow cannot leave a callback pointing at released state.
+        let state = unsafe {
+            Rc::increment_strong_count(pointer);
+            Rc::from_raw(pointer)
+        };
+        WINDOW_STATES.with(|states| states.borrow_mut().insert(hwnd.0.addr(), state));
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, events.addr().cast_signed()) };
+    }
 }
 pub(super) fn clear_window_state(hwnd: HWND) {
+    WINDOW_STATES.with(|states| states.borrow_mut().remove(&hwnd.0.addr()));
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
 }
 pub(super) fn low_word(value: usize) -> u32 {
@@ -433,13 +476,13 @@ pub fn set_dock_status_timer(hwnd: HWND, active: bool) -> Result<()> {
         Ok(())
     }
 }
-pub fn set_dock_mascot_animation_delay(
+pub fn set_dock_mascot_animation_deadline(
     hwnd: HWND,
-    delay: Option<std::time::Duration>,
+    deadline: Option<std::time::Instant>,
 ) -> Result<()> {
     let mut result = Ok(());
     with_window_state(hwnd, |state| {
-        result = state.set_mascot_animation_delay(hwnd, delay);
+        result = state.set_mascot_animation_deadline(hwnd, deadline);
     });
     result
 }

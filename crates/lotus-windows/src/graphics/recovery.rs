@@ -101,7 +101,9 @@ impl GraphicsRecoveryScheduler {
         self.attempts = 0;
         self.exhausted = false;
         self.pending_wake = None;
-        self.pending.store(false, Ordering::Release);
+        // Old workers can still finish after reset. Keep their failure flag
+        // separate so they cannot clear a newer retry's pending state.
+        self.pending = Arc::new(AtomicBool::new(false));
     }
 }
 

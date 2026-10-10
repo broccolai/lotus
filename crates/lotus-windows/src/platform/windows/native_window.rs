@@ -1,14 +1,16 @@
+use std::rc::Rc;
+
 use lotus_ui::geometry::DpiScale;
 use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetClientRect, HWND_BOTTOM, HWND_TOPMOST, IsWindow,
-    IsWindowVisible, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
-    ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    CreateWindowExW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW,
+    GetWindowRect, HWND_BOTTOM, HWND_TOPMOST, IsWindowVisible, SET_WINDOW_POS_FLAGS,
+    SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
 
 use crate::NativeError;
 
@@ -33,10 +35,8 @@ pub fn current_instance() -> Result<HINSTANCE> {
 }
 
 #[derive(Clone, Copy)]
-pub struct WindowCreation {
-    pub instance: HINSTANCE,
-    pub class_name: PCWSTR,
-    pub title: PCWSTR,
+pub(crate) struct WindowCreation {
+    pub title: &'static str,
     pub extended_style: WINDOW_EX_STYLE,
     pub style: WINDOW_STYLE,
     pub x: i32,
@@ -68,22 +68,32 @@ pub(crate) struct WindowPlacement {
     pub show: bool,
 }
 
-pub struct NativeWindow<State> {
+pub(crate) struct NativeWindow<State> {
     hwnd: HWND,
-    state: Box<State>,
-    thread_affinity: PhantomData<Rc<()>>,
+    state: Rc<State>,
 }
 
 impl<State> NativeWindow<State> {
-    pub fn create(specification: WindowCreation, mut state: Box<State>) -> Result<Self> {
-        let state_pointer = std::ptr::from_mut(state.as_mut())
-            .cast::<std::ffi::c_void>()
-            .cast_const();
+    /// Creates a window whose procedure borrows the owned state.
+    ///
+    /// # Safety
+    /// The registered class must expect `State` in `lpCreateParams`, store that pointer
+    /// in `GWLP_USERDATA`, and clear it at `WM_NCDESTROY`. The state is owned by an
+    /// `Rc` on this thread; callbacks may acquire shared ownership but must never
+    /// access it mutably. `class_name` must be valid during creation.
+    pub(crate) unsafe fn create(
+        instance: HINSTANCE,
+        class_name: PCWSTR,
+        specification: WindowCreation,
+        state: Box<State>,
+    ) -> Result<Self> {
+        let state: Rc<State> = state.into();
+        let state_pointer = Rc::as_ptr(&state).cast::<std::ffi::c_void>();
         let hwnd = unsafe {
             CreateWindowExW(
                 specification.extended_style,
-                specification.class_name,
-                specification.title,
+                class_name,
+                &HSTRING::from(specification.title),
                 specification.style,
                 specification.x,
                 specification.y,
@@ -91,15 +101,11 @@ impl<State> NativeWindow<State> {
                 specification.height,
                 specification.owner,
                 None,
-                Some(specification.instance),
+                Some(instance),
                 Some(state_pointer),
             )?
         };
-        Ok(Self {
-            hwnd,
-            state,
-            thread_affinity: PhantomData,
-        })
+        Ok(Self { hwnd, state })
     }
 
     pub(crate) const fn hwnd(&self) -> HWND {
@@ -110,12 +116,8 @@ impl<State> NativeWindow<State> {
         WindowHandle(self.hwnd)
     }
 
-    pub const fn state(&self) -> &State {
+    pub fn state(&self) -> &State {
         &self.state
-    }
-
-    pub fn state_mut(&mut self) -> &mut State {
-        &mut self.state
     }
 
     pub fn dpi(&self) -> DpiScale {
@@ -129,6 +131,15 @@ impl<State> NativeWindow<State> {
             u32::try_from(bounds.right - bounds.left).unwrap_or_default(),
             u32::try_from(bounds.bottom - bounds.top).unwrap_or_default(),
         ))
+    }
+
+    pub fn matches_placement(&self, x: i32, y: i32, width: i32, height: i32) -> bool {
+        let mut bounds = RECT::default();
+        unsafe { GetWindowRect(self.hwnd, &raw mut bounds) }.is_ok()
+            && bounds.left == x
+            && bounds.top == y
+            && bounds.right.saturating_sub(bounds.left) == width
+            && bounds.bottom.saturating_sub(bounds.top) == height
     }
 
     pub fn place_topmost(
@@ -253,11 +264,13 @@ impl<State> NativeWindow<State> {
 impl<State> Drop for NativeWindow<State> {
     fn drop(&mut self) {
         unsafe {
-            if IsWindow(Some(self.hwnd)).as_bool() {
+            // A window can be closed before its Rust owner drops. An HWND may then be
+            // reused; only destroy it while it still points to this owner's state.
+            let state_pointer =
+                std::ptr::from_ref(self.state.as_ref()).addr().cast_signed();
+            if GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) == state_pointer {
                 let _ = DestroyWindow(self.hwnd);
             }
         }
     }
 }
-use std::marker::PhantomData;
-use std::rc::Rc;

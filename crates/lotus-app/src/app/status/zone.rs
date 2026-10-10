@@ -65,13 +65,16 @@ impl StatusZone {
         media: Option<&MediaItem>,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        let previous_zone = self.zone;
         self.zone = zone;
         let Some(zone) = zone else {
+            self.scene.set_hovered(None);
+            self.scene.set_pressed(None);
             self.window.set_visible(false);
             return Ok(());
         };
 
-        self.scene = build_scene(
+        let mut scene = build_scene(
             self.window.dpi(),
             zone,
             settings,
@@ -79,6 +82,10 @@ impl StatusZone {
             (settings.system_status_zone == zone)
                 .then(|| status_items(settings, self.window.handle())),
         )?;
+        if previous_zone == Some(zone) {
+            scene.retain_interaction_from(&self.scene);
+        }
+        self.scene = scene;
         let size = self.scene.desired_size();
         let physical = NonZeroPhysicalSize::new(size.width(), size.height())
             .ok_or(AppError::ZeroSizedSurface)?;

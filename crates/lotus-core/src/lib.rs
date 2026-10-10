@@ -4,6 +4,7 @@ pub mod activation;
 pub mod application;
 pub mod dock;
 pub mod fullscreen;
+pub mod input;
 pub mod launcher_model;
 pub mod module;
 pub mod notification;

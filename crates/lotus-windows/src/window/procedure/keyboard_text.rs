@@ -9,9 +9,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::{
     ContextMenuEvent, CursorMove, DismissReason, SEARCH_OUTSIDE_CLICK_MESSAGE, SearchEdit,
-    SearchEvent, SelectionDirection, SettingsEvent, SettingsKey, is_context_menu_window,
-    is_search_window, is_settings_window, low_word, push_event, request_dismiss,
-    with_window_state,
+    SearchEvent, SelectionDirection, SettingsEvent, SettingsKey, WindowKind,
+    is_context_menu_window, is_search_window, is_settings_window, low_word, push_event,
+    request_dismiss, with_window_state,
 };
 use crate::platform::windows::interaction::{
     OutsideClickObserver, claim_keyboard_focus, key_is_pressed,
@@ -48,16 +48,8 @@ pub(super) fn dispatch(
         WM_KEYDOWN | WM_KEYUP if is_context_menu_window(hwnd) => {
             Some(dispatch_context_menu_key(hwnd, message, wparam, lparam))
         }
-        WM_CHAR if is_search_window(hwnd) => {
-            push_search_text_unit(hwnd, wparam);
-            Some(LRESULT(0))
-        }
-        WM_CHAR if is_settings_window(hwnd) => {
-            if let Some(character) =
-                char::from_u32(u32::try_from(wparam.0).unwrap_or_default())
-            {
-                push_event(hwnd, SettingsEvent::TextInput(character));
-            }
+        WM_CHAR if is_search_window(hwnd) || is_settings_window(hwnd) => {
+            push_text_unit(hwnd, wparam);
             Some(LRESULT(0))
         }
         _ => None,
@@ -260,33 +252,22 @@ fn settings_key_for(
     }
 }
 
-fn push_search_text_unit(hwnd: HWND, wparam: WPARAM) {
+fn push_text_unit(hwnd: HWND, wparam: WPARAM) {
     let Ok(unit) = u16::try_from(wparam.0) else {
         return;
     };
     with_window_state(hwnd, |state| {
-        let character = decode_text_unit(&state.pending_high_surrogate, unit);
+        let character = state.text_input.borrow_mut().push(unit);
         if let Some(character) = character {
-            state.push_event(SearchEvent::TextInput(character));
+            match state.kind() {
+                WindowKind::Search => state.push_event(SearchEvent::TextInput(character)),
+                WindowKind::Settings => {
+                    state.push_event(SettingsEvent::TextInput(character));
+                }
+                _ => {}
+            }
         }
     });
-}
-
-fn decode_text_unit(
-    pending_high_surrogate: &std::cell::Cell<Option<u16>>,
-    unit: u16,
-) -> Option<char> {
-    if (0xD800..=0xDBFF).contains(&unit) {
-        pending_high_surrogate.set(Some(unit));
-        None
-    } else if (0xDC00..=0xDFFF).contains(&unit) {
-        pending_high_surrogate
-            .replace(None)
-            .and_then(|high| char::decode_utf16([high, unit]).next().and_then(Result::ok))
-    } else {
-        pending_high_surrogate.set(None);
-        char::from_u32(u32::from(unit)).filter(|character| !character.is_control())
-    }
 }
 
 fn wheel_selection_direction(wparam: WPARAM) -> Option<SelectionDirection> {

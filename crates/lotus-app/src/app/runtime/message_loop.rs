@@ -13,6 +13,7 @@ use crate::app::modules::ModuleHost;
 use crate::app::primary_dock::PrimaryDock;
 use crate::app::{AppError, DockRuntime, RuntimeServices};
 
+mod badges;
 mod frame;
 mod graphics_recovery;
 mod timing;
@@ -32,7 +33,10 @@ pub(crate) fn run_message_loop(
 ) -> Result<(), AppError> {
     let heartbeat = UiHeartbeatTimer::start(
         auxiliary.input_enabled(),
-        runtime.integration.requires_maintenance(),
+        runtime.integration.requires_maintenance()
+            || badges::maintenance_required(runtime, dock_model)
+            || lotus_windows::activation::activation_requests_pending()
+            || !window_tracker.is_running(),
         runtime.startup_mode.allows_shell_integration()
             && dock_model.settings().auto_hide_dock,
     )?;
@@ -47,8 +51,8 @@ pub(crate) fn run_message_loop(
         last_monitor_key: None,
         graphics_recovery: GraphicsRecoveryScheduler::new(),
         continuation_queued: false,
-        pending_tracker_monitor_sync: false,
-        pending_tracker_frame: false,
+        pending_monitor_sync: false,
+        pending_frame: false,
         auto_hide: presentation::AutoHideDock::new(),
     }
     .run()
@@ -75,8 +79,8 @@ struct MessageLoop<'a, 'runtime> {
     last_monitor_key: Option<presentation::MonitorPresentationKey>,
     graphics_recovery: GraphicsRecoveryScheduler,
     continuation_queued: bool,
-    pending_tracker_monitor_sync: bool,
-    pending_tracker_frame: bool,
+    pending_monitor_sync: bool,
+    pending_frame: bool,
     auto_hide: presentation::AutoHideDock,
 }
 
@@ -97,6 +101,22 @@ impl MessageLoop<'_, '_> {
             let graphics_generation = self.graphics.generation();
             let mut timing = MessageTiming::default();
             let result = self.process_message(&message, &mut timing);
+            if result.is_ok() {
+                if self.window_tracker.maintain() {
+                    self.schedule_event_continuation();
+                }
+                if self.maintain_notification_badges() {
+                    self.primary_dock.invalidate();
+                    self.pending_frame = true;
+                    self.schedule_event_continuation();
+                }
+                self.heartbeat.set_modes(
+                    self.auxiliary.input_enabled(),
+                    self.requires_maintenance(),
+                    self.runtime.startup_mode.allows_shell_integration()
+                        && self.dock_model.settings().auto_hide_dock,
+                )?;
+            }
             let total = started.elapsed();
             METRICS.record_ui_message(total);
             self.record_slow_message(&message, total, timing, graphics_generation);
@@ -122,6 +142,13 @@ impl MessageLoop<'_, '_> {
         }
     }
 
+    fn requires_maintenance(&self) -> bool {
+        self.runtime.integration.requires_maintenance()
+            || badges::maintenance_required(self.runtime, self.dock_model)
+            || lotus_windows::activation::activation_requests_pending()
+            || !self.window_tracker.is_running()
+    }
+
     fn prioritize_continuation_boundary(
         &mut self,
         message: NativeMessage,
@@ -141,10 +168,7 @@ impl MessageLoop<'_, '_> {
     }
 
     fn complete_post_install_health_if_ready(&mut self) {
-        if self.graphics.health() != GraphicsDeviceHealth::Healthy
-            || !self.primary_dock.presentation_ready()
-            || !self.auxiliary.runtime_capabilities_ready()
-        {
+        if !self.runtime_ready() {
             return;
         }
         let Some(health) = self.runtime.post_install_health.take() else {
@@ -158,6 +182,13 @@ impl MessageLoop<'_, '_> {
                 &error,
             );
         }
+    }
+
+    fn runtime_ready(&self) -> bool {
+        self.window_tracker.is_running()
+            && self.graphics.health() == GraphicsDeviceHealth::Healthy
+            && self.primary_dock.presentation_ready()
+            && self.auxiliary.runtime_capabilities_ready()
     }
 
     fn process_message(
@@ -174,21 +205,24 @@ impl MessageLoop<'_, '_> {
 
         let recovery_started = std::time::Instant::now();
         if self.handle_graphics_recovery_wake(message)? {
-            if self.graphics.health() == GraphicsDeviceHealth::Healthy {
-                self.flush_pending_tracker_work(false, timing)?;
-            }
             timing.record(UiMessagePhase::GraphicsRecovery, recovery_started.elapsed());
+            if self.graphics.health() == GraphicsDeviceHealth::Healthy {
+                self.flush_pending_work(false, timing)?;
+            }
             return Ok(());
         }
         if message.is_thread_message()
             && self.heartbeat.matches(message.id(), message.parameter())
         {
             self.heartbeat.acknowledge();
-            return self.handle_heartbeat(timing);
+            return self.handle_heartbeat(timing, true);
         }
         if self.heartbeat.due() {
             self.heartbeat.acknowledge();
-            self.handle_heartbeat(timing)?;
+            let settings_message = message
+                .target_window()
+                .is_some_and(|window| self.auxiliary.settings_owns_window(window));
+            self.handle_heartbeat(timing, !settings_message)?;
         }
         if self.auxiliary.input_enabled() && is_input_wake(message.id()) {
             let started = std::time::Instant::now();
@@ -196,9 +230,8 @@ impl MessageLoop<'_, '_> {
             timing.record(UiMessagePhase::Dispatch, started.elapsed());
             let started = std::time::Instant::now();
             let input_frame = self.handle_input_wake();
-            let frame = self.flush_pending_tracker_work(input_frame, timing)?;
             timing.record(UiMessagePhase::Wake, started.elapsed());
-            METRICS.record_ui_work(false, false, frame);
+            self.flush_pending_work(input_frame, timing)?;
             return Ok(());
         }
         let mut work =
@@ -217,10 +250,10 @@ impl MessageLoop<'_, '_> {
                 });
         self.handle_shell_fullscreen(message, &mut work);
 
-        if self.pending_tracker_monitor_sync {
+        if self.pending_monitor_sync {
             work.insert(RuntimeWork::MONITOR_SYNC);
         }
-        if self.pending_tracker_frame {
+        if self.pending_frame {
             work.insert(RuntimeWork::FRAME);
         }
 
@@ -257,7 +290,7 @@ impl MessageLoop<'_, '_> {
         if work.contains(RuntimeWork::MONITOR_SYNC)
             && self.graphics.health() == GraphicsDeviceHealth::Healthy
         {
-            self.pending_tracker_monitor_sync = false;
+            self.pending_monitor_sync = false;
         }
         if work.contains(RuntimeWork::FRAME) {
             let started = std::time::Instant::now();
@@ -268,7 +301,7 @@ impl MessageLoop<'_, '_> {
             })?;
             timing.record(UiMessagePhase::Frame, started.elapsed());
             if self.graphics.health() == GraphicsDeviceHealth::Healthy {
-                self.pending_tracker_frame = false;
+                self.pending_frame = false;
             }
         }
         METRICS.record_ui_work(
@@ -279,7 +312,13 @@ impl MessageLoop<'_, '_> {
         Ok(())
     }
 
-    fn handle_heartbeat(&mut self, timing: &mut MessageTiming) -> Result<(), AppError> {
+    fn handle_heartbeat(
+        &mut self,
+        timing: &mut MessageTiming,
+        apply_persistence: bool,
+    ) -> Result<(), AppError> {
+        crate::app::shell_launch::poll(self.primary_dock.window().handle(), self.auxiliary);
+        crate::app::activation::poll_close_failures(self.primary_dock.window().handle());
         let auto_hide_changed = self.sync_auto_hide()?;
         self.auxiliary.heartbeat_input();
         let integration_started = std::time::Instant::now();
@@ -291,26 +330,25 @@ impl MessageLoop<'_, '_> {
         if integration_changed {
             self.heartbeat.set_modes(
                 self.auxiliary.input_enabled(),
-                self.runtime.integration.requires_maintenance(),
+                self.requires_maintenance(),
                 self.runtime.startup_mode.allows_shell_integration()
                     && self.dock_model.settings().auto_hide_dock,
             )?;
         }
         let started = std::time::Instant::now();
         let input_changed = self.handle_input_wake();
-        let persistence_changed = self.apply_pending_persistence(timing)?;
+        // A due heartbeat can run before the current native message is dispatched.
+        // Let a settings message reach its draft before completing a save.
+        let persistence_changed =
+            apply_persistence && self.apply_pending_persistence(timing)?;
         let frame = auto_hide_changed
             || input_changed
             || integration_changed
             || persistence_changed;
         timing.record(UiMessagePhase::Wake, started.elapsed());
-        let frame = self.flush_pending_tracker_work(frame, timing)?;
-        self.runtime.integration.report_ui_progress(
-            self.graphics.health() == GraphicsDeviceHealth::Healthy
-                && self.primary_dock.presentation_ready()
-                && self.auxiliary.runtime_capabilities_ready(),
-        );
-        METRICS.record_ui_work(false, false, frame);
+        self.flush_pending_work(frame, timing)?;
+        let ready = self.runtime_ready();
+        self.runtime.integration.report_ui_progress(ready);
         Ok(())
     }
 
@@ -329,7 +367,7 @@ impl MessageLoop<'_, '_> {
         let transitioning = auto_hide_changed || monitor_auto_hide_changed;
         self.heartbeat.set_transition_active(
             self.auxiliary.input_enabled(),
-            self.runtime.integration.requires_maintenance(),
+            self.requires_maintenance(),
             self.runtime.startup_mode.allows_shell_integration()
                 && self.dock_model.settings().auto_hide_dock,
             transitioning.then_some(16),
@@ -352,34 +390,38 @@ impl MessageLoop<'_, '_> {
             },
         )?;
 
-        self.pending_tracker_monitor_sync |= tracker.monitor_sync;
-        self.pending_tracker_frame |= tracker.frame;
+        self.pending_monitor_sync |= tracker.monitor_sync;
+        self.pending_frame |= tracker.frame;
         timing.record(UiMessagePhase::Tracker, started.elapsed());
         Ok(())
     }
 
-    fn flush_pending_tracker_work(
+    fn flush_pending_work(
         &mut self,
         additional_frame: bool,
         timing: &mut MessageTiming,
-    ) -> Result<bool, AppError> {
-        if self.pending_tracker_monitor_sync {
-            self.sync_monitor_presentation(RuntimeWork::MONITOR_SYNC, timing)?;
-            if self.graphics.health() == GraphicsDeviceHealth::Healthy {
-                self.pending_tracker_monitor_sync = false;
-            }
+    ) -> Result<(), AppError> {
+        let work = if self.pending_monitor_sync {
+            RuntimeWork::MONITOR_SYNC
+        } else {
+            RuntimeWork::default()
+        };
+        let monitor_sync = self.sync_monitor_presentation(work, timing)?;
+        if self.graphics.health() == GraphicsDeviceHealth::Healthy {
+            self.pending_monitor_sync = false;
         }
 
-        let frame = additional_frame || self.pending_tracker_frame;
+        let frame = additional_frame || self.pending_frame;
         if frame {
             let started = std::time::Instant::now();
             self.flush_frame(FrameTrigger::Changes)?;
             timing.record(UiMessagePhase::Frame, started.elapsed());
             if self.graphics.health() == GraphicsDeviceHealth::Healthy {
-                self.pending_tracker_frame = false;
+                self.pending_frame = false;
             }
         }
-        Ok(frame)
+        METRICS.record_ui_work(false, monitor_sync, frame);
+        Ok(())
     }
 
     fn include_pending_event_work(&self, work: &mut RuntimeWork) {
@@ -560,7 +602,7 @@ impl MessageLoop<'_, '_> {
         )?;
         self.heartbeat.set_modes(
             self.auxiliary.input_enabled(),
-            self.runtime.integration.requires_maintenance(),
+            self.requires_maintenance(),
             self.runtime.startup_mode.allows_shell_integration()
                 && self.dock_model.settings().auto_hide_dock,
         )?;
@@ -599,7 +641,7 @@ impl MessageLoop<'_, '_> {
             self.sync_auto_hide()?;
             self.heartbeat.set_modes(
                 self.auxiliary.input_enabled(),
-                self.runtime.integration.requires_maintenance(),
+                self.requires_maintenance(),
                 self.runtime.startup_mode.allows_shell_integration()
                     && self.dock_model.settings().auto_hide_dock,
             )?;

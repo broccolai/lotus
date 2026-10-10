@@ -12,6 +12,7 @@ pub mod application_identity;
 pub mod clipboard;
 pub mod clock;
 pub mod color_picker;
+pub mod com;
 pub mod custom_image;
 pub mod desktop;
 pub mod diagnostics;

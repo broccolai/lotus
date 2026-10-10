@@ -5,13 +5,17 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use lotus_core::settings::{DockSettings, SettingsReset, SettingsStore};
+use lotus_settings::scene::SettingsSubmission;
 use lotus_windows::interaction::UiThreadWake;
 
 use crate::app::AppError;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(super) enum SettingsSaveReason {
-    Apply { onboarding: bool },
+    Apply {
+        onboarding: bool,
+        submitted: Box<SettingsSubmission>,
+    },
     Reorder,
     Pin,
 }
@@ -120,6 +124,14 @@ impl SettingsPersistence {
 
     pub(super) fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    pub(super) fn has_pending_operation(&self) -> bool {
+        self.coordinator
+            .lock()
+            .expect("settings persistence coordinator poisoned")
+            .pending
+            .is_some()
     }
 
     pub(super) fn request_save(

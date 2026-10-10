@@ -51,6 +51,10 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP "lotus"
           New-Item -ItemType Directory -Path $stage | Out-Null
           Copy-Item target\release\lotus.exe, target\release\lotus_shell_bridge.dll, target\release\lotus_explorer_bridge.dll, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage
+          $licenses = Join-Path $stage "licenses"
+          New-Item -ItemType Directory -Path $licenses | Out-Null
+          Copy-Item crates\lotus-windows\assets\fonts\OFL.txt -Destination (Join-Path $licenses "Fraunces-OFL.txt")
+          Copy-Item licenses\*.txt -Destination $licenses
           Compress-Archive -Path "$stage\*" -DestinationPath $archive
           $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $archive" | Set-Content "$archive.sha256" -Encoding ascii

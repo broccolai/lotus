@@ -1,124 +1,18 @@
+mod catalog;
+mod installed;
+mod usage;
+mod usage_store;
+mod usage_writer;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
+pub use catalog::compose_catalog;
+pub use installed::{InstalledCatalog, InstalledCatalogCandidate};
+pub use usage::SearchUsage;
+pub use usage_store::SearchUsageStore;
+pub use usage_writer::SearchUsageWriter;
 
-use crate::application::{ApplicationIdentity, LaunchSpec};
-
-const MAX_USAGE_ENTRIES: usize = 64;
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct SearchUsage {
-    sequence: u64,
-    entries: Vec<SearchUsageEntry>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SearchUsageEntry {
-    target: String,
-    launches: u32,
-    last_used: u64,
-}
-
-impl SearchUsage {
-    pub fn from_json(source: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str::<Self>(source).map(Self::normalized)
-    }
-
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
-    }
-
-    pub fn record_launch(&mut self, launch_target: &str) -> bool {
-        let target = normalize_target(launch_target);
-        if target.is_empty() {
-            return false;
-        }
-        self.sequence = self.sequence.saturating_add(1);
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.target == target) {
-            entry.launches = entry.launches.saturating_add(1);
-            entry.last_used = self.sequence;
-            return true;
-        }
-        if self.entries.len() >= MAX_USAGE_ENTRIES
-            && let Some((index, _)) = self
-                .entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, entry)| (entry.launches, entry.last_used))
-        {
-            self.entries.swap_remove(index);
-        }
-        self.entries.push(SearchUsageEntry {
-            target,
-            launches: 1,
-            last_used: self.sequence,
-        });
-        true
-    }
-
-    fn rank(&self, launch_target: &str) -> UsageRank {
-        let target = normalize_target(launch_target);
-        self.entries
-            .iter()
-            .find(|entry| entry.target == target)
-            .map_or(UsageRank::default(), |entry| UsageRank {
-                launches: entry.launches,
-                last_used: entry.last_used,
-            })
-    }
-
-    fn normalized(mut self) -> Self {
-        let mut entries = BTreeMap::<String, SearchUsageEntry>::new();
-
-        for entry in self.entries {
-            let target = normalize_target(&entry.target);
-            if target.is_empty() {
-                continue;
-            }
-
-            entries
-                .entry(target.clone())
-                .and_modify(|current| {
-                    current.launches = current.launches.saturating_add(entry.launches);
-                    current.last_used = current.last_used.max(entry.last_used);
-                })
-                .or_insert(SearchUsageEntry {
-                    target,
-                    launches: entry.launches,
-                    last_used: entry.last_used,
-                });
-        }
-
-        let mut entries = entries.into_values().collect::<Vec<_>>();
-        entries.sort_unstable_by(|left, right| {
-            right
-                .launches
-                .cmp(&left.launches)
-                .then_with(|| right.last_used.cmp(&left.last_used))
-                .then_with(|| left.target.cmp(&right.target))
-        });
-        entries.truncate(MAX_USAGE_ENTRIES);
-
-        self.sequence = self.sequence.max(
-            entries
-                .iter()
-                .map(|entry| entry.last_used)
-                .max()
-                .unwrap_or_default(),
-        );
-        self.entries = entries;
-        self
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-struct UsageRank {
-    launches: u32,
-    last_used: u64,
-}
+use crate::application::{ApplicationIdentity, LaunchSpec, normalized_launch_target};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApplicationEntry {
@@ -130,6 +24,17 @@ pub struct ApplicationEntry {
     pub app_user_model_id: Option<String>,
     pub source: ApplicationSource,
     pub hidden_until_search: bool,
+}
+
+/// A launcher owned by one application in the same immutable installed catalog.
+/// Several launchers can share an application without duplicating runtime groups.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstalledLauncher {
+    pub application_index: usize,
+    pub entry: ApplicationEntry,
+    /// Equivalent invocations for this launcher, including its resolved target
+    /// and shortcut aliases. Other profiles of the same application stay separate.
+    pub launch_aliases: Vec<LaunchSpec>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -163,10 +68,7 @@ impl ApplicationEntry {
 
     #[must_use]
     pub fn with_arguments(mut self, arguments: Option<&str>) -> Self {
-        self.arguments = arguments
-            .map(str::trim)
-            .filter(|arguments| !arguments.is_empty())
-            .map(str::to_owned);
+        self.arguments = usage::normalized_arguments(arguments);
         self
     }
 
@@ -275,7 +177,7 @@ impl SearchCatalog {
                     return None;
                 }
                 score(&candidate.normalized_name_chars, &query_tokens).map(|score| {
-                    let usage = usage.rank(&candidate.entry.launch_target);
+                    let usage = usage.rank(&candidate.entry);
                     (candidate, score, usage)
                 })
             })
@@ -456,14 +358,8 @@ fn normalize(value: &str) -> String {
     normalized
 }
 
-fn application_identity(entry: &ApplicationEntry) -> String {
+pub(crate) fn application_identity(entry: &ApplicationEntry) -> String {
     let identity = entry.application_identity();
-    if entry.arguments.is_none() && identity.reliable_registered_id().is_some() {
-        return identity
-            .deduplication_key()
-            .expect("a reliable registered identity has a deduplication key");
-    }
-
     let launch = LaunchSpec::new(&entry.launch_target, entry.arguments.as_deref())
         .map_or_else(
             || format!("target:{}", normalize_target(&entry.launch_target)),
@@ -475,5 +371,5 @@ fn application_identity(entry: &ApplicationEntry) -> String {
 }
 
 fn normalize_target(value: &str) -> String {
-    value.trim().replace('/', "\\").to_lowercase()
+    normalized_launch_target(value).unwrap_or_default()
 }

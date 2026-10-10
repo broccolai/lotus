@@ -59,8 +59,9 @@ fn localized_name(
 }
 
 pub(crate) struct BundledFontCollection {
-    _loader: RegisteredFontLoader,
     collection: IDWriteFontCollection1,
+    // Keep the loader registered until the collection has released its font files.
+    _loader: RegisteredFontLoader,
 }
 
 struct RegisteredFontLoader {
@@ -131,8 +132,8 @@ impl BundledFontCollection {
             })?;
 
         Ok(Self {
-            _loader: loader,
             collection,
+            _loader: loader,
         })
     }
 

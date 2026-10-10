@@ -1,0 +1,20 @@
+[package]
+name = "lotus-assets"
+version.workspace = true
+description = "Portable image decoding and asset storage for Lotus"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+atomic-write-file.workspace = true
+gif.workspace = true
+image.workspace = true
+jpeg-decoder.workspace = true
+lotus-ui.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

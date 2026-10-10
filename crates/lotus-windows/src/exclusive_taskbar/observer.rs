@@ -19,36 +19,48 @@ use crate::exclusive_taskbar::ExclusiveTaskbarError;
 use crate::messages::TASKBAR_EVENT as TASKBAR_EVENT_MESSAGE;
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
-static EVENT_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Default)]
+struct ObserverState {
+    stop: AtomicBool,
+    thread_id: AtomicU32,
+}
+
+struct EventThreadRegistration<'a>(&'a ObserverState);
+
+impl Drop for EventThreadRegistration<'_> {
+    fn drop(&mut self) {
+        self.0.stop.store(true, Ordering::Release);
+        self.0.thread_id.store(0, Ordering::Release);
+    }
+}
 
 pub(super) struct TaskbarEventObserver {
-    thread_id: u32,
     thread: Option<thread::JoinHandle<()>>,
-    stop: Arc<AtomicBool>,
+    state: Arc<ObserverState>,
 }
 
 impl TaskbarEventObserver {
     pub(super) fn start() -> Result<Self, ExclusiveTaskbarError> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = Arc::clone(&stop);
+        let state = Arc::new(ObserverState::default());
+        let thread_state = Arc::clone(&state);
         let thread = thread::Builder::new()
             .name("lotus-taskbar-events".into())
-            .spawn(move || taskbar_event_loop(&ready_tx, &thread_stop))?;
+            .spawn(move || taskbar_event_loop(&ready_tx, &thread_state))?;
 
         match ready_rx.recv_timeout(START_TIMEOUT) {
-            Ok(Ok(thread_id)) => Ok(Self {
-                thread_id,
+            Ok(Ok(())) => Ok(Self {
                 thread: Some(thread),
-                stop,
+                state,
             }),
             Ok(Err(error)) => {
                 let _ = thread.join();
                 Err(ExclusiveTaskbarError::EventObserver(error.into()))
             }
             Err(_) => {
-                stop.store(true, Ordering::Release);
-                post_quit(EVENT_THREAD_ID.load(Ordering::Acquire));
+                state.stop.store(true, Ordering::Release);
+                post_quit(state.thread_id.load(Ordering::Acquire));
                 let _ = join_if_finished(thread);
                 restore_verified_taskbars();
                 Err(ExclusiveTaskbarError::EventObserverStopped)
@@ -63,34 +75,21 @@ impl TaskbarEventObserver {
     }
 
     pub(super) fn reassert_hidden(&self) {
-        if self.thread_id != 0 {
+        let thread_id = self.state.thread_id.load(Ordering::Acquire);
+        if thread_id != 0 && !self.state.stop.load(Ordering::Acquire) {
             let _ = unsafe {
-                PostThreadMessageW(
-                    self.thread_id,
-                    TASKBAR_EVENT_MESSAGE,
-                    WPARAM(0),
-                    LPARAM(0),
-                )
+                PostThreadMessageW(thread_id, TASKBAR_EVENT_MESSAGE, WPARAM(0), LPARAM(0))
             };
         }
     }
 
     pub(super) fn shutdown(&mut self) -> bool {
-        self.stop.store(true, Ordering::Release);
-        clear_event_thread(self.thread_id);
-        post_quit(self.thread_id);
+        self.state.stop.store(true, Ordering::Release);
+        post_quit(self.state.thread_id.load(Ordering::Acquire));
         let Some(thread) = self.thread.take() else {
             return true;
         };
-        let started = Instant::now();
-        while !thread.is_finished() && started.elapsed() < SHUTDOWN_TIMEOUT {
-            thread::sleep(Duration::from_millis(25));
-        }
-        if thread.is_finished() {
-            let _ = thread.join();
-            return true;
-        }
-        false
+        join_if_finished(thread)
     }
 }
 
@@ -113,39 +112,44 @@ impl Drop for TaskbarEventObserver {
     }
 }
 
-fn taskbar_event_loop(ready: &mpsc::SyncSender<Result<u32, Error>>, stop: &AtomicBool) {
+fn taskbar_event_loop(ready: &mpsc::SyncSender<Result<(), Error>>, state: &ObserverState) {
+    let _registration = EventThreadRegistration(state);
     let mut message = MSG::default();
     // SAFETY: A no-remove peek is the documented way to establish this thread's message queue.
     let _ = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_NOREMOVE) };
     // SAFETY: This call only identifies the current event-loop thread.
     let thread_id = unsafe { GetCurrentThreadId() };
-    EVENT_THREAD_ID.store(thread_id, Ordering::Release);
+    state.thread_id.store(thread_id, Ordering::Release);
 
     let hooks = install_hooks();
     let hooks = match hooks {
         Ok(hooks) => hooks,
         Err(error) => {
-            clear_event_thread(thread_id);
             let _ = ready.send(Err(error));
             return;
         }
     };
 
     let mut windows = TaskbarVisibilityTransaction::start();
-    if stop.load(Ordering::Acquire) {
-        clear_event_thread(thread_id);
+    if state.stop.load(Ordering::Acquire) {
         return;
     }
     windows.hide_existing();
-    if ready.send(Ok(thread_id)).is_err() {
-        clear_event_thread(thread_id);
+    if ready.send(Ok(())).is_err() {
         return;
     }
 
     loop {
         // SAFETY: `message` remains writable and this thread owns its message queue.
         let result = unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0;
-        if result <= 0 || stop.load(Ordering::Acquire) {
+        if result < 0 {
+            crate::diagnostics::record_error(
+                "exclusive_taskbar.message_pump",
+                &Error::from_thread(),
+            );
+            break;
+        }
+        if result == 0 || state.stop.load(Ordering::Acquire) {
             break;
         }
         if message.message == TASKBAR_EVENT_MESSAGE {
@@ -159,7 +163,6 @@ fn taskbar_event_loop(ready: &mpsc::SyncSender<Result<u32, Error>>, stop: &Atomi
     }
 
     drop(hooks);
-    clear_event_thread(thread_id);
 }
 
 fn install_hooks() -> Result<Vec<OwnedWinEventHook>, Error> {
@@ -178,11 +181,6 @@ fn post_quit(thread_id: u32) {
         // SAFETY: A nonzero published ID belongs to the event thread's live queue.
         let _ = unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
     }
-}
-
-fn clear_event_thread(thread_id: u32) {
-    let _ =
-        EVENT_THREAD_ID.compare_exchange(thread_id, 0, Ordering::AcqRel, Ordering::Acquire);
 }
 
 struct OwnedWinEventHook(HWINEVENTHOOK);
@@ -230,17 +228,15 @@ unsafe extern "system" fn taskbar_event_callback(
         return;
     }
 
-    let thread_id = EVENT_THREAD_ID.load(Ordering::Acquire);
-    if thread_id != 0 {
-        // SAFETY: The observer thread publishes its ID after creating a message queue. The HWND is
-        // an opaque integer value and contains no borrowed process memory.
-        let _ = unsafe {
-            PostThreadMessageW(
-                thread_id,
-                TASKBAR_EVENT_MESSAGE,
-                WPARAM(hwnd.0.addr()),
-                LPARAM(0),
-            )
-        };
-    }
+    // WINEVENT_OUTOFCONTEXT delivers on the thread that registered the hook.
+    // Route to that thread's queue so a retiring observer cannot affect a replacement.
+    let thread_id = unsafe { GetCurrentThreadId() };
+    let _ = unsafe {
+        PostThreadMessageW(
+            thread_id,
+            TASKBAR_EVENT_MESSAGE,
+            WPARAM(hwnd.0.addr()),
+            LPARAM(0),
+        )
+    };
 }

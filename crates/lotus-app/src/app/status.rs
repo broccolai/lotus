@@ -128,13 +128,21 @@ impl StatusRuntime {
         &mut self,
         zone_index: usize,
         event: StatusEvent,
+        dock: &DockWindow,
+        settings: &DockSettings,
+        media: Option<&MediaItem>,
         graphics: &mut DeviceState,
     ) -> Result<Option<(AuxiliaryZoneAction, WindowHandle, Option<SignedPoint>)>, AppError>
     {
         let Some(zone) = self.zones.get_mut(zone_index) else {
             return Ok(None);
         };
-        zone.handle_event(event, graphics)
+        let dpi_changed = matches!(event, StatusEvent::DpiChanged { .. });
+        let action = zone.handle_event(event, graphics)?;
+        if dpi_changed {
+            self.sync(dock, settings, media, graphics)?;
+        }
+        Ok(action)
     }
 
     pub(super) fn render_frame(

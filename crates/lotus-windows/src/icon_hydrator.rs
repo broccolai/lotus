@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
-use crate::background_worker::{BackgroundWorker, WorkerJoinPolicy};
+use crate::background_worker::BackgroundWorker;
 use crate::custom_image::CustomImageCache;
 use crate::launch::ComApartment;
 use crate::messages::ICON_HYDRATION_WAKE;
@@ -170,10 +170,10 @@ struct SharedState {
 }
 
 struct State {
-    launcher: Option<Vec<LauncherIconRequest>>,
-    switcher: Option<Vec<SwitcherIconRequest>>,
-    dock: Option<Vec<DockIconRequest>>,
-    settings: Option<Vec<SettingsIconRequest>>,
+    launcher: Option<VecDeque<LauncherIconRequest>>,
+    switcher: Option<VecDeque<SwitcherIconRequest>>,
+    dock: Option<VecDeque<DockIconRequest>>,
+    settings: Option<VecDeque<SettingsIconRequest>>,
     epochs: [u64; 4],
     next: Consumer,
     results: VecDeque<IconHydrationResult>,
@@ -206,10 +206,9 @@ impl IconHydrator {
             .name("lotus-icon-hydrator".to_owned())
             .spawn(move || hydrate_icons(&worker_shared, &ready_sender))?;
         let stop_shared = Arc::clone(&shared);
-        let mut worker =
-            BackgroundWorker::new(worker, WorkerJoinPolicy::WhenFinished, move || {
-                stop_icon_hydrator(&stop_shared);
-            });
+        let mut worker = BackgroundWorker::new(worker, move || {
+            stop_icon_hydrator(&stop_shared);
+        });
 
         match ready_receiver.recv_timeout(START_TIMEOUT) {
             Ok(Ok(())) => Ok(Self { shared, worker }),
@@ -318,22 +317,22 @@ fn request(shared: &SharedState, work: Work) {
     match work {
         Work::Launcher { requests, .. } => {
             state.epochs[0] = state.epochs[0].wrapping_add(1);
-            state.launcher = (!requests.is_empty()).then_some(requests);
+            state.launcher = (!requests.is_empty()).then(|| requests.into());
         }
         Work::Switcher { requests, .. } => {
             state.epochs[1] = state.epochs[1].wrapping_add(1);
             if !requests.is_empty() {
                 METRICS.record_switcher_requests(requests.len());
             }
-            state.switcher = (!requests.is_empty()).then_some(requests);
+            state.switcher = (!requests.is_empty()).then(|| requests.into());
         }
         Work::Dock { requests, .. } => {
             state.epochs[2] = state.epochs[2].wrapping_add(1);
-            state.dock = (!requests.is_empty()).then_some(requests);
+            state.dock = (!requests.is_empty()).then(|| requests.into());
         }
         Work::Settings { requests, .. } => {
             state.epochs[3] = state.epochs[3].wrapping_add(1);
-            state.settings = (!requests.is_empty()).then_some(requests);
+            state.settings = (!requests.is_empty()).then(|| requests.into());
         }
     }
     drop(state);
@@ -517,11 +516,13 @@ fn take_dock_quantum(state: &mut State) -> Option<Work> {
         .map(|(requests, epoch)| Work::Dock { requests, epoch })
 }
 
-fn take_quantum<T>(slot: &mut Option<Vec<T>>, epoch: u64) -> Option<(Vec<T>, u64)> {
-    let mut requests = slot.take()?;
-    let remainder = requests.split_off(1);
-    *slot = (!remainder.is_empty()).then_some(remainder);
-    Some((requests, epoch))
+fn take_quantum<T>(slot: &mut Option<VecDeque<T>>, epoch: u64) -> Option<(Vec<T>, u64)> {
+    let requests = slot.as_mut()?;
+    let request = requests.pop_front()?;
+    if requests.is_empty() {
+        *slot = None;
+    }
+    Some((vec![request], epoch))
 }
 
 fn current_epoch(shared: &SharedState, consumer: Consumer) -> Option<u64> {

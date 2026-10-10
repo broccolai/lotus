@@ -67,13 +67,9 @@ impl<Asset: Clone> DockScene<Asset> {
             .saturating_add(status_chrome_width)
             .saturating_add(status_width)
             .saturating_add(show_desktop_width.unwrap_or_default());
-        let height = metrics
-            .icon_size
-            .saturating_add(metrics.vertical_padding.saturating_mul(2));
-
         DockSize {
             width: nonzero_or_one(width),
-            height: nonzero_or_one(height),
+            height: nonzero_or_one(metrics.height),
         }
     }
 
@@ -124,10 +120,12 @@ impl<Asset: Clone> DockScene<Asset> {
                 };
                 let laid_out = LaidOutItem {
                     source_index: item.source_index,
+                    identity: item.identity.clone(),
                     icon: item.icon.clone(),
                     badge: item.badge,
                     running: item.running,
-                    exiting: item.exiting,
+                    exiting: item.is_exiting(),
+                    exit_started: item.exit_started,
                     bounds: PixelRect::square(
                         cursor.saturating_add(metrics.spacing),
                         icon_top,
@@ -300,11 +298,14 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     fn scaled_metrics(&self) -> ScaledMetrics {
+        let icon_size = scale_dips(self.metrics.icon_size.get(), self.dpi);
+        let height = scale_dips(self.desired_height_dips(), self.dpi);
         ScaledMetrics {
-            icon_size: scale_dips(self.metrics.icon_size.get(), self.dpi),
+            icon_size,
+            height,
             spacing: scale_dips(self.metrics.item_spacing, self.dpi),
             horizontal_padding: scale_dips(self.metrics.horizontal_padding, self.dpi),
-            vertical_padding: scale_dips(self.metrics.vertical_padding, self.dpi),
+            vertical_padding: height.saturating_sub(icon_size) / 2,
             divider_width: scale_dips(DIVIDER_WIDTH_DIP, self.dpi),
             divider_height: scale_dips(DIVIDER_HEIGHT_DIP, self.dpi),
             show_desktop_width: scale_dips(SHOW_DESKTOP_WIDTH_DIP, self.dpi),
@@ -358,6 +359,7 @@ fn layout_status_item<Asset: Clone>(
 
 struct ScaledMetrics {
     icon_size: u32,
+    height: u32,
     spacing: u32,
     horizontal_padding: u32,
     vertical_padding: u32,

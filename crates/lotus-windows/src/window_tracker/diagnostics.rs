@@ -27,7 +27,7 @@ pub(super) fn append_tracker_report(
     output.push_str("\n\nwindow tracker capture\n");
     let _ = writeln!(
         output,
-        "ui_snapshot count={} window_revision={} fullscreen_revision={} presentation_revision={} fullscreen_key={} pending={}\n",
+        "ui_snapshot count={} window_revision={} fullscreen_revision={} presentation_revision={} fullscreen_key={} pending={} running={}\n",
         tracker.windows.len(),
         tracker.window_revision,
         tracker.fullscreen_revision,
@@ -39,6 +39,7 @@ pub(super) fn append_tracker_report(
             .shared
             .snapshot_pending
             .load(std::sync::atomic::Ordering::Acquire),
+        tracker.is_running(),
     );
     append_windows(output, "ui_window", tracker.windows.as_ref(), pseudonymizer);
 

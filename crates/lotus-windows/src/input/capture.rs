@@ -21,8 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::health::{self, HEARTBEAT_INTERVAL_MS};
 use super::mailbox::{self, CyclePush};
 use super::state::{
-    HookDecision, InputSequence, KeyEvent, PressedKeys, SequenceEffect, Transition,
-    is_physical_keyboard_key,
+    HookDecision, InputSequence, KeyEvent, PressedKeys, SequenceEffect,
+    is_physical_keyboard_key, transition_from_message,
 };
 use super::{
     CapabilityReadiness, InputAction, InputConfig, InputError, NativeError, Shared, replay,
@@ -41,7 +41,8 @@ pub(super) struct HookState {
     pub(super) sender: mpsc::SyncSender<InputAction>,
     pub(super) shared: Arc<Shared>,
     pub(super) ui_thread: u32,
-    pub(super) alt_fallback: Option<super::state::AltFallback>,
+    pub(super) alt_fallback: Option<lotus_core::input::AltTabReplay>,
+    pub(super) alt_delivery: Option<lotus_core::input::AltTabReplayBatch>,
 }
 
 struct OwnedHook(HHOOK);
@@ -54,14 +55,28 @@ impl Drop for OwnedHook {
     }
 }
 
+struct InputThreadCompletion<'a> {
+    shared: &'a Shared,
+}
+
+impl Drop for InputThreadCompletion<'_> {
+    fn drop(&mut self) {
+        // Publish termination even if Rust unwinds outside the hook's panic guard.
+        // Native resources declared after this guard are already released.
+        self.shared.stopping.store(true, Ordering::Release);
+        self.shared.fail_open.store(true, Ordering::Release);
+        self.shared.worker_thread.store(0, Ordering::Release);
+    }
+}
+
 pub(super) fn input_thread(
     config: InputConfig,
     sender: mpsc::SyncSender<InputAction>,
-    ready: mpsc::SyncSender<Result<u32, InputError>>,
-    completion: &mpsc::SyncSender<()>,
-    shared: Arc<Shared>,
+    ready: mpsc::SyncSender<Result<(), InputError>>,
+    shared: &Arc<Shared>,
     ui_thread: u32,
 ) {
+    let _completion = InputThreadCompletion { shared };
     let mut message = MSG::default();
     let _ = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_NOREMOVE) };
     let thread_id = unsafe { GetCurrentThreadId() };
@@ -71,15 +86,12 @@ pub(super) fn input_thread(
         Ok(hook) => hook,
         Err(error) => {
             let _ = ready.send(Err(error.into()));
-            let _ = completion.send(());
             drop(ready);
             return;
         }
     };
 
     if shared.stopping.load(Ordering::Acquire) {
-        shared.worker_thread.store(0, Ordering::Release);
-        let _ = completion.send(());
         return;
     }
 
@@ -88,28 +100,33 @@ pub(super) fn input_thread(
         *slot.borrow_mut() = Some(HookState {
             sequence: InputSequence::new(config, initial_pressed),
             sender,
-            shared: Arc::clone(&shared),
+            shared: Arc::clone(shared),
             ui_thread,
             alt_fallback: None,
+            alt_delivery: None,
         });
     });
     let watchdog = unsafe { SetTimer(None, 0, HEARTBEAT_INTERVAL_MS, None) };
     if watchdog == 0 {
+        let error = windows::core::Error::from_thread();
         HOOK_STATE.with(|slot| *slot.borrow_mut() = None);
         drop(hook);
-        shared.worker_thread.store(0, Ordering::Release);
-        let _ = ready.send(Err(InputError::Native(
-            windows::core::Error::from_thread().into(),
-        )));
-        let _ = completion.send(());
+        let _ = ready.send(Err(InputError::Native(error.into())));
         return;
     }
-    let _ = ready.send(Ok(thread_id));
+    let _ = ready.send(Ok(()));
     drop(ready);
 
     loop {
         let result = unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0;
-        if result <= 0 || shared.stopping.load(Ordering::Acquire) {
+        if result < 0 {
+            crate::diagnostics::record_error(
+                "input.message_pump",
+                &windows::core::Error::from_thread(),
+            );
+            break;
+        }
+        if result == 0 || shared.stopping.load(Ordering::Acquire) {
             break;
         }
         if message.message == ALT_TAB_FALLBACK_REPLAY {
@@ -123,17 +140,16 @@ pub(super) fn input_thread(
         }
     }
 
-    let _ = health::enter_fail_open(&shared, InputFailOpenReason::Shutdown);
-    let _ = health::request_cleanup(&shared);
+    shared.stopping.store(true, Ordering::Release);
+    let _ = health::enter_fail_open(shared, InputFailOpenReason::Shutdown);
+    let _ = health::request_cleanup(shared);
     health::cleanup_input_state();
     let _ = replay::flush_alt_tab_fallback();
+    replay::abort_alt_tab_fallback();
     let _ = unsafe { KillTimer(None, watchdog) };
 
     HOOK_STATE.with(|slot| *slot.borrow_mut() = None);
     drop(hook);
-    shared.worker_thread.store(0, Ordering::Release);
-    let _ = completion.send(());
-    drop(shared);
 }
 
 fn install_hook() -> Result<OwnedHook, NativeError> {
@@ -209,7 +225,7 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
     let Ok(message_id) = u32::try_from(message.0) else {
         return HookOutcome::Pass;
     };
-    let Some(transition) = Transition::from_message(message_id) else {
+    let Some(transition) = transition_from_message(message_id) else {
         return HookOutcome::Pass;
     };
     let Some(key) = normalize_key(keyboard) else {
@@ -218,6 +234,7 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
             let Some(state) = state.as_mut() else {
                 return HookOutcome::Pass;
             };
+            let _ = health::request_cleanup(&state.shared);
             let _ = state.sequence.invalidate();
             health::request_pressed_key_resync(&state.shared);
             HookOutcome::Pass
@@ -234,6 +251,11 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
         let Some(state) = borrowed.as_mut() else {
             return HookOutcome::Pass;
         };
+        if let Some(delivery) = &mut state.alt_delivery {
+            delivery.observe_key(event);
+        } else if let Some(replay) = &mut state.alt_fallback {
+            replay.observe_key(event);
+        }
         if state.shared.fail_open.load(Ordering::Acquire)
             || health::heartbeat_stale(&state.shared)
         {
@@ -242,10 +264,11 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
                 health::enter_fail_open(&state.shared, InputFailOpenReason::HeartbeatStale);
             return HookOutcome::Pass;
         }
-        if state
-            .shared
-            .pressed_resync_requested
-            .load(Ordering::Acquire)
+        if !health::cleanup_is_complete(&state.shared)
+            || state
+                .shared
+                .pressed_resync_requested
+                .load(Ordering::Acquire)
         {
             state.sequence.capture_fail_open_event(event);
             return HookOutcome::Pass;

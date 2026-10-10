@@ -1,6 +1,14 @@
 #![forbid(unsafe_code)]
 
+mod mailbox;
+mod refresh;
+mod session;
+
 use lotus_ui::geometry::{DpiScale, PhysicalRect, physical_rect};
+use lotus_ui::icon::RasterIcon;
+pub use mailbox::{MediaEvent, MediaMailbox, MediaSessionSnapshot, MediaWorkerState};
+pub use refresh::{MediaRefresh, MediaRefreshRequests};
+pub use session::{MediaSession, MediaSessionId};
 
 const ARTWORK_DIPS: u32 = 40;
 const CONTROL_DIPS: u32 = 28;
@@ -30,7 +38,8 @@ pub struct MediaSnapshot {
     pub source_id: String,
     pub title: String,
     pub artist: String,
-    pub artwork: Option<Vec<u8>>,
+    /// Artwork decoded by the provider before publishing to the UI.
+    pub artwork: Option<RasterIcon>,
     pub playback: PlaybackState,
     pub controls: MediaControls,
 }
@@ -150,19 +159,30 @@ impl MediaModel {
             MediaHitTarget::Metadata if !snapshot.source_id.is_empty() => {
                 Some(MediaWidgetAction::FocusSource)
             }
-            MediaHitTarget::Previous if snapshot.controls.previous => {
-                Some(MediaWidgetAction::Previous)
-            }
+            _ => snapshot.controls.action(snapshot.playback, target),
+        }
+    }
+}
+
+impl MediaControls {
+    pub fn action(
+        self,
+        playback: PlaybackState,
+        target: MediaHitTarget,
+    ) -> Option<MediaWidgetAction> {
+        match target {
+            MediaHitTarget::Previous if self.previous => Some(MediaWidgetAction::Previous),
             MediaHitTarget::PlayPause
-                if snapshot.playback == PlaybackState::Playing
-                    && snapshot.controls.pause =>
+                if playback == PlaybackState::Playing && self.pause =>
             {
                 Some(MediaWidgetAction::Pause)
             }
-            MediaHitTarget::PlayPause if snapshot.controls.play => {
+            MediaHitTarget::PlayPause
+                if playback != PlaybackState::Playing && self.play =>
+            {
                 Some(MediaWidgetAction::Play)
             }
-            MediaHitTarget::Next if snapshot.controls.next => Some(MediaWidgetAction::Next),
+            MediaHitTarget::Next if self.next => Some(MediaWidgetAction::Next),
             _ => None,
         }
     }

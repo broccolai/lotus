@@ -2,8 +2,8 @@ use lotus_core::activation::{ActivationDecision, decide_activation};
 use lotus_core::dock::DockItem;
 use lotus_core::window::{TrackedWindowKey, WindowId, WindowInfo};
 use lotus_windows::activation::{
-    ActivationError, execute_activation, force_window_close, request_window_close,
-    switch_window,
+    ActivationCompletion, ActivationError, execute_activation, force_window_close,
+    request_window_close, switch_window,
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -16,6 +16,7 @@ pub(super) enum ActivationOutcome {
     ForegroundDenied,
     CloseRequested,
     AlreadyClosed,
+    Requested,
 }
 
 impl ActivationOutcome {
@@ -28,9 +29,36 @@ impl ActivationOutcome {
             | Self::NoLiveTarget
             | Self::ForegroundDenied
             | Self::CloseRequested
-            | Self::AlreadyClosed => None,
+            | Self::AlreadyClosed
+            | Self::Requested => None,
         }
     }
+}
+
+pub(super) fn poll_close_failures(owner: lotus_windows::WindowHandle) {
+    let failures = lotus_windows::activation::take_force_close_failures();
+    let Some(first) = failures.first() else {
+        return;
+    };
+    for failure in &failures {
+        lotus_windows::diagnostics::record_message(
+            "activation.force_close",
+            &format!("window={:?} error={}", failure.window, failure.error),
+        );
+    }
+    let message = if failures.len() == 1 {
+        format!(
+            "Lotus could not force close that window.\n\n{}",
+            first.error
+        )
+    } else {
+        format!(
+            "Lotus could not force close {} windows.\n\n{}",
+            failures.len(),
+            first.error
+        )
+    };
+    lotus_windows::dialog::show_error(owner, "Lotus", &message);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,6 +66,7 @@ enum NativeOutcome {
     Completed,
     Disappeared,
     ForegroundDenied,
+    Requested,
 }
 
 pub(super) fn activate_exact(
@@ -47,8 +76,12 @@ pub(super) fn activate_exact(
 }
 
 pub(super) fn launch(item: &DockItem) -> Result<ActivationOutcome, ActivationError> {
-    execute_activation(ActivationDecision::Launch, item)?;
-    Ok(ActivationOutcome::Launched)
+    execute_activation(ActivationDecision::Launch, item).map(
+        |completion| match completion {
+            ActivationCompletion::Completed => ActivationOutcome::Launched,
+            ActivationCompletion::Requested => ActivationOutcome::Requested,
+        },
+    )
 }
 
 pub(super) fn activate_application(
@@ -114,6 +147,7 @@ fn activate_exact_with(
             Ok(ActivationOutcome::TargetDisappeared)
         }
         NativeOutcome::ForegroundDenied => Ok(ActivationOutcome::ForegroundDenied),
+        NativeOutcome::Requested => Ok(ActivationOutcome::Requested),
     }
 }
 
@@ -134,6 +168,7 @@ fn activate_application_with(
             match operation(ActivationDecision::Minimize(key))? {
                 NativeOutcome::Completed => Ok(ActivationOutcome::Minimized),
                 NativeOutcome::ForegroundDenied => Ok(ActivationOutcome::ForegroundDenied),
+                NativeOutcome::Requested => Ok(ActivationOutcome::Requested),
                 NativeOutcome::Disappeared => {
                     record_stale_target(
                         "activation.stale_target",
@@ -176,6 +211,7 @@ fn focus_recorded_windows(
             NativeOutcome::ForegroundDenied => {
                 return Ok(ActivationOutcome::ForegroundDenied);
             }
+            NativeOutcome::Requested => return Ok(ActivationOutcome::Requested),
         }
     }
 
@@ -205,6 +241,7 @@ fn launch_outcome(
         NativeOutcome::Completed => Ok(ActivationOutcome::Launched),
         NativeOutcome::Disappeared => Ok(ActivationOutcome::NoLiveTarget),
         NativeOutcome::ForegroundDenied => Ok(ActivationOutcome::ForegroundDenied),
+        NativeOutcome::Requested => Ok(ActivationOutcome::Requested),
     }
 }
 
@@ -223,12 +260,13 @@ fn request_close_with(
             Ok(ActivationOutcome::AlreadyClosed)
         }
         NativeOutcome::ForegroundDenied => Ok(ActivationOutcome::ForegroundDenied),
+        NativeOutcome::Requested => Ok(ActivationOutcome::Requested),
     }
 }
 
 fn native_switch(key: TrackedWindowKey) -> Result<NativeOutcome, ActivationError> {
     switch_window(key)
-        .map(|()| NativeOutcome::Completed)
+        .map(native_completion)
         .or_else(classify_native_error)
 }
 
@@ -237,8 +275,15 @@ fn native_activation(
     item: &DockItem,
 ) -> Result<NativeOutcome, ActivationError> {
     execute_activation(decision, item)
-        .map(|()| NativeOutcome::Completed)
+        .map(native_completion)
         .or_else(classify_native_error)
+}
+
+const fn native_completion(completion: ActivationCompletion) -> NativeOutcome {
+    match completion {
+        ActivationCompletion::Completed => NativeOutcome::Completed,
+        ActivationCompletion::Requested => NativeOutcome::Requested,
+    }
 }
 
 fn native_close(
@@ -246,13 +291,11 @@ fn native_close(
     force: bool,
 ) -> Result<NativeOutcome, ActivationError> {
     let result = if force {
-        force_window_close(key)
+        force_window_close(key).map(native_completion)
     } else {
-        request_window_close(key)
+        request_window_close(key).map(|()| NativeOutcome::Completed)
     };
-    result
-        .map(|()| NativeOutcome::Completed)
-        .or_else(classify_native_error)
+    result.or_else(classify_native_error)
 }
 
 fn classify_native_error(error: ActivationError) -> Result<NativeOutcome, ActivationError> {

@@ -13,6 +13,7 @@ mod runtime;
 mod search_usage;
 mod settings;
 mod settings_persistence;
+mod shell_launch;
 mod status;
 mod surface_render;
 mod switcher;
@@ -47,9 +48,8 @@ use lotus_core::settings::{
     CURRENT_ONBOARDING_VERSION, DockSettings, NotificationBadgeStyle, SettingsDecodeError,
     SettingsLoadSource, SettingsStore, SettingsStoreError, decode_settings,
 };
-use lotus_windows::activation::ActivationError;
 use lotus_windows::dpi::enable_per_monitor_v2;
-use lotus_windows::graphics::{DeviceState, SurfaceError};
+use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth, SurfaceError};
 use lotus_windows::single_instance::SingleInstance;
 use lotus_windows::startup::{
     self as startup_registration, RestartWaitError, StartupArgsError, StartupMode,
@@ -105,6 +105,22 @@ pub enum AppError {
 }
 
 impl AppError {
+    pub(super) fn defer_for_graphics_recovery(&self, graphics: &mut DeviceState) -> bool {
+        let recoverable = self.is_graphics_recoverable(graphics.health());
+        if recoverable {
+            self.mark_graphics_lost(graphics);
+        }
+        recoverable
+    }
+
+    fn is_graphics_recoverable(&self, health: GraphicsDeviceHealth) -> bool {
+        match self {
+            Self::Surface(SurfaceError::DeviceLost(_)) => true,
+            Self::GraphicsUnavailable => health == GraphicsDeviceHealth::Lost,
+            _ => false,
+        }
+    }
+
     pub(super) fn mark_graphics_lost(&self, graphics: &mut DeviceState) -> bool {
         match self {
             Self::Surface(SurfaceError::DeviceLost(loss)) => {
@@ -118,16 +134,15 @@ impl AppError {
 
 #[derive(Debug, Error)]
 enum RestartError {
-    #[error("Lotus could not locate its current executable: {0}")]
-    CurrentExecutable(#[from] std::io::Error),
-    #[error(transparent)]
-    Launch(#[from] ActivationError),
+    #[error("Lotus could not start its replacement process: {0}")]
+    Start(#[from] std::io::Error),
 }
 
 struct RuntimeServices<'a> {
     settings_persistence: SettingsPersistence,
     post_install_health: Option<lotus_windows::update::PostInstallHealthCheck>,
-    taskbar_badges: Option<&'a TaskbarBadgeController>,
+    taskbar_badges: Option<TaskbarBadgeController>,
+    next_badge_start: Instant,
     onboarding_required: bool,
     startup_mode: StartupMode,
     startup_registration_allowed: bool,
@@ -243,6 +258,8 @@ impl StartupPhases {
 
 pub fn run() -> Result<(), AppError> {
     let mut startup_phases = StartupPhases::start();
+    // Declared before native services so their COM objects drop before the STA.
+    let _apartment = lotus_windows::com::SingleThreadedApartment::enter()?;
     enable_per_monitor_v2()?;
     let (startup, environment, post_install_health) = prepare_startup()?;
     let Some(_instance) = SingleInstance::acquire()? else {
@@ -282,9 +299,10 @@ pub fn run() -> Result<(), AppError> {
     )?;
     startup_phases.dock_model = startup_phases.complete();
     let shell_effects_allowed = environment.allows_shell_integration();
-    let taskbar_badges = (shell_effects_allowed && !onboarding_required)
-        .then(|| enable_notification_badges(&dock_model))
-        .flatten();
+    let (taskbar_badges, next_badge_start) = prepare_notification_badges(
+        &dock_model,
+        shell_effects_allowed && !onboarding_required,
+    );
     startup_phases.badge_worker_dispatch = startup_phases.complete();
     let mut auxiliary = create_auxiliary_windows(
         primary_dock.window(),
@@ -338,7 +356,8 @@ pub fn run() -> Result<(), AppError> {
     let mut runtime = RuntimeServices {
         settings_persistence,
         post_install_health,
-        taskbar_badges: taskbar_badges.as_ref(),
+        taskbar_badges,
+        next_badge_start,
         onboarding_required,
         startup_mode: environment.mode,
         startup_registration_allowed: environment.syncs_startup_registration,
@@ -449,47 +468,44 @@ fn prepare_settings(
     };
     let mut pending_post_install_health = None;
     if environment.manages_installed_update_state {
-        std::thread::spawn(|| {
-            for error in lotus_windows::update::cleanup_stale_staging() {
-                lotus_windows::diagnostics::record_error("update.cleanup_stale", &error);
-            }
-        });
-        if post_install_health {
-            if let Err(error) =
-                validate_post_install_health(&store, settings.start_with_windows)
-            {
-                lotus_windows::diagnostics::record_message(
-                    "update.post_install_health",
-                    &error,
-                );
-                let message = format!(
-                    "Lotus could not complete its post-install health check. Native shell integration was not started.\n\n{error}\n\nPlease re-run the Lotus installer and choose Repair."
-                );
-                if let Err(journal_error) =
-                    lotus_windows::update::fail_post_install_health(&message)
-                {
+        if !post_install_health {
+            std::thread::spawn(|| {
+                for error in lotus_windows::update::cleanup_stale_staging() {
                     lotus_windows::diagnostics::record_error(
-                        "update.post_install_health_journal",
-                        &journal_error,
+                        "update.cleanup_stale",
+                        &error,
                     );
                 }
-                lotus_windows::dialog::show_unowned_error(
-                    "Lotus repair required",
-                    &message,
-                );
-                return Ok(None);
-            }
-            pending_post_install_health =
-                match lotus_windows::update::prepare_post_install_health() {
-                    Ok(health) => Some(health),
+            });
+        }
+        if post_install_health {
+            pending_post_install_health = Some(
+                match validate_post_install_health(&store, settings.start_with_windows) {
+                    Ok(health) => health,
                     Err(error) => {
-                        lotus_windows::diagnostics::record_error(
-                            "update.post_install_health_journal",
+                        lotus_windows::diagnostics::record_message(
+                            "update.post_install_health",
                             &error,
                         );
-                        None
+                        let message = format!(
+                            "Lotus could not complete its post-install health check. Native shell integration was not started.\n\n{error}\n\nPlease re-run the Lotus installer and choose Repair."
+                        );
+                        if let Err(journal_error) =
+                            lotus_windows::update::fail_post_install_health(&message)
+                        {
+                            lotus_windows::diagnostics::record_error(
+                                "update.post_install_health_journal",
+                                &journal_error,
+                            );
+                        }
+                        lotus_windows::dialog::show_unowned_error(
+                            "Lotus repair required",
+                            &message,
+                        );
+                        return Ok(None);
                     }
-                };
+                },
+            );
             lotus_windows::diagnostics::record_message(
                 "update.post_install_preflight",
                 "installed executable, bridge DLLs, settings, and startup registration passed preflight",
@@ -587,8 +603,8 @@ fn sync_startup_preference(
 fn validate_post_install_health(
     settings_store: &SettingsStore,
     start_with_windows: bool,
-) -> Result<(), String> {
-    lotus_windows::update::verify_post_install_target()
+) -> Result<lotus_windows::update::PostInstallHealthCheck, String> {
+    let health = lotus_windows::update::prepare_post_install_health()
         .map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     if !executable.is_file() {
@@ -607,14 +623,20 @@ fn validate_post_install_health(
     }
     fs::File::open(settings_store.settings_path())
         .map_err(|error| format!("Lotus settings could not be read: {error}"))?;
-    sync_startup_preference(start_with_windows).map_err(|error| error.to_string())
+    sync_startup_preference(start_with_windows).map_err(|error| error.to_string())?;
+    Ok(health)
 }
 
-fn enable_notification_badges(model: &DockRuntime) -> Option<TaskbarBadgeController> {
-    if model.settings().notification_badge_style == NotificationBadgeStyle::Off {
-        return None;
+fn prepare_notification_badges(
+    model: &DockRuntime,
+    enabled: bool,
+) -> (Option<TaskbarBadgeController>, Instant) {
+    let now = Instant::now();
+    if !enabled || model.settings().notification_badge_style == NotificationBadgeStyle::Off
+    {
+        return (None, now);
     }
-    match TaskbarBadgeController::start() {
+    let controller = match TaskbarBadgeController::start() {
         Ok(controller) => Some(controller),
         Err(error) => {
             lotus_windows::diagnostics::record_error(
@@ -623,7 +645,8 @@ fn enable_notification_badges(model: &DockRuntime) -> Option<TaskbarBadgeControl
             );
             None
         }
-    }
+    };
+    (controller, now + Duration::from_secs(5))
 }
 
 fn load_settings(mode: StartupMode) -> Result<(DockSettings, SettingsStore), AppError> {

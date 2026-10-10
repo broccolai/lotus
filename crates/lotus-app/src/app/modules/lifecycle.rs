@@ -1,3 +1,7 @@
+mod input;
+
+use std::time::Instant;
+
 use lotus_core::module::{ModuleId, ModuleSet};
 use lotus_core::search::SearchUsage;
 use lotus_core::settings::DockSettings;
@@ -126,8 +130,12 @@ impl ModuleHost {
         dock.set_status_refresh_active(
             transition.enabled(ModuleId::Status) && settings.show_date_time_status,
         )?;
-        self.lifecycle
-            .reconcile_input(settings, transition.next, shell_effects_allowed);
+        if self
+            .lifecycle
+            .reconcile_input(settings, transition.next, shell_effects_allowed)
+        {
+            self.switcher.abandon();
+        }
         self.lifecycle.enabled = transition.next;
         Ok(())
     }
@@ -140,7 +148,7 @@ impl ModuleHost {
     ) -> Result<(), AppError> {
         self.launcher.apply_settings(settings, dock, graphics)?;
         self.context_menu.apply_settings(settings);
-        self.switcher.apply_settings(settings);
+        self.switcher.apply_settings(settings, graphics)?;
         Ok(())
     }
 }
@@ -150,6 +158,7 @@ pub(super) struct ModuleLifecycle {
     input_config: Option<InputConfig>,
     input: Option<InputController>,
     input_unavailable: bool,
+    next_input_start: Instant,
     search_presentation_ready: bool,
     switcher_presentation_ready: bool,
 }
@@ -176,6 +185,7 @@ impl ModuleLifecycle {
             input_config: None,
             input: None,
             input_unavailable: false,
+            next_input_start: Instant::now(),
             search_presentation_ready: false,
             switcher_presentation_ready: false,
         }
@@ -199,18 +209,12 @@ impl ModuleLifecycle {
     }
 
     pub(super) const fn input_enabled(&self) -> bool {
-        self.input.is_some()
+        self.input_config.is_some() || self.input.is_some()
     }
 
     pub(super) fn input_healthy(&self) -> bool {
         !self.input_unavailable
             && self.input.as_ref().is_none_or(InputController::is_healthy)
-    }
-
-    pub(super) fn heartbeat_input(&self) {
-        if let Some(input) = &self.input {
-            input.heartbeat();
-        }
     }
 
     pub(super) fn input_controller(&self) -> Option<&InputController> {
@@ -258,56 +262,6 @@ impl ModuleLifecycle {
                 self.search_presentation_ready,
                 self.switcher_presentation_ready,
             );
-        }
-    }
-
-    fn reconcile_input(
-        &mut self,
-        settings: &DockSettings,
-        modules: ModuleSet,
-        shell_effects_allowed: bool,
-    ) {
-        let next = InputConfig {
-            windows_key_search: shell_effects_allowed
-                && modules.contains(ModuleId::Search)
-                && settings.search_open_with_windows_key,
-            custom_alt_tab: shell_effects_allowed && modules.contains(ModuleId::AltTab),
-        };
-        let next = (next.windows_key_search || next.custom_alt_tab).then_some(next);
-        if next.is_none() {
-            self.input = None;
-            self.input_config = None;
-            self.input_unavailable = false;
-            return;
-        }
-        if self.input_config == next {
-            return;
-        }
-
-        self.input = None;
-        self.input_config = None;
-        self.input_unavailable = false;
-        let Some(config) = next else {
-            return;
-        };
-
-        match InputController::start(config) {
-            Ok(controller) => {
-                controller.set_capability_readiness(
-                    self.search_presentation_ready,
-                    self.switcher_presentation_ready,
-                );
-                self.input = Some(controller);
-                self.input_config = Some(config);
-            }
-            Err(error) => {
-                self.input_unavailable = true;
-                lotus_windows::diagnostics::record_error("input.enable", &error);
-                lotus_windows::diagnostics::record_diagnostic(
-                    "input.unavailable",
-                    "configured=true fail_open=true",
-                );
-            }
         }
     }
 }

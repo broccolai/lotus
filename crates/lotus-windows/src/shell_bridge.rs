@@ -1,20 +1,23 @@
+use std::cell::Cell;
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lotus_shell_bridge::{
-    ACK_MESSAGE_NAME, CONFIG_MESSAGE_NAME, DISABLE_SENTINEL, HOOK_EXPORT_NAME,
-    encode_anchor,
+    CONFIG_MESSAGE_NAME, DISABLE_SENTINEL, HOOK_EXPORT_NAME, clear_configuration,
+    configuration_acknowledged, encode_anchor, prepare_configuration,
 };
 use windows::Win32::Foundation::{FreeLibrary, HINSTANCE, HMODULE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetWindowThreadProcessId, HHOOK, HOOKPROC, MSG, PM_REMOVE, PeekMessageW,
-    RegisterWindowMessageW, SEND_MESSAGE_TIMEOUT_FLAGS, SMTO_ABORTIFHUNG,
-    SendMessageTimeoutW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC,
+    GetClassNameW, GetWindowThreadProcessId, HHOOK, HOOKPROC, RegisterWindowMessageW,
+    SEND_MESSAGE_TIMEOUT_FLAGS, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_CALLWNDPROC,
 };
 use windows::core::{HSTRING, PCSTR};
 
 const MESSAGE_TIMEOUT_MILLISECONDS: u32 = 250;
+static NEXT_REQUEST_TOKEN: AtomicUsize = AtomicUsize::new(1);
 
 pub(crate) struct ShellBridgeLease {
     module: HMODULE,
@@ -22,7 +25,7 @@ pub(crate) struct ShellBridgeLease {
     window: HWND,
     owner: HWND,
     message: u32,
-    ack_message: u32,
+    request_token: Cell<usize>,
 }
 
 impl ShellBridgeLease {
@@ -54,8 +57,7 @@ impl ShellBridgeLease {
         };
 
         let message = unsafe { RegisterWindowMessageW(CONFIG_MESSAGE_NAME) };
-        let ack_message = unsafe { RegisterWindowMessageW(ACK_MESSAGE_NAME) };
-        if message == 0 || ack_message == 0 {
+        if message == 0 {
             if unsafe { UnhookWindowsHookEx(hook) }.is_ok() {
                 let _ = unsafe { FreeLibrary(module) };
             }
@@ -68,28 +70,41 @@ impl ShellBridgeLease {
             window,
             owner,
             message,
-            ack_message,
+            request_token: Cell::new(0),
         })
     }
 
     pub(crate) fn configure(&self, anchor_x: i32, anchor_y: i32) -> bool {
-        self.send(encode_anchor(anchor_x, anchor_y))
+        self.send(Some((anchor_x, anchor_y)))
     }
 
-    fn send(&self, configuration: isize) -> bool {
-        send_configuration(
-            self.window,
-            self.owner,
-            self.message,
-            self.ack_message,
-            configuration,
-        )
+    fn send(&self, anchor: Option<(i32, i32)>) -> bool {
+        let request = if let Some((x, y)) = anchor {
+            let Ok(token) = NEXT_REQUEST_TOKEN.try_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |token| (token < isize::MAX.cast_unsigned()).then(|| token + 1),
+            ) else {
+                return false;
+            };
+            if !prepare_configuration(self.owner, encode_anchor(x, y), token) {
+                return false;
+            }
+            self.request_token.set(token);
+            token.cast_signed()
+        } else {
+            DISABLE_SENTINEL
+        };
+        send_configuration(self.window, self.owner, self.message, request)
+            && (anchor.is_none()
+                || configuration_acknowledged(self.owner, self.request_token.get()))
     }
 }
 
 impl Drop for ShellBridgeLease {
     fn drop(&mut self) {
-        let _ = self.send(DISABLE_SENTINEL);
+        let _ = self.send(None);
+        clear_configuration(self.owner, self.request_token.get());
         if unsafe { UnhookWindowsHookEx(self.hook) }.is_ok() {
             let _ = unsafe { FreeLibrary(self.module) };
         }
@@ -100,7 +115,6 @@ fn send_configuration(
     window: HWND,
     owner: HWND,
     message: u32,
-    ack_message: u32,
     configuration: isize,
 ) -> bool {
     let outcome = unsafe {
@@ -114,22 +128,7 @@ fn send_configuration(
             None,
         )
     };
-    if outcome.0 == 0 {
-        return false;
-    }
-
-    let mut acknowledgement = MSG::default();
-    unsafe {
-        PeekMessageW(
-            &raw mut acknowledgement,
-            Some(owner),
-            ack_message,
-            ack_message,
-            PM_REMOVE,
-        )
-    }
-    .as_bool()
-        && acknowledgement.wParam.0 == 1
+    outcome.0 != 0
 }
 
 fn trusted_shell_thread(window: HWND) -> Option<u32> {

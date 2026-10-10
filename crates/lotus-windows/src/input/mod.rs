@@ -1,56 +1,31 @@
 mod capture;
 mod health;
 mod mailbox;
+mod ownership;
 mod replay;
 mod shutdown;
 mod state;
 
+use std::marker::PhantomData;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lotus_switcher::model::Direction;
 use thiserror::Error;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, WM_TIMER};
 
 use crate::NativeError;
+use crate::background_worker::BackgroundWorker;
 use crate::messages::INPUT_WAKE;
 use crate::responsiveness::InputFailOpenReason;
 
 const START_TIMEOUT: Duration = Duration::from_secs(2);
 const MAILBOX_CAPACITY: usize = 64;
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct InputConfig {
-    pub windows_key_search: bool,
-    pub custom_alt_tab: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InputAction {
-    ToggleSearch {
-        sequence: u64,
-        captured_at: u64,
-    },
-    AltTabBegin {
-        sequence: u64,
-        direction: Direction,
-        captured_at: u64,
-    },
-    AltTabCyclesPending {
-        sequence: u64,
-    },
-    AltTabCommit {
-        sequence: u64,
-        captured_at: u64,
-    },
-    AltTabCancel {
-        sequence: u64,
-    },
-}
+pub use lotus_core::input::{InputAction, InputConfig};
 
 pub struct InputActionBatch {
     actions: Vec<InputAction>,
@@ -75,6 +50,11 @@ impl InputActionBatch {
         claim_sequence(&self.shared, sequence)
     }
 
+    /// Validate before fallible preparation, without acknowledging consumption.
+    pub fn is_current(&self, sequence: u64) -> bool {
+        sequence_is_current(&self.shared, &lock_decision(&self.shared), sequence)
+    }
+
     pub fn reject(&self, sequence: u64) {
         reject_sequence(&self.shared, sequence);
     }
@@ -88,68 +68,92 @@ pub enum InputError {
     StartTimeout,
     #[error("Lotus input thread stopped during startup")]
     StartStopped,
+    #[error("The previous Lotus input worker is still retiring")]
+    WorkerRetiring,
     #[error("Lotus could not create its input thread: {0}")]
     Thread(#[from] std::io::Error),
 }
 
 pub struct InputController {
     receiver: mpsc::Receiver<InputAction>,
-    completion: mpsc::Receiver<()>,
     shared: Arc<Shared>,
-    thread_id: u32,
-    thread: Option<thread::JoinHandle<()>>,
+    ready: Option<mpsc::Receiver<Result<(), InputError>>>,
+    start_deadline: Instant,
+    worker: BackgroundWorker,
 }
 
 impl InputController {
+    /// Dispatch startup; capabilities stay disabled until `poll_startup` succeeds.
     pub fn start(config: InputConfig) -> Result<Self, InputError> {
         if !config.windows_key_search && !config.custom_alt_tab {
             return Err(InputError::StartStopped);
         }
+        let ownership =
+            ownership::WorkerOwnership::acquire().ok_or(InputError::WorkerRetiring)?;
 
         let (sender, receiver) = mpsc::sync_channel(MAILBOX_CAPACITY);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
-        let (completion_sender, completion) = mpsc::sync_channel(1);
         let shared = Arc::new(Shared::new());
+        // A previous worker may have returned control to the native switcher
+        // while Alt remains held. Recovery waits for that session to finish.
+        shared.fail_open.store(true, Ordering::Release);
         let worker_shared = Arc::clone(&shared);
         let ui_thread = unsafe { GetCurrentThreadId() };
         let thread =
             thread::Builder::new()
                 .name("lotus-input".into())
                 .spawn(move || {
+                    let _ownership = ownership;
                     capture::input_thread(
                         config,
                         sender,
                         ready_sender,
-                        &completion_sender,
-                        worker_shared,
+                        &worker_shared,
                         ui_thread,
                     );
                 })?;
-
-        match ready_receiver.recv_timeout(START_TIMEOUT) {
-            Ok(Ok(thread_id)) => Ok(Self {
-                receiver,
-                completion,
-                shared,
-                thread_id,
-                thread: Some(thread),
+        let stop_shared = Arc::clone(&shared);
+        Ok(Self {
+            receiver,
+            shared,
+            ready: Some(ready_receiver),
+            start_deadline: Instant::now() + START_TIMEOUT,
+            worker: BackgroundWorker::new(thread, move || {
+                shutdown::request_controller_stop(&stop_shared);
             }),
-            Ok(Err(error)) => {
-                let _ = thread.join();
-                Err(error)
+        })
+    }
+
+    /// Poll startup on the UI thread without waiting for native hook operations.
+    pub fn poll_startup(&mut self) -> Result<(), InputError> {
+        let Some(ready) = &self.ready else {
+            return Ok(());
+        };
+        let result = match ready.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) if Instant::now() < self.start_deadline => {
+                return Ok(());
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                shared.stopping.store(true, Ordering::Release);
-                let thread_id = shared.worker_thread.load(Ordering::Acquire);
-                shutdown::request_stop(thread_id);
-                drop(thread);
-                Err(InputError::StartTimeout)
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = thread.join();
-                Err(InputError::StartStopped)
-            }
+            Err(mpsc::TryRecvError::Empty) => Err(InputError::StartTimeout),
+            Err(mpsc::TryRecvError::Disconnected) => Err(InputError::StartStopped),
+        };
+        self.ready = None;
+        if result.is_err() {
+            self.request_stop();
         }
+        result
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.ready.is_none() && !self.shared.stopping.load(Ordering::Acquire)
+    }
+
+    pub fn is_worker_finished(&self) -> bool {
+        !self.worker.is_running()
+    }
+
+    pub fn request_stop(&self) {
+        shutdown::request_controller_stop(&self.shared);
     }
 
     pub fn drain_action_batch(&self) -> InputActionBatch {
@@ -167,6 +171,9 @@ impl InputController {
     }
 
     pub fn heartbeat(&self) {
+        if !self.worker_is_running() {
+            return;
+        }
         self.shared
             .heartbeat
             .store(health::tick_count(), Ordering::Release);
@@ -174,6 +181,9 @@ impl InputController {
     }
 
     pub fn set_capability_readiness(&self, search_ready: bool, switcher_ready: bool) {
+        if !self.is_started() {
+            return;
+        }
         let readiness = CapabilityReadiness::new(search_ready, switcher_ready);
         let previous = self.shared.readiness.swap(readiness.0, Ordering::AcqRel);
         let previous = CapabilityReadiness(previous);
@@ -185,7 +195,13 @@ impl InputController {
     }
 
     pub fn is_healthy(&self) -> bool {
-        !self.shared.fail_open.load(Ordering::Acquire)
+        self.is_started()
+            && self.worker_is_running()
+            && !self.shared.fail_open.load(Ordering::Acquire)
+    }
+
+    fn worker_is_running(&self) -> bool {
+        !self.shared.stopping.load(Ordering::Acquire) && self.worker.is_running()
     }
 
     fn take_cancelled_sequence(&self) -> Option<u64> {
@@ -200,14 +216,18 @@ pub fn capture_age(captured_at: u64) -> Duration {
 
 fn claim_sequence(shared: &Shared, sequence: u64) -> bool {
     let mut decision = lock_decision(shared);
-    if shared.fail_open.load(Ordering::Acquire)
-        || !health::cleanup_is_complete(shared)
-        || sequence < decision.invalid_before
-    {
+    if !sequence_is_current(shared, &decision, sequence) {
         return false;
     }
     decision.claimed_sequence = decision.claimed_sequence.max(sequence);
     true
+}
+
+fn sequence_is_current(shared: &Shared, decision: &DecisionState, sequence: u64) -> bool {
+    !shared.stopping.load(Ordering::Acquire)
+        && !shared.fail_open.load(Ordering::Acquire)
+        && health::cleanup_is_complete(shared)
+        && sequence >= decision.invalid_before
 }
 
 fn reject_sequence(shared: &Shared, sequence: u64) {
@@ -221,7 +241,7 @@ fn reject_sequence(shared: &Shared, sequence: u64) {
 
 impl Drop for InputController {
     fn drop(&mut self) {
-        shutdown::stop(self, SHUTDOWN_TIMEOUT);
+        self.worker.shutdown();
     }
 }
 
@@ -229,11 +249,13 @@ pub const fn is_input_wake(message: u32) -> bool {
     message == INPUT_WAKE
 }
 
+/// Owns heartbeat timers on the UI thread that creates and dispatches them.
 pub struct UiHeartbeatTimer {
     timer: Option<usize>,
     interval_ms: u32,
     next_deadline: Option<Instant>,
     transition_interval_ms: Option<u32>,
+    _thread: PhantomData<Rc<()>>,
 }
 
 impl UiHeartbeatTimer {
@@ -254,6 +276,7 @@ impl UiHeartbeatTimer {
             interval_ms,
             next_deadline: heartbeat_deadline(interval_ms),
             transition_interval_ms: None,
+            _thread: PhantomData,
         })
     }
 
@@ -282,14 +305,21 @@ impl UiHeartbeatTimer {
             auto_hide_enabled,
             self.transition_interval_ms,
         );
+        self.set_interval(interval_ms)
+    }
+
+    fn set_interval(&mut self, interval_ms: u32) -> Result<(), NativeError> {
         if interval_ms == self.interval_ms {
             return Ok(());
         }
 
+        // Create the replacement before retiring the working timer. A failed
+        // allocation must not leave input supervision without its heartbeat.
+        let replacement = start_heartbeat_timer(interval_ms)?;
         if let Some(timer) = self.timer.take() {
             let _ = unsafe { KillTimer(None, timer) };
         }
-        self.timer = start_heartbeat_timer(interval_ms)?;
+        self.timer = replacement;
         self.interval_ms = interval_ms;
         self.next_deadline = heartbeat_deadline(interval_ms);
         Ok(())
@@ -302,8 +332,15 @@ impl UiHeartbeatTimer {
         auto_hide_enabled: bool,
         interval_ms: Option<u32>,
     ) -> Result<(), NativeError> {
+        let interval = heartbeat_interval(
+            input_enabled,
+            maintenance_required,
+            auto_hide_enabled,
+            interval_ms,
+        );
+        self.set_interval(interval)?;
         self.transition_interval_ms = interval_ms;
-        self.set_modes(input_enabled, maintenance_required, auto_hide_enabled)
+        Ok(())
     }
 }
 

@@ -201,18 +201,16 @@ pub(super) fn sync_monitor_presentation(
         window_tracker,
     )?;
     if runtime.onboarding_required {
-        primary_dock.window().set_mascot_animation_delay(None)?;
+        primary_dock
+            .window()
+            .set_mascot_animation_deadline(dock_model.mascot_animation_deadline(false))?;
         return Ok(());
     }
     if !runtime.startup_mode.allows_shell_integration() {
         let _changed = primary_dock.window().set_fullscreen_occluded(false)?;
         auxiliary.set_status_fullscreen_occluded(false)?;
-        primary_dock.window().set_mascot_animation_delay(
-            primary_dock
-                .window()
-                .is_visible()
-                .then(|| dock_model.mascot_animation_delay())
-                .flatten(),
+        primary_dock.window().set_mascot_animation_deadline(
+            dock_model.mascot_animation_deadline(primary_dock.window().is_visible()),
         )?;
         return Ok(());
     }
@@ -220,10 +218,8 @@ pub(super) fn sync_monitor_presentation(
     let mascot_visible = (primary_dock.window().is_visible()
         && !primary_dock.window().is_fullscreen_occluded())
         || auxiliary.has_visible_monitor_dock();
-    primary_dock.window().set_mascot_animation_delay(
-        mascot_visible
-            .then(|| dock_model.mascot_animation_delay())
-            .flatten(),
+    primary_dock.window().set_mascot_animation_deadline(
+        dock_model.mascot_animation_deadline(mascot_visible),
     )?;
     Ok(())
 }

@@ -42,12 +42,17 @@ impl ScreenArea {
         self.bottom.saturating_sub(self.top)
     }
 
-    pub const fn inset(self, amount: i32) -> Self {
+    /// Keep at least one pixel on each axis of a nonempty work area.
+    pub fn inset(self, amount: i32) -> Self {
+        let horizontal = amount.max(0).min(self.width().saturating_sub(1).max(0) / 2);
+        let vertical = amount
+            .max(0)
+            .min(self.height().saturating_sub(1).max(0) / 2);
         Self {
-            left: self.left.saturating_add(amount),
-            top: self.top.saturating_add(amount),
-            right: self.right.saturating_sub(amount),
-            bottom: self.bottom.saturating_sub(amount),
+            left: self.left.saturating_add(horizontal),
+            top: self.top.saturating_add(vertical),
+            right: self.right.saturating_sub(horizontal),
+            bottom: self.bottom.saturating_sub(vertical),
         }
     }
 

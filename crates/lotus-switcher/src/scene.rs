@@ -35,7 +35,17 @@ pub struct SwitcherScene<Asset> {
     items: Vec<SwitcherItem<Asset>>,
     selected: usize,
     hovered: Option<SwitcherHitTarget>,
+    pressed: Option<PressedClose>,
     theme: Theme,
+    available_size: Option<NonZeroPhysicalSize>,
+}
+
+#[derive(Clone, Copy)]
+struct PressedClose {
+    window: TrackedWindowKey,
+    bounds: PhysicalRect,
+    dpi: DpiScale,
+    surface_size: NonZeroPhysicalSize,
 }
 
 impl<Asset> SwitcherScene<Asset> {
@@ -46,7 +56,9 @@ impl<Asset> SwitcherScene<Asset> {
             items,
             selected,
             hovered: None,
+            pressed: None,
             theme: Theme::default(),
+            available_size: None,
         })
     }
 
@@ -66,6 +78,20 @@ impl<Asset> SwitcherScene<Asset> {
         self.hovered
     }
 
+    pub const fn available_size(&self) -> Option<NonZeroPhysicalSize> {
+        self.available_size
+    }
+
+    pub fn set_available_size(&mut self, size: Option<NonZeroPhysicalSize>) -> bool {
+        if self.available_size == size {
+            return false;
+        }
+        self.available_size = size;
+        self.hovered = None;
+        self.pressed = None;
+        true
+    }
+
     pub fn set_theme(&mut self, theme: Theme) -> bool {
         if self.theme == theme {
             return false;
@@ -78,8 +104,47 @@ impl<Asset> SwitcherScene<Asset> {
         if selected >= self.items.len() || selected == self.selected {
             return false;
         }
+        let previous_range = self.visible_range();
         self.selected = selected;
+        if self.visible_range() != previous_range {
+            self.hovered = None;
+            self.pressed = None;
+        }
         true
+    }
+
+    /// Retain pointer state and report whether queued input has identical targets.
+    pub fn preserve_pointer_state_from(&mut self, previous: &Self) -> bool {
+        self.hovered = previous.hovered.filter(|target| {
+            self.dpi == previous.dpi
+                && previous.hit_bounds(*target).is_some()
+                && self.hit_bounds(*target) == previous.hit_bounds(*target)
+        });
+        self.pressed = previous.pressed.filter(|pressed| {
+            self.dpi == pressed.dpi
+                && self.desired_size() == pressed.surface_size
+                && self.hit_bounds(SwitcherHitTarget::Close(pressed.window))
+                    == Some(pressed.bounds)
+        });
+        self.dpi == previous.dpi
+            && self.available_size == previous.available_size
+            && self.visible_range() == previous.visible_range()
+            && self
+                .items
+                .iter()
+                .map(|item| item.key)
+                .eq(previous.items.iter().map(|item| item.key))
+    }
+
+    fn hit_bounds(&self, target: SwitcherHitTarget) -> Option<PhysicalRect> {
+        self.layout()
+            .items
+            .into_iter()
+            .find_map(|item| match target {
+                SwitcherHitTarget::Item(key) if key == item.item.key => Some(item.bounds),
+                SwitcherHitTarget::Close(key) if key == item.item.key => Some(item.close),
+                _ => None,
+            })
     }
 
     pub fn set_icon(&mut self, window: TrackedWindowKey, icon: Option<Asset>) -> bool {
@@ -102,6 +167,8 @@ impl<Asset> SwitcherScene<Asset> {
             return false;
         }
         self.dpi = dpi;
+        self.hovered = None;
+        self.pressed = None;
         true
     }
 
@@ -121,6 +188,34 @@ impl<Asset> SwitcherScene<Asset> {
         true
     }
 
+    pub fn pointer_press(&mut self, x: i32, y: i32) {
+        self.pressed = match self.hit_test(x, y) {
+            Some(SwitcherHitTarget::Close(window)) => self
+                .hit_bounds(SwitcherHitTarget::Close(window))
+                .map(|bounds| PressedClose {
+                    window,
+                    bounds,
+                    dpi: self.dpi,
+                    surface_size: self.desired_size(),
+                }),
+            Some(SwitcherHitTarget::Item(_)) | None => None,
+        };
+    }
+
+    pub fn cancel_pointer_press(&mut self) {
+        self.pressed = None;
+    }
+
+    pub fn pointer_release(&mut self, x: i32, y: i32) -> Option<TrackedWindowKey> {
+        let pressed = self.pressed.take()?;
+        (self.dpi == pressed.dpi
+            && self.desired_size() == pressed.surface_size
+            && self.hit_bounds(SwitcherHitTarget::Close(pressed.window))
+                == Some(pressed.bounds)
+            && self.hit_test(x, y) == Some(SwitcherHitTarget::Close(pressed.window)))
+        .then_some(pressed.window)
+    }
+
     pub fn hit_test(&self, x: i32, y: i32) -> Option<SwitcherHitTarget> {
         let point =
             PhysicalUnsignedPoint::new(u32::try_from(x).ok()?, u32::try_from(y).ok()?);
@@ -136,39 +231,45 @@ impl<Asset> SwitcherScene<Asset> {
     }
 
     pub fn desired_size(&self) -> NonZeroPhysicalSize {
+        let metrics = self.metrics();
         let count = u32::try_from(self.visible_range().len()).unwrap_or(u32::MAX);
-        let width_dips = PADDING_DIP
+        let width = metrics
+            .padding_x
             .saturating_mul(2)
-            .saturating_add(ITEM_WIDTH_DIP.saturating_mul(count))
-            .saturating_add(ITEM_GAP_DIP.saturating_mul(count.saturating_sub(1)));
+            .saturating_add(metrics.width.saturating_mul(count))
+            .saturating_add(metrics.gap.saturating_mul(count.saturating_sub(1)));
         NonZeroPhysicalSize::new(
-            self.dpi.physical(width_dips),
-            self.dpi.physical(
-                PADDING_DIP
-                    .saturating_mul(2)
-                    .saturating_add(ITEM_HEIGHT_DIP),
-            ),
+            width,
+            metrics
+                .padding_y
+                .saturating_mul(2)
+                .saturating_add(metrics.height),
         )
         .expect("switcher dimensions are nonzero")
     }
 
     pub fn layout(&self) -> SwitcherLayout<'_, Asset> {
         let range = self.visible_range();
-        let padding = self.dpi.physical(PADDING_DIP);
-        let width = self.dpi.physical(ITEM_WIDTH_DIP);
-        let height = self.dpi.physical(ITEM_HEIGHT_DIP);
-        let gap = self.dpi.physical(ITEM_GAP_DIP);
-        let close_size = self.dpi.physical(CLOSE_SIZE_DIP);
-        let close_inset = self.dpi.physical(CLOSE_INSET_DIP);
+        let metrics = self.metrics();
+        let width = metrics.width;
+        let height = metrics.height;
+        let gap = metrics.gap;
+        let close_size = self.dpi.physical(CLOSE_SIZE_DIP).min(width).min(height);
+        let close_inset = self
+            .dpi
+            .physical(CLOSE_INSET_DIP)
+            .min(width.saturating_sub(close_size) / 2)
+            .min(height.saturating_sub(close_size) / 2);
         let items = self.items[range.clone()]
             .iter()
             .enumerate()
             .map(|(offset, item)| {
                 let offset = u32::try_from(offset).unwrap_or(u32::MAX);
                 let bounds = physical_rect(
-                    padding
+                    metrics
+                        .padding_x
                         .saturating_add(offset.saturating_mul(width.saturating_add(gap))),
-                    padding,
+                    metrics.padding_y,
                     width,
                     height,
                 );
@@ -200,13 +301,50 @@ impl<Asset> SwitcherScene<Asset> {
     }
 
     fn visible_range(&self) -> std::ops::Range<usize> {
-        let visible = self.items.len().min(MAX_VISIBLE_ITEMS);
+        let metrics = self.metrics();
+        let capacity = self.available_size.map_or(MAX_VISIBLE_ITEMS, |size| {
+            let content_width = size
+                .width()
+                .saturating_sub(metrics.padding_x.saturating_mul(2));
+            let count = content_width.saturating_add(metrics.gap)
+                / metrics.width.saturating_add(metrics.gap);
+            usize::try_from(count)
+                .unwrap_or(MAX_VISIBLE_ITEMS)
+                .clamp(1, MAX_VISIBLE_ITEMS)
+        });
+        let visible = self.items.len().min(capacity);
         let start = self
             .selected
             .saturating_sub(visible / 2)
             .min(self.items.len() - visible);
         start..start + visible
     }
+
+    fn metrics(&self) -> LayoutMetrics {
+        let padding = self.dpi.physical(PADDING_DIP);
+        let mut metrics = LayoutMetrics {
+            padding_x: padding,
+            padding_y: padding,
+            width: self.dpi.physical(ITEM_WIDTH_DIP).max(1),
+            height: self.dpi.physical(ITEM_HEIGHT_DIP).max(1),
+            gap: self.dpi.physical(ITEM_GAP_DIP),
+        };
+        if let Some(size) = self.available_size {
+            metrics.padding_x = padding.min(size.width().saturating_sub(1) / 2);
+            metrics.padding_y = padding.min(size.height().saturating_sub(1) / 2);
+            metrics.width = metrics.width.min(size.width() - metrics.padding_x * 2);
+            metrics.height = metrics.height.min(size.height() - metrics.padding_y * 2);
+        }
+        metrics
+    }
+}
+
+struct LayoutMetrics {
+    padding_x: u32,
+    padding_y: u32,
+    width: u32,
+    height: u32,
+    gap: u32,
 }
 
 impl<Asset: Clone> SwitcherScene<Icon<Asset>> {

@@ -1,5 +1,7 @@
-pub use lotus_dock::action_menu::Action as ContextMenuAction;
-pub use lotus_dock::popup::{AppMenuAction, PickerWindow, PopupAction, PowerAction};
+pub use lotus_dock::popup::{
+    AppMenuAction, PickerWindow, PopupAction, PowerAction,
+    SystemAction as ContextMenuAction,
+};
 pub use lotus_dock::scene::{
     DockAnchor, DockBadge, DockHitTarget, DockMetrics, DockSize, MediaSymbols,
     SystemStatusKind,

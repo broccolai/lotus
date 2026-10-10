@@ -77,8 +77,6 @@ fn window_info(
         observed_processes.insert(process_id);
         process
     };
-    let title = window_title(hwnd);
-    let executable_path = window_icon_identity(&title, process.executable_path.clone());
     let id = window_id(hwnd)?;
     let application_facts = WindowApplicationFacts {
         process_app_user_model_id: process.app_user_model_id.clone(),
@@ -88,8 +86,8 @@ fn window_info(
         id,
         process_id,
         incarnation: 0,
-        title,
-        executable_path,
+        title: window_title(hwnd),
+        executable_path: process.executable_path.clone(),
         application_facts,
     })
 }
@@ -144,20 +142,6 @@ impl ProcessMetadataCache {
         self.entries
             .retain(|process_id, _| observed.contains(process_id));
     }
-}
-fn window_icon_identity(title: &str, executable_path: PathBuf) -> PathBuf {
-    let executable = executable_path.file_name().and_then(|name| name.to_str());
-    if title.eq_ignore_ascii_case("Settings")
-        && executable.is_some_and(|name| {
-            name.eq_ignore_ascii_case("ApplicationFrameHost.exe")
-                || name.eq_ignore_ascii_case("SystemSettings.exe")
-        })
-    {
-        return PathBuf::from(
-            r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
-        );
-    }
-    executable_path
 }
 pub(super) fn should_include_window(hwnd: HWND) -> bool {
     let (is_visible, root, has_owner, extended_style) = unsafe {

@@ -1,18 +1,23 @@
+use std::ptr;
 use std::rc::Rc;
 
 use lotus_core::window::WindowId;
 use lotus_ui::geometry::NonZeroPhysicalSize;
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::{
-    WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, IsWindow, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
 };
-use windows::core::w;
 
-use super::procedure::{SwitcherEvent, WindowClass};
+use super::procedure::{SignedPoint, SwitcherEvent, WindowClass};
 use crate::NativeError;
 use crate::platform::windows::backdrop;
-use crate::platform::windows::display::primary_display;
+use crate::platform::windows::display::{
+    Display, ScreenArea, nearest_display, primary_display,
+};
 use crate::platform::windows::interaction::PointerCursor;
-use crate::platform::windows::native_window::{NativeWindow, WindowCreation, WindowHandle};
+use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
 use crate::window::procedure::WindowState;
 use crate::window::transient::TransientWindow;
 
@@ -23,13 +28,63 @@ pub struct SwitcherWindow {
     _class: Rc<WindowClass>,
 }
 
+/// A single monitor observation used for both scene sizing and native placement.
+pub struct SwitcherPlacement {
+    display: Display,
+    dpi: u32,
+    maximum_size: NonZeroPhysicalSize,
+}
+
+impl SwitcherPlacement {
+    pub fn for_window(anchor: Option<WindowId>) -> Result<Self> {
+        let anchor = anchor
+            .and_then(|id| usize::try_from(id.get()).ok())
+            .filter(|address| *address != 0)
+            .map(|address| HWND(ptr::with_exposed_provenance_mut(address)))
+            .filter(|hwnd| unsafe { IsWindow(Some(*hwnd)) }.as_bool());
+        let display = if let Some(anchor) = anchor {
+            nearest_display(anchor)?
+        } else {
+            primary_display()?
+        };
+        let maximum_size = NonZeroPhysicalSize::new(
+            u32::try_from(display.work_area.width().max(1)).unwrap_or(1),
+            u32::try_from(display.work_area.height().max(1)).unwrap_or(1),
+        )
+        .expect("monitor dimensions are nonzero");
+        Ok(Self {
+            dpi: display.dpi()?.dpi(),
+            display,
+            maximum_size,
+        })
+    }
+
+    fn bounds_for(&self, size: NonZeroPhysicalSize) -> ScreenArea {
+        let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
+        let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
+        let (x, y) = self.display.work_area.centered_origin(width, height);
+        ScreenArea {
+            left: x,
+            top: y,
+            right: x.saturating_add(width),
+            bottom: y.saturating_add(height),
+        }
+    }
+
+    pub const fn dpi(&self) -> u32 {
+        self.dpi
+    }
+
+    pub const fn maximum_size(&self) -> NonZeroPhysicalSize {
+        self.maximum_size
+    }
+}
+
 impl SwitcherWindow {
     pub(super) fn create(class: Rc<WindowClass>) -> Result<Self> {
-        let window = NativeWindow::create(
+        let window = class.create_window(
             WindowCreation {
-                instance: class.instance(),
-                class_name: WindowClass::NAME,
-                title: w!("Lotus Application Switcher"),
+                title: "Lotus Application Switcher",
                 extended_style: WINDOW_EX_STYLE(
                     WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0,
                 ),
@@ -59,35 +114,84 @@ impl SwitcherWindow {
 
     pub fn show_centered(
         &mut self,
-        _anchor: Option<WindowId>,
+        placement: &SwitcherPlacement,
         size: NonZeroPhysicalSize,
-    ) -> Result<u32> {
-        let display = primary_display()?;
-        let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
-        let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
-        let (x, y) = display.work_area.centered_origin(width, height);
-        self.window
-            .prepare_and_show_topmost_inactive(x, y, width, height)?;
+    ) -> Result<()> {
+        let bounds = placement.bounds_for(size);
+        self.window.prepare_and_show_topmost_inactive(
+            bounds.left,
+            bounds.top,
+            bounds.width(),
+            bounds.height(),
+        )?;
         super::procedure::apply_rounded_region(self.window.hwnd(), 0);
-        Ok(display.dpi()?.dpi())
+        Ok(())
+    }
+
+    /// Retain queued input for an unchanged scene only while native geometry and
+    /// DPI also match. Changed placement uses the complete preparation fence.
+    pub fn refresh_centered(
+        &mut self,
+        placement: &SwitcherPlacement,
+        size: NonZeroPhysicalSize,
+    ) -> Result<()> {
+        let bounds = placement.bounds_for(size);
+        if self.window.is_visible()
+            && self.window.dpi() == placement.dpi()
+            && self.window.matches_placement(
+                bounds.left,
+                bounds.top,
+                bounds.width(),
+                bounds.height(),
+            )
+        {
+            return Ok(());
+        }
+        self.show_centered(placement, size)
+    }
+
+    pub fn invalidate_input(&self) {
+        self.window.state().advance_interaction();
+    }
+
+    pub fn invalidate_viewport_input(&self) {
+        self.window.state().advance_switcher_input();
     }
 
     pub fn hide(&mut self) {
         self.window.hide();
     }
 
+    pub fn pointer_position(&self) -> Option<SignedPoint> {
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&raw mut point) }.ok()?;
+        if unsafe { WindowFromPoint(point) } != self.window.hwnd()
+            || !unsafe { ScreenToClient(self.window.hwnd(), &raw mut point) }.as_bool()
+        {
+            return None;
+        }
+        Some(SignedPoint {
+            x: point.x,
+            y: point.y,
+        })
+    }
+
     pub fn set_pointer_cursor(&self, cursor: PointerCursor) {
-        self.window.state().set_pointer_cursor(cursor);
+        self.window.state().pointer_cursor.set(cursor);
+        if self.pointer_position().is_some() {
+            let _ = cursor.apply();
+        }
     }
 
     pub fn drain_events_up_to(
         &mut self,
         limit: usize,
     ) -> impl Iterator<Item = SwitcherEvent> + '_ {
-        self.window
-            .state_mut()
-            .drain_events_up_to(limit)
-            .into_iter()
+        self.window.state().drain_events_up_to(limit).into_iter()
+    }
+
+    pub fn interaction_generation(&self) -> usize {
+        self.window.state().interaction_generation()
     }
 
     pub fn has_pending_events(&self) -> bool {

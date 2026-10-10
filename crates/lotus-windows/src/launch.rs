@@ -101,28 +101,39 @@ pub(crate) fn shortcut_arguments(shortcut_path: &Path) -> Option<String> {
     (!arguments.is_empty()).then(|| arguments.to_owned())
 }
 
+/// Parses a complete command line, including Windows's special argv[0] rules.
 pub(crate) fn command_line_arguments(arguments: &str) -> Vec<String> {
-    if arguments.trim().is_empty() {
+    if arguments.trim().is_empty() || arguments.contains('\0') {
         return Vec::new();
     }
     let arguments = wide_null(arguments);
     let mut argument_count = 0;
     let raw =
         unsafe { CommandLineToArgvW(PCWSTR(arguments.as_ptr()), &raw mut argument_count) };
-    if raw.is_null() || argument_count <= 0 {
+    if raw.is_null() {
         return Vec::new();
     }
     let arguments = LocalArguments(raw);
-    unsafe {
-        std::slice::from_raw_parts(
-            arguments.0,
-            usize::try_from(argument_count).unwrap_or_default(),
-        )
+    let Ok(argument_count) = usize::try_from(argument_count) else {
+        return Vec::new();
+    };
+    unsafe { std::slice::from_raw_parts(arguments.0, argument_count) }
+        .iter()
+        .map(|value| unsafe { value.to_string() }.ok())
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
+/// Parses a parameter string without applying executable-name quoting rules
+/// to its first argument. The placeholder is never part of the returned values.
+pub(crate) fn command_line_parameters(parameters: &str) -> Vec<String> {
+    if parameters.trim().is_empty() {
+        return Vec::new();
     }
-    .iter()
-    .map(|value| unsafe { value.to_string() }.ok())
-    .collect::<Option<Vec<_>>>()
-    .unwrap_or_default()
+    command_line_arguments(&format!("lotus.exe {parameters}"))
+        .into_iter()
+        .skip(1)
+        .collect()
 }
 
 struct LocalArguments(*mut PWSTR);
@@ -225,6 +236,9 @@ fn has_extension(path: &Path, expected: &str) -> bool {
 }
 
 pub(super) fn expand_environment_variables(source: &str) -> Option<String> {
+    if source.contains('\0') {
+        return None;
+    }
     let source = wide_null(source);
     let required = unsafe { ExpandEnvironmentStringsW(PCWSTR(source.as_ptr()), None) };
     if required == 0 {

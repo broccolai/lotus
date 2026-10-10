@@ -13,6 +13,7 @@ use lotus_search::controller::{SearchController, SearchPresentation};
 use lotus_settings::appearance::theme_for;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::FramePass;
+use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_ui::theme::Theme;
 use lotus_windows::clock::local_time;
 use lotus_windows::graphics::{DeviceState, GraphicsDevice};
@@ -20,7 +21,7 @@ use lotus_windows::icon_hydrator::{LauncherIconClient, LauncherIconRequest};
 use lotus_windows::responsiveness::{LayoutOperation, METRICS};
 use lotus_windows::window::{
     CursorMove as WindowCursorMove, DockContextRequest, DockWindow, SearchEdit,
-    SearchEvent, SearchWindow, SelectionDirection, SignedPoint,
+    SearchEvent, SearchPlacement, SearchWindow, SelectionDirection, SignedPoint,
 };
 use surface::LauncherSurface;
 
@@ -46,6 +47,7 @@ pub(super) struct LauncherRuntime {
     icon_request_signature: Option<Vec<LauncherIconKey>>,
     catalog_projection: Option<u64>,
     scene: Option<LauncherScene>,
+    available_size: Option<NonZeroPhysicalSize>,
     presentation: SearchPresentation,
     theme: Theme,
     use_24_hour_time: bool,
@@ -88,6 +90,7 @@ impl LauncherRuntime {
             icon_request_signature: None,
             catalog_projection: None,
             scene: None,
+            available_size: None,
             presentation: SearchPresentation::default(),
             theme: theme.clone(),
             use_24_hour_time: settings.use_24_hour_time,
@@ -116,27 +119,13 @@ impl LauncherRuntime {
 
         self.prepare_catalog(dock_model, catalog);
         self.presentation.begin();
-        self.rebuild_scene(dock.dpi())?;
+        let placement = SearchPlacement::for_window(dock.handle())?;
+        self.available_size = Some(placement.maximum_size());
+        self.rebuild_scene(placement.dpi())?;
 
         let scene = self.scene.as_ref().ok_or(AppError::InvalidLauncherScene)?;
         let desired = scene.desired_size();
-        self.surface.open_window(dock, desired)?;
-        if self.surface.dpi() != scene.dpi() {
-            self.rebuild_scene(self.surface.dpi())?;
-            let corrected = self
-                .scene
-                .as_ref()
-                .ok_or(AppError::InvalidLauncherScene)?
-                .desired_size();
-            self.surface.correct_open_geometry(dock, corrected)?;
-        }
-
-        let desired = self
-            .scene
-            .as_ref()
-            .ok_or(AppError::InvalidLauncherScene)?
-            .desired_size();
-        self.surface.commit_open(desired, graphics)?;
+        self.surface.open(&placement, desired, graphics)?;
         Ok(())
     }
 
@@ -264,6 +253,12 @@ impl LauncherRuntime {
     }
 
     pub(super) fn rebuild_scene(&mut self, dpi: u32) -> Result<(), AppError> {
+        let configured_limit =
+            usize::try_from(self.settings.search_result_limit).unwrap_or(8);
+        let limit = self.available_size.map_or(configured_limit, |available| {
+            configured_limit.min(LauncherScene::result_capacity(dpi, available))
+        });
+        let _ = self.controller.set_result_limit(limit);
         let results = self.results_with_icons(dpi);
         let mut scene = LauncherScene::new(
             dpi,
@@ -273,6 +268,7 @@ impl LauncherRuntime {
             self.controller.selected_index(),
         )
         .ok_or(AppError::InvalidLauncherScene)?;
+        scene.set_available_size(self.available_size);
         let _ = scene.set_theme(self.theme.clone());
         scene.set_result_viewport(
             self.controller.visible_start(),
@@ -465,8 +461,8 @@ impl LauncherRuntime {
                     presentation_changed = true;
                 }
             }
-            SearchEvent::DpiChanged { dpi } => {
-                self.rebuild_scene(dpi)?;
+            SearchEvent::DpiChanged { .. } => {
+                self.refresh_placement(dock, graphics)?;
                 presentation_changed = true;
             }
             SearchEvent::ClockRefreshRequested => {
@@ -597,9 +593,9 @@ impl LauncherRuntime {
         submission
     }
 
-    pub(super) fn record_successful_launch(&mut self, launch_target: &str) {
-        if self.controller.record_launch(launch_target) {
-            let _ = self.usage_store.save(self.controller.usage());
+    pub(super) fn record_successful_launch(&mut self, entry: &ApplicationEntry) {
+        if self.controller.record_launch(entry) {
+            self.usage_store.save(self.controller.usage());
         }
     }
 
@@ -639,13 +635,25 @@ impl LauncherRuntime {
         graphics: &mut DeviceState,
         reposition: bool,
     ) -> Result<(), AppError> {
+        let placement = SearchPlacement::for_window(dock.handle())?;
+        let available_size = Some(placement.maximum_size());
+        if self.available_size != available_size
+            || self
+                .scene
+                .as_ref()
+                .is_none_or(|scene| scene.dpi() != placement.dpi())
+        {
+            self.available_size = available_size;
+            self.rebuild_scene(placement.dpi())?;
+            self.invalidate();
+        }
         let desired = self
             .scene
             .as_ref()
             .ok_or(AppError::InvalidLauncherScene)?
             .desired_size();
         self.surface
-            .apply_geometry(dock, desired, graphics, reposition)
+            .apply_geometry(&placement, desired, graphics, reposition)
     }
 
     fn desired_size(&self) -> Option<lotus_search::scene::LauncherSize> {
@@ -687,19 +695,14 @@ impl LauncherRuntime {
         self.icon_settings_revision = self.icon_settings_revision.wrapping_add(1);
         self.icon_request_signature = None;
         self.catalog_projection = None;
-        let next_theme = theme_for(settings);
-        let theme_changed = self.theme != next_theme;
-        self.theme = next_theme;
-        let time_format_changed = self.use_24_hour_time != settings.use_24_hour_time;
+        self.theme = theme_for(settings);
         self.use_24_hour_time = settings.use_24_hour_time;
-        let limit = usize::try_from(settings.search_result_limit).unwrap_or(8);
-        let result_limit_changed = self.controller.set_result_limit(limit);
-        if (result_limit_changed || theme_changed || time_format_changed)
-            && self.is_visible()
-        {
+        // Clearing the icon cache changes presentation even when the theme,
+        // clock format and result count stay the same.
+        if self.is_visible() {
             let size_before = self.desired_size();
             self.rebuild_scene(self.surface.dpi())?;
-            if result_limit_changed && self.desired_size() != size_before {
+            if self.desired_size() != size_before {
                 self.apply_geometry_if_changed(dock, graphics, false)?;
             }
             self.surface.invalidate();
@@ -752,10 +755,13 @@ impl LauncherIconKey {
 fn catalog_projection(dock_model: &DockRuntime) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for item in dock_model.items() {
+        item.application_key.hash(&mut hasher);
         item.id.hash(&mut hasher);
         item.display_name.hash(&mut hasher);
         item.launch_target.hash(&mut hasher);
+        item.arguments.hash(&mut hasher);
         item.executable_path.hash(&mut hasher);
+        item.icon_source.hash(&mut hasher);
         item.app_user_model_id.hash(&mut hasher);
         item.is_pinned.hash(&mut hasher);
     }

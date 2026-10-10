@@ -9,22 +9,21 @@ use lotus_ui::presentation::{
 use lotus_ui::theme::Color;
 
 use super::{
-    DockAnchor, DockBadge, DockDragState, DockHitTarget, DockInteractionState, DockScene,
-    LaidOutItem, LaidOutMedia, LaidOutStatusItem, PixelRect, SystemStatusKind,
+    DockAnchor, DockBadge, DockDragState, DockHitTarget, DockInteractionState,
+    DockItemIdentity, DockScene, EXIT_DURATION, LaidOutItem, LaidOutMedia,
+    LaidOutStatusItem, PixelRect, SystemStatusKind,
 };
 
 const HOVER_DURATION: Duration = Duration::from_millis(145);
 const PRESS_DURATION: Duration = Duration::from_millis(80);
 const REORDER_DURATION: Duration = Duration::from_millis(180);
 const CHROME_DURATION: Duration = Duration::from_millis(90);
-const EXIT_DURATION: Duration = Duration::from_millis(80);
 
 #[derive(Default)]
 pub struct DockPresenter {
     interaction: InteractionAnimator,
     reorder: ReorderAnimator,
     chrome: ChromeAnimator,
-    exit: ExitAnimator,
 }
 
 impl DockPresenter {
@@ -34,15 +33,28 @@ impl DockPresenter {
         width: u32,
         height: u32,
     ) -> (Presentation<Asset>, bool) {
+        self.present_at(scene, width, height, Instant::now())
+    }
+
+    pub fn present_at<Asset: Clone>(
+        &mut self,
+        scene: &DockScene<Asset>,
+        width: u32,
+        height: u32,
+        now: Instant,
+    ) -> (Presentation<Asset>, bool) {
         let layout = scene.layout(width, height);
-        let now = Instant::now();
         let (visuals, mascot_visual, interaction_animating) =
             self.interaction
                 .sample(now, scene.interaction(), &layout.items);
         let (offsets, reorder_animating) =
             self.reorder.sample(now, scene.drag(), &layout.items);
         let (chrome_width, chrome_animating) = self.chrome.sample(now, width, scene.dpi());
-        let (exit_opacity, exit_animating) = self.exit.sample(now, &layout.items);
+        let exit_animating = layout.items.iter().any(|item| {
+            item.exit_started.is_some_and(|started| {
+                now.saturating_duration_since(started) < EXIT_DURATION
+            })
+        });
         let mut output = Presentation::new(scene.theme().canvas.with_alpha(0.0));
 
         output.push(fill(
@@ -56,7 +68,7 @@ impl DockPresenter {
             &layout.items,
             visuals,
             offsets,
-            exit_opacity,
+            now,
             width,
             height,
         );
@@ -109,7 +121,7 @@ fn present_items<Asset: Clone>(
     items: &[LaidOutItem<Asset>],
     visuals: Vec<ItemVisual>,
     offsets: Vec<f32>,
-    exit_opacity: f32,
+    now: Instant,
     width: u32,
     height: u32,
 ) {
@@ -124,7 +136,9 @@ fn present_items<Asset: Clone>(
                 visual = ItemVisual::default();
             }
             if item.exiting {
-                visual.opacity *= exit_opacity;
+                visual.opacity *= item
+                    .exit_started
+                    .map_or(1.0, |started| 1.0 - progress(now, started, EXIT_DURATION));
             }
             let bounds = scene.drag().filter(|_| dragged).map_or_else(
                 || {
@@ -591,7 +605,7 @@ impl Default for ItemVisual {
 
 #[derive(Default)]
 struct InteractionAnimator {
-    items: HashMap<usize, ItemMotion>,
+    items: HashMap<DockItemIdentity, ItemMotion>,
     mascot: Option<ItemMotion>,
 }
 
@@ -603,20 +617,20 @@ impl InteractionAnimator {
         items: &[LaidOutItem<Asset>],
     ) -> (Vec<ItemVisual>, ItemVisual, bool) {
         self.items
-            .retain(|source, _| items.iter().any(|item| item.source_index == *source));
+            .retain(|identity, _| items.iter().any(|item| item.identity == *identity));
         let mut animating = false;
         let visuals = items
             .iter()
             .map(|item| {
                 let motion = self
                     .items
-                    .entry(item.source_index)
+                    .entry(item.identity.clone())
                     .or_insert_with(|| ItemMotion::new(now));
                 let target = DockHitTarget::Item(item.source_index);
                 let (visual, moving) = motion.sample(
                     now,
-                    state.hovered == Some(target),
-                    state.pressed == Some(target),
+                    !item.exiting && state.hovered == Some(target),
+                    !item.exiting && state.pressed == Some(target),
                 );
                 animating |= moving;
                 visual
@@ -710,7 +724,7 @@ impl Track {
 
 #[derive(Default)]
 struct ReorderAnimator {
-    items: HashMap<usize, OffsetMotion>,
+    items: HashMap<DockItemIdentity, OffsetMotion>,
     was_dragging: bool,
 }
 
@@ -722,7 +736,7 @@ impl ReorderAnimator {
         items: &[LaidOutItem<Asset>],
     ) -> (Vec<f32>, bool) {
         self.items
-            .retain(|source, _| items.iter().any(|item| item.source_index == *source));
+            .retain(|identity, _| items.iter().any(|item| item.identity == *identity));
         let targets = drag.map_or_else(
             || vec![0.0; items.len()],
             |drag| reorder_targets(items, drag),
@@ -735,7 +749,7 @@ impl ReorderAnimator {
             .map(|(item, target)| {
                 let motion = self
                     .items
-                    .entry(item.source_index)
+                    .entry(item.identity.clone())
                     .or_insert_with(|| OffsetMotion::new(now));
                 if released {
                     motion.snap(target, now);
@@ -866,23 +880,6 @@ impl ChromeAnimator {
             self.from + (self.target - self.from) * eased(value),
             value < 1.0,
         )
-    }
-}
-
-#[derive(Default)]
-struct ExitAnimator {
-    started: Option<Instant>,
-}
-
-impl ExitAnimator {
-    fn sample<Asset>(&mut self, now: Instant, items: &[LaidOutItem<Asset>]) -> (f32, bool) {
-        if !items.iter().any(|item| item.exiting) {
-            self.started = None;
-            return (1.0, false);
-        }
-        let started = *self.started.get_or_insert(now);
-        let value = progress(now, started, EXIT_DURATION);
-        (1.0 - value, value < 1.0)
     }
 }
 

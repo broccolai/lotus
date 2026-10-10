@@ -108,11 +108,10 @@ impl SettingsScene {
         let focusable: Vec<_> = layout
             .controls
             .into_iter()
-            .filter(|entry| {
-                !matches!(
-                    entry.control,
-                    SettingsControl::Apply | SettingsControl::Revert
-                ) || self.is_dirty()
+            .filter(|entry| match entry.control {
+                SettingsControl::Apply => self.can_apply(),
+                SettingsControl::Revert => self.is_dirty(),
+                _ => true,
             })
             .map(|entry| entry.control)
             .collect();

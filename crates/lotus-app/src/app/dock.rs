@@ -7,7 +7,7 @@ mod status_observation;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use assets::DockAssets;
 use lotus_core::application::{ApplicationKey, PinnedApplicationAssignment};
@@ -18,14 +18,14 @@ use lotus_core::window::{TrackedWindowKey, WindowInfo};
 use lotus_dock::interaction::DockInteraction;
 use lotus_dock::model::{DockModel, DockReorderRequest, SettingsImpact};
 use lotus_dock::scene::DockPresenter;
-use lotus_media::MediaSnapshot;
+use lotus_media::{MediaSessionId, MediaSnapshot};
 use lotus_settings::appearance::theme_for;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_windows::WindowHandle;
 use lotus_windows::icon_hydrator::{DockIconClient, HydratedDockIcon};
 use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 use mascot::Mascot;
-use projection::{departure_transition, projected_items};
+use projection::projected_items;
 pub(super) use projection::{dock_anchor, metrics, popup_overlap, status_popup_center};
 pub(super) use status_observation::{docked_status_items, status_items};
 
@@ -39,7 +39,6 @@ use crate::app::visuals::{
 };
 
 const NATIVE_ICON_SAMPLE_SCALE: u32 = 2;
-const EXIT_DURATION: Duration = Duration::from_millis(80);
 
 pub(super) use lotus_dock::interaction::{DockInteractionIntent, DockInteractionOutcome};
 
@@ -50,12 +49,11 @@ pub(super) struct DockRuntime {
     assets: DockAssets,
     notifications: Vec<NotificationSource>,
     interaction: DockInteraction,
-    pending_items: Option<Vec<SceneDockItem>>,
-    exit_deadline: Option<Instant>,
     media: Option<MediaItem>,
     recent_windows: HashMap<String, Vec<TrackedWindowKey>>,
     transient_unpinned: HashMap<ApplicationKey, (usize, DockItem)>,
     revision: u64,
+    interaction_revision: u64,
     presenter: DockPresenter,
     mascot: Mascot,
     applications: Arc<ApplicationView>,
@@ -90,12 +88,11 @@ impl DockRuntime {
             assets: DockAssets::default(),
             notifications: Vec::new(),
             interaction: DockInteraction::new(drag_threshold),
-            pending_items: None,
-            exit_deadline: None,
             media: None,
             recent_windows: HashMap::new(),
             transient_unpinned: HashMap::new(),
             revision: 0,
+            interaction_revision: 0,
             presenter: DockPresenter::default(),
             mascot: Mascot::default(),
             applications,
@@ -129,27 +126,18 @@ impl DockRuntime {
         applications: Arc<ApplicationView>,
     ) {
         self.applications = applications;
-        let previous_model = self.model.items().to_vec();
-        let previous_scene = self.scene.items().to_vec();
         let mut items = self.projected_items(windows);
         self.merge_transient_unpinned(&mut items, windows);
+        if self
+            .interaction
+            .reconcile_sources(&mut self.scene, self.model.items(), &items)
+        {
+            self.interaction_revision = self.interaction_revision.wrapping_add(1);
+        }
         self.model.rebuild(items);
         self.retain_current_window_icons();
         let final_items = self.scene_items();
-        if let Some(transition) = departure_transition(
-            &previous_model,
-            &previous_scene,
-            self.model.items(),
-            &final_items,
-        ) {
-            self.scene.replace_items(transition);
-            self.pending_items = Some(final_items);
-            self.exit_deadline = Some(Instant::now() + EXIT_DURATION);
-        } else {
-            self.scene.replace_items(final_items);
-            self.pending_items = None;
-            self.exit_deadline = None;
-        }
+        self.scene.transition_items(final_items, Instant::now());
         self.mark_changed();
         self.request_native_window_icons();
     }
@@ -189,10 +177,14 @@ impl DockRuntime {
     }
 
     pub(super) fn set_dpi(&mut self, dpi: u32) -> Result<(), AppError> {
+        if dpi == self.scene.dpi() {
+            return Ok(());
+        }
         self.scene
             .set_dpi(dpi)
             .then_some(())
             .ok_or(AppError::InvalidScene)?;
+        self.invalidate_interaction();
         self.refresh_scene_items();
         Ok(())
     }
@@ -204,9 +196,11 @@ impl DockRuntime {
     pub(super) fn refresh_scene_items(&mut self) {
         self.retain_current_window_icons();
         let scene_items = self.scene_items();
-        self.scene.replace_items(scene_items);
-        self.pending_items = None;
-        self.exit_deadline = None;
+        if self.model.settings().show_app_dock && self.scene.has_departures() {
+            self.scene.transition_items(scene_items, Instant::now());
+        } else {
+            self.scene.replace_items(scene_items);
+        }
         self.mark_changed();
         self.request_native_window_icons();
     }
@@ -241,13 +235,9 @@ impl DockRuntime {
     }
 
     pub(super) fn advance_departure(&mut self, now: Instant) -> bool {
-        if self.exit_deadline.is_none_or(|deadline| now < deadline) {
+        if !self.scene.advance_departure(now) {
             return false;
         }
-        if let Some(items) = self.pending_items.take() {
-            self.scene.replace_items(items);
-        }
-        self.exit_deadline = None;
         self.mark_changed();
         true
     }
@@ -273,25 +263,45 @@ impl DockRuntime {
         target: MonitorReplicaTarget,
         settings: &DockSettings,
     ) -> Result<MonitorReplicaInput, AppError> {
-        let mut scene = Self::configured_scene(target.dpi, settings, metrics(settings)?)
-            .ok_or(AppError::InvalidScene)?;
+        if target.dpi == 0 {
+            return Err(AppError::InvalidScene);
+        }
+        let mut scene = self.scene.clone();
+        scene.set_dpi(target.dpi);
+        scene.set_hovered(None);
+        scene.set_pressed(None);
+        scene.cancel_drag();
+        scene.set_mascot(self.mascot.icon());
         scene.replace_status_items(docked_status_items(settings, target.owner));
         if settings.show_media_controls && settings.media_zone == settings.dock_zone {
             scene.replace_media(self.media.clone());
+        } else {
+            scene.replace_media(None);
         }
         let icon_size = scene
             .icon_size_pixels()
             .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
-        scene.replace_items(self.scene_items_at_size(icon_size));
+        scene.transition_items(self.scene_items_at_size(icon_size), Instant::now());
         Ok(MonitorReplicaInput {
             owner: target.owner,
             scene,
+            interaction_revision: self.interaction_revision,
         })
     }
 
     pub(super) const fn revision(&self) -> u64 {
         self.revision
     }
+
+    pub(super) const fn interaction_revision(&self) -> u64 {
+        self.interaction_revision
+    }
+
+    fn invalidate_interaction(&mut self) {
+        self.interaction.cancel(&mut self.scene);
+        self.interaction_revision = self.interaction_revision.wrapping_add(1);
+    }
+
     fn mark_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
@@ -328,7 +338,7 @@ impl DockRuntime {
         &mut self,
     ) -> (lotus_ui::presentation::Presentation<EmbeddedIcon>, bool) {
         let size = self.scene.desired_size();
-        let departure_pending = self.exit_deadline.is_some();
+        let departure_pending = self.scene.has_departures();
         let (presentation, needs_animation) =
             self.presenter
                 .present(&self.scene, size.width(), size.height());
@@ -365,6 +375,7 @@ impl DockRuntime {
         };
         let impact = self.model.commit_settings(change);
         if impact.changed {
+            self.invalidate_interaction();
             self.applications = applications;
             let next_items = self.projected_items(windows);
             self.model.rebuild(next_items);
@@ -395,7 +406,9 @@ impl DockRuntime {
         if self.scene.status_items() == next {
             return false;
         }
-        self.scene.replace_status_items(next);
+        if self.scene.replace_status_items(next) {
+            self.invalidate_interaction();
+        }
         self.mark_changed();
         true
     }
@@ -405,16 +418,36 @@ impl DockRuntime {
         self.mark_changed();
     }
 
-    pub(super) fn replace_media(&mut self, snapshot: Option<&MediaSnapshot>) -> bool {
-        let media = snapshot.map(|snapshot| self.media_item(snapshot));
+    pub(super) fn replace_media(
+        &mut self,
+        observed: Option<(&MediaSnapshot, MediaSessionId)>,
+    ) -> bool {
+        let media = observed.map(|(snapshot, session)| self.media_item(snapshot, session));
         if self.media == media {
             return false;
+        }
+        let action_changed = match (&self.media, &media) {
+            (Some(previous), Some(current)) => {
+                previous.session != current.session
+                    || previous.source_id != current.source_id
+                    || previous.controls != current.controls
+                    || previous.playback != current.playback
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        if action_changed {
+            self.invalidate_interaction();
         }
         self.media = media;
         let docked = self.model.settings().show_media_controls
             && self.model.settings().media_zone == self.model.settings().dock_zone;
-        self.scene
-            .replace_media(docked.then(|| self.media.clone()).flatten());
+        if self
+            .scene
+            .replace_media(docked.then(|| self.media.clone()).flatten())
+        {
+            self.invalidate_interaction();
+        }
         self.mark_changed();
         true
     }
@@ -423,12 +456,12 @@ impl DockRuntime {
         self.media.as_ref()
     }
 
-    pub(super) fn mascot_animation_delay(&self) -> Option<Duration> {
-        self.mascot.delay()
+    pub(super) fn mascot_animation_deadline(&mut self, visible: bool) -> Option<Instant> {
+        self.mascot.deadline(visible, Instant::now())
     }
 
     pub(super) fn advance_mascot_animation(&mut self) -> bool {
-        let Some(icon) = self.mascot.next_frame() else {
+        let Some(icon) = self.mascot.next_frame(Instant::now()) else {
             return false;
         };
         self.scene.set_mascot(DockIcon::Raster(icon));
@@ -438,10 +471,14 @@ impl DockRuntime {
 
     fn reset_mascot_animation(&mut self) {
         self.mascot = Mascot::load(self.model.settings().mascot_image_path.as_deref());
-        self.scene.set_mascot(self.mascot.initial_icon());
+        self.scene.set_mascot(self.mascot.icon());
     }
 
-    fn media_item(&mut self, snapshot: &MediaSnapshot) -> MediaItem {
+    fn media_item(
+        &mut self,
+        snapshot: &MediaSnapshot,
+        session: MediaSessionId,
+    ) -> MediaItem {
         let artwork = self
             .assets
             .media_artwork(
@@ -453,7 +490,12 @@ impl DockRuntime {
                     .saturating_mul(NATIVE_ICON_SAMPLE_SCALE),
             )
             .unwrap_or(DockIcon::Embedded(EmbeddedIcon::FluentMusic));
-        projection::media_item(snapshot, artwork, self.model.settings().show_media_metadata)
+        projection::media_item(
+            snapshot,
+            session,
+            artwork,
+            self.model.settings().show_media_metadata,
+        )
     }
 
     pub(in crate::app) fn drain_hydrated_window_icons(

@@ -33,6 +33,20 @@ impl TransientWindow {
         self.native.dpi().dpi()
     }
 
+    pub(super) fn is_visible(&self) -> bool {
+        self.native.is_visible()
+    }
+
+    pub(super) fn matches_placement(
+        &self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> bool {
+        self.native.matches_placement(x, y, width, height)
+    }
+
     pub(super) fn prepare_topmost(
         &mut self,
         x: i32,
@@ -63,7 +77,7 @@ impl TransientWindow {
         width: i32,
         height: i32,
     ) -> Result<()> {
-        self.clear_events();
+        self.state().advance_interaction();
         self.native
             .place_topmost(x, y, width, height, Activation::KeepInactive, true)
     }
@@ -83,11 +97,7 @@ impl TransientWindow {
         self.native.state()
     }
 
-    pub(super) fn state_mut(&mut self) -> &mut WindowState {
-        self.native.state_mut()
-    }
-
     fn clear_events(&mut self) {
-        self.native.state_mut().clear_events();
+        self.native.state().clear_events();
     }
 }

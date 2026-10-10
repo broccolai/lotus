@@ -12,7 +12,8 @@ pub(in crate::app) use applications::application_records;
 pub(in crate::app) use events::{ApplicationPreviewRefresh, SettingsCommand};
 use lotus_core::settings::{ApplicationIconOverride, DockSettings};
 use lotus_settings::scene::{
-    SettingsAction, SettingsControl, SettingsScene, SettingsUpdateActivity,
+    SettingsAction, SettingsPointerCapture, SettingsScene, SettingsSubmission,
+    SettingsUpdateActivity,
 };
 use lotus_windows::graphics::{DeviceState, GraphicsDevice};
 use lotus_windows::icon_hydrator::{
@@ -36,7 +37,7 @@ pub(in crate::app) struct SettingsRuntime {
     scene: SettingsScene,
     dragging_slider: Option<lotus_settings::scene::SettingsSlider>,
     dragging_scrollbar: Option<u32>,
-    pressed_control: Option<SettingsControl>,
+    pointer_capture: Option<SettingsPointerCapture>,
     icon_hydrator: SettingsIconClient,
     hydrated_icons: HashMap<String, HydratedSettingsIcon>,
     expected_icons: HashMap<String, SettingsIconRequest>,
@@ -60,7 +61,7 @@ impl SettingsRuntime {
             scene,
             dragging_slider: None,
             dragging_scrollbar: None,
-            pressed_control: None,
+            pointer_capture: None,
             icon_hydrator,
             hydrated_icons: HashMap::new(),
             expected_icons: HashMap::new(),
@@ -105,7 +106,8 @@ impl SettingsRuntime {
         self.surface.set_pointer_cursor(PointerCursor::Arrow);
         self.dragging_slider = None;
         self.dragging_scrollbar = None;
-        self.pressed_control = None;
+        self.pointer_capture = None;
+        self.clear_icon_caches();
         self.surface.hide();
     }
 
@@ -125,12 +127,6 @@ impl SettingsRuntime {
         self.scene.draft()
     }
 
-    pub(in crate::app) fn selected_application_id(&self) -> Option<String> {
-        self.scene
-            .selected_application()
-            .map(|application| application.id.clone())
-    }
-
     pub(in crate::app) fn set_applications(
         &mut self,
         applications: Vec<lotus_settings::scene::SettingsApplicationRecord>,
@@ -143,8 +139,10 @@ impl SettingsRuntime {
     }
 
     pub(in crate::app) fn set_dpi(&mut self, dpi: u32) {
-        let _ = self.scene.set_dpi(dpi);
-        self.surface.set_layout_dpi(self.scene.effective_dpi());
+        if self.scene.set_dpi(dpi) {
+            self.pointer_cancelled();
+            self.surface.set_layout_dpi(self.scene.effective_dpi());
+        }
     }
 
     pub(in crate::app) fn onboarding_active(&self) -> bool {
@@ -188,8 +186,22 @@ impl SettingsRuntime {
         self.scene.merge_application_icon_overrides(current)
     }
 
-    pub(in crate::app) fn mark_applied(&mut self, applied: DockSettings) {
-        self.scene.mark_applied(applied);
+    pub(in crate::app) fn submission(&self) -> SettingsSubmission {
+        self.scene.submission()
+    }
+
+    pub(in crate::app) fn complete_save(
+        &mut self,
+        submitted: &SettingsSubmission,
+        applied: DockSettings,
+        requires_restart: bool,
+    ) -> bool {
+        let ready = self
+            .scene
+            .complete_save(submitted, applied, requires_restart);
+        self.pointer_cancelled();
+        self.invalidate();
+        ready
     }
 
     pub(in crate::app) fn apply_material(&mut self, applied: &DockSettings) {
@@ -271,8 +283,14 @@ impl SettingsRuntime {
         width: u32,
         height: u32,
     ) -> Result<(), AppError> {
-        self.surface
-            .resize(&mut self.scene, graphics, width, height)
+        let previous_size = self.scene.desired_size();
+        let result = self
+            .surface
+            .resize(&mut self.scene, graphics, width, height);
+        if self.scene.desired_size() != previous_size {
+            self.pointer_cancelled();
+        }
+        result
     }
 
     fn pointer_moved(&mut self, x: i32, y: i32) -> Option<SettingsAction> {
@@ -294,6 +312,7 @@ impl SettingsRuntime {
         if let Some(grab_offset) = self.dragging_scrollbar {
             if self.scene.set_scrollbar_from_pointer(y, grab_offset) {
                 self.invalidate();
+                return Some(SettingsAction::Changed);
             }
             return None;
         }
@@ -334,16 +353,16 @@ impl SettingsRuntime {
         self.dragging_scrollbar = self.scene.scrollbar_press(x, y);
         if self.dragging_scrollbar.is_some() {
             self.dragging_slider = None;
-            self.pressed_control = None;
+            self.pointer_capture = None;
             self.invalidate();
             METRICS.record_layout(LayoutOperation::SettingsPointer, started.elapsed());
-            return None;
+            return Some(SettingsAction::Changed);
         }
         self.dragging_slider = self.scene.slider_at(x, y);
-        self.pressed_control = self
+        self.pointer_capture = self
             .dragging_slider
             .is_none()
-            .then(|| self.scene.hit_test(x, y))
+            .then(|| self.scene.capture_pointer(x, y))
             .flatten();
         let action = self
             .dragging_slider
@@ -355,12 +374,12 @@ impl SettingsRuntime {
     fn pointer_released(&mut self, x: i32, y: i32) -> Option<SettingsAction> {
         if self.dragging_scrollbar.take().is_some() {
             self.dragging_slider = None;
-            self.pressed_control = None;
+            self.pointer_capture = None;
             self.surface.set_pointer_cursor(PointerCursor::Arrow);
             return None;
         }
         if self.dragging_slider.take().is_some() {
-            self.pressed_control = None;
+            self.pointer_capture = None;
             let cursor = u32::try_from(x).ok().zip(u32::try_from(y).ok()).map_or(
                 PointerCursor::Arrow,
                 |(x, y)| {
@@ -374,30 +393,28 @@ impl SettingsRuntime {
             self.surface.set_pointer_cursor(cursor);
             return None;
         }
-        let released_control = u32::try_from(x)
-            .ok()
-            .zip(u32::try_from(y).ok())
-            .and_then(|(x, y)| self.scene.hit_test(x, y));
-        let pressed_control = self.pressed_control.take();
-        if pressed_control.is_none() || pressed_control != released_control {
-            return Some(SettingsAction::None);
-        }
-        Some(self.activation_at(x, y))
+        let capture = self.pointer_capture.take()?;
+        Some(self.activation_at(capture, x, y))
     }
 
     fn pointer_cancelled(&mut self) {
         self.dragging_slider = None;
         self.dragging_scrollbar = None;
-        self.pressed_control = None;
+        self.pointer_capture = None;
         self.surface.set_pointer_cursor(PointerCursor::Arrow);
     }
 
-    fn activation_at(&mut self, x: i32, y: i32) -> SettingsAction {
+    fn activation_at(
+        &mut self,
+        capture: SettingsPointerCapture,
+        x: i32,
+        y: i32,
+    ) -> SettingsAction {
         u32::try_from(x).ok().zip(u32::try_from(y).ok()).map_or(
             SettingsAction::None,
             |(x, y)| {
                 let started = Instant::now();
-                let action = self.scene.pointer_activate(x, y);
+                let action = self.scene.release_pointer(capture, x, y);
                 METRICS.record_layout(LayoutOperation::SettingsPointer, started.elapsed());
                 action
             },
@@ -408,6 +425,7 @@ impl SettingsRuntime {
         if !self.scene.scroll(direction) {
             return false;
         }
+        self.pointer_cancelled();
         let entered_apps = self.page_is_apps() && !self.scene.font_picker_open();
         self.invalidate();
         entered_apps
@@ -437,7 +455,7 @@ impl SettingsRuntime {
             WindowSettingsKey::Save if self.scene.update_prompt().is_some() => {
                 return SettingsAction::None;
             }
-            WindowSettingsKey::Save if self.scene.is_dirty() => {
+            WindowSettingsKey::Save if self.scene.can_apply() => {
                 return SettingsAction::Apply(Box::new(
                     self.scene.draft().clone().normalized(),
                 ));
@@ -454,6 +472,8 @@ impl SettingsRuntime {
     pub(in crate::app) fn clear_icon_caches(&mut self) {
         self.hydrated_icons.clear();
         self.expected_icons.clear();
+        let _ = self.scene.retain_application_icons(&[]);
+        self.icon_hydrator.request_settings(Vec::new());
         self.icon_settings_revision = self.icon_settings_revision.wrapping_add(1);
     }
 
