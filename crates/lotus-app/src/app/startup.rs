@@ -363,7 +363,6 @@ pub(super) fn standalone_settings(settings: &mut DockSettings) {
     settings.replace_windows_taskbar = false;
     settings.exclusive_taskbar_replacement = false;
     settings.show_background_apps_status = false;
-    settings.show_desktop_button = false;
     settings.search_enabled = true;
     settings.search_open_with_windows_key = true;
 }

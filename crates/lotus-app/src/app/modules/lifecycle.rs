@@ -90,6 +90,8 @@ impl ModuleHost {
 
         let mut host = Self {
             lifecycle: ModuleLifecycle::new(session),
+            desktop: (session == Session::Standalone)
+                .then(lotus_windows::desktop::StandaloneDesktop::default),
             applications: services.applications,
             launcher,
             settings,

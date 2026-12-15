@@ -14,7 +14,6 @@ use crate::app::monitors::DockAction;
 use crate::app::primary_dock::PrimaryDock;
 use crate::app::settings_persistence::{SettingsPersistence, SettingsSaveReason};
 use crate::app::status::ZoneAction;
-use crate::app::system_actions::{SystemAction, execute_system_action};
 use crate::app::visuals::DockHitTarget;
 use crate::app::{AppError, DockRuntime};
 
@@ -316,7 +315,7 @@ pub(super) fn execute_dock_action(
             }
             DockHitTarget::ShowDesktop => {
                 auxiliary.hide_launcher();
-                execute_system_action(SystemAction::ShowDesktop, owner);
+                auxiliary.toggle_desktop(owner);
             }
         },
         DockAction::Context {

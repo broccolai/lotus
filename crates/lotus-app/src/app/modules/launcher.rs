@@ -171,7 +171,7 @@ impl ModuleHost {
             CommandId::OpenNotificationArea => {
                 SystemAction::OpenNotificationArea { anchor: None }
             }
-            CommandId::ShowDesktop => SystemAction::ShowDesktop,
+            CommandId::ShowDesktop => return self.toggle_desktop(dock.handle()),
             CommandId::LockComputer => SystemAction::LockComputer,
             CommandId::RestartComputer => SystemAction::RestartComputer {
                 confirmation: Confirmation::Required,

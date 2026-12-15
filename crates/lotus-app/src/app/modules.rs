@@ -22,6 +22,7 @@ use crate::app::switcher::SwitcherRuntime;
 
 pub(super) struct ModuleHost {
     lifecycle: lifecycle::ModuleLifecycle,
+    desktop: Option<lotus_windows::desktop::StandaloneDesktop>,
     applications: ApplicationServices,
     launcher: LauncherRuntime,
     settings: SettingsRuntime,
@@ -33,6 +34,16 @@ pub(super) struct ModuleHost {
 }
 
 impl ModuleHost {
+    pub(in crate::app) fn toggle_desktop(&mut self, owner: lotus_windows::WindowHandle) {
+        if let Some(desktop) = &mut self.desktop {
+            let view = self.applications.view();
+            desktop.toggle(view.assignments().by_window.keys().copied());
+        } else {
+            use crate::app::system_actions::{SystemAction, execute_system_action};
+            execute_system_action(SystemAction::ShowDesktop, owner);
+        }
+    }
+
     pub(in crate::app) fn has_pending_window_events(&self) -> bool {
         self.launcher.has_pending_events()
             || self.context_menu.has_pending_events()

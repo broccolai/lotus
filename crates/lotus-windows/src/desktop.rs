@@ -1,7 +1,9 @@
 use thiserror::Error;
 use windows::Win32::System::Shutdown::LockWorkStation;
 
+mod standalone;
 mod worker;
+pub use standalone::StandaloneDesktop;
 
 /// A shell experiment must never take ownership from an existing desktop.
 /// Check both shell registration and taskbar discovery during shell startup.

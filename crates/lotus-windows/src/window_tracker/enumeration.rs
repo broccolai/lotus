@@ -187,6 +187,10 @@ fn excluded_window_class(class_name: &str) -> bool {
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
             | "XamlExplorerHostIslandWindow"
+            // Windows creates these visible helper windows in the focused
+            // process on a secondary desktop. They are not application tasks.
+            | "UAC_InputIndicatorOverlayWnd"
+            | "UAC Input Indicator"
     )
 }
 fn window_title(hwnd: HWND) -> String {
