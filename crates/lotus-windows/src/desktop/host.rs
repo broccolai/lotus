@@ -124,6 +124,50 @@ pub fn running() -> bool {
     host().is_some()
 }
 
+/// A rehearsal on a separate desktop must not arm the user's next sign-in.
+pub fn can_arm_trial() -> bool {
+    use windows::Win32::System::StationsAndDesktops::{
+        GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
+    };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+
+    if ending_session() {
+        return false;
+    }
+    if !running() {
+        return desktop_present();
+    }
+    // The thread owns this borrowed desktop handle. Windows writes at most
+    // the supplied byte count into the UTF-16 buffer.
+    let Ok(desktop) = (unsafe { GetThreadDesktop(GetCurrentThreadId()) }) else {
+        return false;
+    };
+    let mut name = [0_u16; 32];
+    let read = unsafe {
+        GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_NAME,
+            Some(name.as_mut_ptr().cast()),
+            u32::try_from(size_of_val(&name)).unwrap_or_default(),
+            None,
+        )
+    };
+    let end = name.iter().position(|&ch| ch == 0).unwrap_or(name.len());
+    if read.is_err()
+        || !String::from_utf16_lossy(&name[..end]).eq_ignore_ascii_case("Default")
+    {
+        return false;
+    }
+    let Ok(tray) =
+        (unsafe { FindWindowW(w!("Shell_TrayWnd"), w!("Lotus Notification Area")) })
+    else {
+        return false;
+    };
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(tray, Some(&raw mut pid)) };
+    pid != 0 && !another_desktop(pid) && responsive(pid)
+}
+
 pub fn request_return() -> Result<(), NativeError> {
     let window = unsafe { FindWindowW(CLASS, PCWSTR::null())? };
     unsafe {

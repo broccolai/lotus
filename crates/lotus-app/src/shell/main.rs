@@ -70,9 +70,8 @@ fn trial_path() -> Result<PathBuf> {
 }
 
 fn arm(executable: &Path) -> Result<()> {
-    if !host::selected_by_policy(executable) || !host::desktop_present() || host::running()
-    {
-        return Err("Arm only from Explorer with this launcher selected by policy".into());
+    if !host::selected_by_policy(executable) || !host::can_arm_trial() {
+        return Err("Select this launcher by policy and arm from Explorer or a running Lotus sign-in session".into());
     }
     for file in ["lotus.exe", "lotus-settings.exe"] {
         if !executable.with_file_name(file).is_file() {
