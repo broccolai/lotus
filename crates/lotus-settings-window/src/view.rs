@@ -43,14 +43,17 @@ impl Settings {
             }
             None => match self.page {
                 Page::General => {
-                    general::view(session.general, session.mascot).map(Message::General)
+                    general::view(session.general, session.mascot, self.desktop_mode)
+                        .map(Message::General)
                 }
                 Page::Appearance => session.draft.view(self.backdrop).map(Message::Edit),
                 Page::Taskbar => {
-                    shell_settings::taskbar(session.taskbar).map(Message::Taskbar)
+                    shell_settings::taskbar(session.taskbar, self.desktop_mode)
+                        .map(Message::Taskbar)
                 }
                 Page::Status => shell_settings::status(session.status).map(Message::Status),
-                Page::Search => shell_settings::search(session.search).map(Message::Search),
+                Page::Search => shell_settings::search(session.search, self.desktop_mode)
+                    .map(Message::Search),
                 Page::Apps => session.apps.view(false).map(Message::Apps),
                 Page::About | Page::Support => {
                     unreachable!("This page has no settings draft")

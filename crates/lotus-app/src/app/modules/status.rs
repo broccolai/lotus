@@ -8,8 +8,6 @@ use super::ModuleHost;
 use crate::app::AppError;
 use crate::app::dock::DockRuntime;
 use crate::app::status::ZoneAction;
-use crate::app::system_actions::{SystemAction, execute_system_action};
-use crate::app::visuals::SystemStatusKind;
 impl ModuleHost {
     pub(in crate::app) fn refresh_status(&mut self, settings: &DockSettings) {
         self.status.refresh(settings);
@@ -80,7 +78,7 @@ impl ModuleHost {
                 graphics,
             ) {
                 Ok(Some((action, owner, anchor))) => {
-                    self.activate_zone(action, owner, anchor, dock_model);
+                    self.activate_zone(action, owner, anchor, dock_model, graphics)?;
                 }
                 Ok(None) => {}
                 Err(error) if error.defer_for_graphics_recovery(graphics) => {}
@@ -96,25 +94,20 @@ impl ModuleHost {
         owner: WindowHandle,
         anchor: Option<SignedPoint>,
         dock_model: &mut DockRuntime,
-    ) {
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
         match action {
             ZoneAction::Media(target) => {
                 self.media.activate(target, dock_model, owner);
             }
             ZoneAction::Status(kind) => {
-                let action = match (self.lifecycle.standalone(), kind) {
-                    (true, SystemStatusKind::Volume) => SystemAction::OpenVolumeMixer,
-                    (true, SystemStatusKind::Network) => SystemAction::OpenNetworkSettings,
-                    (true, SystemStatusKind::DateTime) => SystemAction::OpenTimeSettings,
-                    (true, SystemStatusKind::BackgroundApps) => SystemAction::TaskManager,
-                    _ => SystemAction::ActivateStatus { kind, anchor },
-                };
-                let outcome = execute_system_action(action, owner);
+                let outcome = self.activate_status(kind, owner, anchor, graphics)?;
                 if outcome.advanced_color_changed {
                     dock_model.advanced_color_changed();
                     self.status.refresh(dock_model.settings());
                 }
             }
         }
+        Ok(())
     }
 }

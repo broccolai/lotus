@@ -10,6 +10,9 @@ use super::{
 impl<Asset: Clone> DockPopup<Asset> {
     pub fn desired_size(&self) -> NonZeroPhysicalSize {
         match &self.kind {
+            PopupKind::Tray(items) => {
+                self.picker_size(WindowPickerStyle::Compact, items.len())
+            }
             PopupKind::System => self.vertical_size(APP_WIDTH_DIP, APP_ROW_DIP, 3),
             PopupKind::Power => self.vertical_size(POWER_WIDTH_DIP, POWER_ROW_DIP, 4),
             PopupKind::FileLocation(_) => self.vertical_size(APP_WIDTH_DIP, APP_ROW_DIP, 1),
@@ -26,6 +29,34 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub fn entries(&self) -> Vec<PopupEntry<Asset>> {
         match &self.kind {
+            PopupKind::Tray(items) => items
+                .iter()
+                .skip(self.offset)
+                .take(MAX_COMPACT_ROWS)
+                .enumerate()
+                .map(|(row, item)| {
+                    let bounds = self.vertical_row(row, COMPACT_WIDTH_DIP, COMPACT_ROW_DIP);
+                    let inset = bounds.height().saturating_sub(self.scale.physical(20)) / 2;
+                    PopupEntry {
+                        action: PopupAction::Tray {
+                            token: item.token,
+                            origin: PhysicalUnsignedPoint::new(
+                                bounds.min_x() + inset,
+                                bounds.min_y() + inset,
+                            ),
+                            gesture: super::TrayGesture::Click,
+                        },
+                        label: item.title.clone(),
+                        icon: PopupIcon::Artwork(item.icon.clone()),
+                        bounds,
+                        preview: None,
+                        close: None,
+                        active: false,
+                        highlighted: self.highlighted(row + self.offset),
+                        close_highlighted: false,
+                    }
+                })
+                .collect(),
             PopupKind::System => system_entries()
                 .into_iter()
                 .enumerate()
@@ -95,6 +126,7 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub(super) fn entry_count(&self) -> usize {
         match &self.kind {
+            PopupKind::Tray(items) => items.len(),
             PopupKind::System => system_entries().len(),
             PopupKind::Power => power_entries().len(),
             PopupKind::FileLocation(_) => 1,
@@ -265,6 +297,9 @@ impl<Asset: Clone> DockPopup<Asset> {
     }
 
     pub(super) fn picker_extent(&self) -> Option<(usize, usize)> {
+        if let PopupKind::Tray(items) = &self.kind {
+            return Some((MAX_COMPACT_ROWS, items.len()));
+        }
         let PopupKind::Picker { style, entries, .. } = &self.kind else {
             return None;
         };

@@ -24,6 +24,25 @@ impl<Asset: Clone> DockPopup<Asset> {
             color: theme.chrome_overlay,
         });
 
+        if matches!(&self.kind, super::PopupKind::Tray(items) if items.is_empty()) {
+            presentation.push(PresentationPrimitive::Text {
+                value: "No background apps".to_owned(),
+                bounds: PresentationRect::new(
+                    0.0,
+                    0.0,
+                    as_f32(size.width()),
+                    as_f32(size.height()),
+                ),
+                style: TextStyle {
+                    size: 13.5 * as_f32(self.dpi()) / 96.0,
+                    family: lotus_ui::presentation::FontFamily::Interface,
+                    weight: FontWeight::Normal,
+                    horizontal: HorizontalAlignment::Center,
+                    vertical: VerticalAlignment::Center,
+                },
+                color: theme.text,
+            });
+        }
         let icon_size = self.scale.physical(20);
         let fallback_size = self.scale.physical(42);
         for entry in &self.entries() {

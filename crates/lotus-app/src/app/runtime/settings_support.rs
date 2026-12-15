@@ -113,6 +113,14 @@ fn support(
     replies: &SettingsReplies,
     context: &mut SettingsEventContext<'_>,
 ) -> Option<SupportOutcome> {
+    if context.startup_mode == lotus_windows::startup::StartupMode::StandaloneShell
+        && matches!(
+            action,
+            SupportAction::OpenSetup | SupportAction::RestartIntegration
+        )
+    {
+        return Some(SupportOutcome::Unavailable);
+    }
     let Some(owner) = context.auxiliary.settings_foreground_owner() else {
         return Some(SupportOutcome::BringToFront);
     };

@@ -43,10 +43,13 @@ impl TaskbarEdit {
     }
 }
 
-pub fn taskbar(value: TaskbarOptions) -> Element<'static, TaskbarEdit> {
+pub fn taskbar(
+    value: TaskbarOptions,
+    mode: lotus_settings_protocol::DesktopMode,
+) -> Element<'static, TaskbarEdit> {
     use TaskbarEdit as Edit;
 
-    settings::groups([
+    let mut sections = vec![
         super::workspace::section(
             "Visibility",
             [
@@ -116,15 +119,18 @@ pub fn taskbar(value: TaskbarOptions) -> Element<'static, TaskbarEdit> {
                 ),
             ],
         ),
-        super::workspace::section(
+    ];
+    if mode != lotus_settings_protocol::DesktopMode::Standalone {
+        sections.push(super::workspace::section(
             "Windows integration",
             [switch(
                 "Replace taskbar",
                 value.replace_windows_taskbar,
                 Edit::Replacement,
             )],
-        ),
-    ])
+        ));
+    }
+    settings::groups(sections)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -220,24 +226,31 @@ impl SearchEdit {
     }
 }
 
-pub fn search(value: SearchOptions) -> Element<'static, SearchEdit> {
+pub fn search(
+    value: SearchOptions,
+    mode: lotus_settings_protocol::DesktopMode,
+) -> Element<'static, SearchEdit> {
     use SearchEdit as Edit;
 
-    super::workspace::rows([
-        switch("Enable search", value.search_enabled, Edit::Enabled),
-        dependent(
-            "Open search with the Windows key",
-            value.search_open_with_windows_key,
-            Edit::WindowsKey,
-        ),
-        integer(
-            "Result limit",
-            value.search_result_limit,
-            SearchOptions::RESULT_LIMIT,
-            "",
-            Edit::ResultLimit,
-        ),
-    ])
+    let mut rows = Vec::new();
+    if mode != lotus_settings_protocol::DesktopMode::Standalone {
+        rows.extend([
+            switch("Enable search", value.search_enabled, Edit::Enabled),
+            dependent(
+                "Open search with the Windows key",
+                value.search_open_with_windows_key,
+                Edit::WindowsKey,
+            ),
+        ]);
+    }
+    rows.push(integer(
+        "Result limit",
+        value.search_result_limit,
+        SearchOptions::RESULT_LIMIT,
+        "",
+        Edit::ResultLimit,
+    ));
+    super::workspace::rows(rows)
 }
 
 fn switch<M: Clone + 'static>(

@@ -20,6 +20,15 @@ impl ModuleHost {
         persistence: &SettingsPersistence,
     ) -> Result<(), AppError> {
         match action {
+            PopupAction::Tray {
+                token,
+                origin,
+                gesture,
+            } => {
+                if let Some(tray) = self.desktop.tray() {
+                    tray.activate(token, gesture, self.context_menu.handle(), origin);
+                }
+            }
             PopupAction::System(ContextMenuAction::OpenSettings) => {
                 self.open_settings(dock_model);
             }

@@ -75,6 +75,7 @@ pub enum SearchEvent {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContextMenuEvent {
+    ContextRequested(DockContextRequest),
     PointerMoved { x: i32, y: i32 },
     PointerLeft,
     PointerReleased { x: i32, y: i32 },

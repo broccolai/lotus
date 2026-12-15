@@ -108,6 +108,47 @@ impl ContextMenuRuntime {
         )
     }
 
+    pub(super) fn handle(&self) -> lotus_windows::WindowHandle {
+        self.surface.handle()
+    }
+
+    pub(super) fn open_tray(
+        &mut self,
+        anchor: SignedPoint,
+        area: &lotus_windows::desktop::NotificationArea,
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
+        use lotus_dock::popup::TrayItem;
+        use lotus_ui::embedded_icon::EmbeddedIcon;
+        use lotus_ui::icon::Icon;
+
+        let fallback = Icon::Embedded(EmbeddedIcon::FluentTray);
+        let items = area
+            .items()
+            .into_iter()
+            .map(|item| TrayItem {
+                token: item.token,
+                title: if item.title.is_empty() {
+                    "Background app".to_owned()
+                } else {
+                    item.title
+                },
+                icon: item.artwork.map_or_else(|| fallback.clone(), Icon::Raster),
+            })
+            .collect::<Vec<_>>();
+        let scene = ContextMenuScene::tray(self.surface.dpi(), items)
+            .ok_or(AppError::InvalidContextMenuScene)?;
+        self.show_scene(
+            scene,
+            PopupSession {
+                owner: PopupOwner::Dock,
+                anchor,
+                alignment: PopupAlignment::Center,
+            },
+            graphics,
+        )
+    }
+
     pub(super) fn open_app(
         &mut self,
         anchor: SignedPoint,
@@ -328,6 +369,16 @@ impl ContextMenuRuntime {
                     self.scene.pointer_action(x, y)
                 }
             }
+            ContextMenuEvent::ContextRequested(request) => {
+                use lotus_windows::window::DockContextRequest;
+                let target = match request {
+                    DockContextRequest::Pointer { client, .. } => {
+                        self.scene.pointer_action(client.x, client.y)
+                    }
+                    DockContextRequest::Keyboard { .. } => self.scene.selected_action(),
+                };
+                target.filter(|action| matches!(action, PopupAction::Tray { .. }))
+            }
             ContextMenuEvent::SelectionRequested => self.scene.selected_action(),
             ContextMenuEvent::MoveSelection(direction) => {
                 if self
@@ -379,9 +430,21 @@ impl ContextMenuRuntime {
                 None
             }
         };
-        let Some(action) = action else {
+        let Some(mut action) = action else {
             return Ok(ContextMenuEventOutcome::None);
         };
+        if let PopupAction::Tray { gesture, .. } = &mut action {
+            use lotus_dock::popup::TrayGesture;
+            use lotus_windows::window::DockContextRequest;
+            *gesture = match event {
+                ContextMenuEvent::SelectionRequested => TrayGesture::Select,
+                ContextMenuEvent::ContextRequested(DockContextRequest::Keyboard {
+                    ..
+                }) => TrayGesture::ShortcutMenu,
+                ContextMenuEvent::ContextRequested(_) => TrayGesture::RightClick,
+                _ => TrayGesture::Click,
+            };
+        }
         // The power submenu replaces the current menu at its existing anchor.
         let closed_owner = if matches!(
             action,

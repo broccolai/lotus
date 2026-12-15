@@ -36,6 +36,7 @@ impl ModuleHost {
         updates_allowed: bool,
     ) -> Result<Self, AppError> {
         let shell_effects_allowed = session.integrates_shell();
+        let desktop = super::desktop::DesktopServices::create(session)?;
         let mut search_window = dock.create_search_window()?;
         search_window.set_outside_click_allowed(shell_effects_allowed);
         dock_model.attach_icon_hydrator(services.applications.dock_icon_client());
@@ -50,16 +51,12 @@ impl ModuleHost {
             services.usage,
             services.usage_store,
             services.applications.launcher_icon_client(),
-            if session == Session::Standalone {
-                lotus_search::command::CommandSet::Standalone
-            } else {
-                lotus_search::command::CommandSet::Desktop
-            },
+            desktop.commands(),
         );
         let settings = SettingsRuntime::new(
             dock.handle(),
             updates_allowed,
-            shell_effects_allowed,
+            desktop.settings_mode(),
             services.applications.settings_icon_client(),
         );
         let context_menu_window = dock.create_context_menu_window()?;
@@ -90,8 +87,7 @@ impl ModuleHost {
 
         let mut host = Self {
             lifecycle: ModuleLifecycle::new(session),
-            desktop: (session == Session::Standalone)
-                .then(lotus_windows::desktop::StandaloneDesktop::default),
+            desktop,
             applications: services.applications,
             launcher,
             settings,
@@ -192,10 +188,6 @@ impl ModuleLifecycle {
             previous: self.enabled,
             next,
         }
-    }
-
-    pub(super) const fn standalone(&self) -> bool {
-        matches!(self.session, Session::Standalone)
     }
 
     pub(super) const fn is_setup(&self) -> bool {

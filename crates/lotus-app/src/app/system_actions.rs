@@ -11,9 +11,6 @@ pub(super) enum SystemAction {
     OpenFiles,
     TaskManager,
     OpenVolumeMixer,
-    OpenNotificationArea {
-        anchor: Option<SignedPoint>,
-    },
     ShowDesktop,
     LockComputer,
     RestartComputer {
@@ -58,13 +55,6 @@ pub(super) fn execute_system_action(
         ),
         SystemAction::OpenVolumeMixer => {
             run_launch(owner, "open the Windows volume mixer", "sndvol.exe", None)
-        }
-        SystemAction::OpenNotificationArea { anchor } => {
-            let result = anchor.map_or_else(
-                || lotus_windows::tray::open_overflow(owner),
-                |point| lotus_windows::tray::open_overflow_at(owner, point.x),
-            );
-            show_result(owner, result, "open the Windows notification area")
         }
         SystemAction::ShowDesktop => {
             show_result(owner, lotus_windows::desktop::toggle(), "show the desktop")

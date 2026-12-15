@@ -81,7 +81,7 @@ pub(super) fn copy_window_icon(window: TrackedWindowKey) -> Option<OwnedIcon> {
     })
 }
 
-pub(super) fn rasterize_icon(
+pub(crate) fn rasterize_icon(
     icon: HICON,
     identity: &str,
     size: u32,
@@ -129,7 +129,7 @@ fn class_icon(
     (icon != 0).then(|| HICON(std::ptr::with_exposed_provenance_mut(icon)))
 }
 
-fn copy_icon(icon: HICON) -> Option<OwnedIcon> {
+pub(crate) fn copy_icon(icon: HICON) -> Option<OwnedIcon> {
     let icon = unsafe { CopyIcon(icon) }.ok()?;
     (!icon.0.is_null()).then_some(OwnedIcon(icon))
 }
@@ -303,10 +303,10 @@ fn raster_byte_len(size: u32) -> Result<usize, NativeIconError> {
     .map_err(|_| NativeIconError::RasterTooLarge)
 }
 
-pub(super) struct OwnedIcon(HICON);
+pub(crate) struct OwnedIcon(HICON);
 
 impl OwnedIcon {
-    pub(super) const fn get(&self) -> HICON {
+    pub(crate) const fn get(&self) -> HICON {
         self.0
     }
 }

@@ -1,7 +1,9 @@
 use thiserror::Error;
 use windows::Win32::System::Shutdown::LockWorkStation;
 
+mod notification_area;
 mod standalone;
+pub use notification_area::NotificationArea;
 mod worker;
 pub use standalone::StandaloneDesktop;
 

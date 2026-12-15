@@ -11,7 +11,7 @@ use crate::NativeError;
 use crate::resource_cache::BoundedResourceCache;
 use crate::responsiveness::{CacheClass, METRICS};
 
-mod raster;
+pub(crate) mod raster;
 mod source;
 
 const MAX_ICON_SIZE: u32 = 1_024;

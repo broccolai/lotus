@@ -34,7 +34,7 @@ pub(super) struct SettingsRuntime {
     dock: WindowHandle,
     icon_hydrator: SettingsIconClient,
     updates: SettingsUpdates,
-    integration_allowed: bool,
+    desktop_mode: lotus_settings_protocol::DesktopMode,
     window: SettingsWindow,
 }
 
@@ -42,14 +42,14 @@ impl SettingsRuntime {
     pub(super) fn new(
         dock: WindowHandle,
         updates_allowed: bool,
-        integration_allowed: bool,
+        desktop_mode: lotus_settings_protocol::DesktopMode,
         icon_hydrator: SettingsIconClient,
     ) -> Self {
         Self {
             dock,
             icon_hydrator,
             updates: SettingsUpdates::new(updates_allowed),
-            integration_allowed,
+            desktop_mode,
             window: SettingsWindow::default(),
         }
     }
@@ -88,7 +88,7 @@ impl SettingsRuntime {
         match self.window.open(
             applied,
             self.updates.allowed(),
-            self.integration_allowed,
+            self.desktop_mode,
             focus,
             setup,
         ) {

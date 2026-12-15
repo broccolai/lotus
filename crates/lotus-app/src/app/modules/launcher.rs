@@ -106,7 +106,7 @@ impl ModuleHost {
                 }
             }
             LauncherEventOutcome::Submission(submission) => {
-                self.execute_search_submission(submission, dock, dock_model);
+                self.execute_search_submission(submission, dock, dock_model, graphics)?;
             }
             LauncherEventOutcome::OpenFileLocation { anchor, path } => {
                 self.open_search_file_location_menu(anchor, path, graphics)?;
@@ -127,10 +127,11 @@ impl ModuleHost {
         submission: LauncherSubmission,
         dock: &DockWindow,
         dock_model: &DockRuntime,
-    ) {
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
         match submission {
             LauncherSubmission::Command(command) => {
-                self.execute_search_command(command, dock, dock_model);
+                self.execute_search_command(command, dock, dock_model, graphics)?;
             }
             LauncherSubmission::Calculation(value) => {
                 if let Err(error) = write_text(dock.handle(), &value) {
@@ -152,6 +153,7 @@ impl ModuleHost {
                 }
             }
         }
+        Ok(())
     }
 
     fn execute_search_command(
@@ -159,19 +161,29 @@ impl ModuleHost {
         command: CommandId,
         dock: &DockWindow,
         dock_model: &DockRuntime,
-    ) {
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
         let action = match command {
             CommandId::OpenSettings => {
                 self.open_settings(dock_model);
-                return;
+                return Ok(());
             }
             CommandId::OpenFiles => SystemAction::OpenFiles,
             CommandId::TaskManager => SystemAction::TaskManager,
             CommandId::OpenVolumeMixer => SystemAction::OpenVolumeMixer,
             CommandId::OpenNotificationArea => {
-                SystemAction::OpenNotificationArea { anchor: None }
+                self.activate_status(
+                    crate::app::visuals::SystemStatusKind::BackgroundApps,
+                    dock.handle(),
+                    None,
+                    graphics,
+                )?;
+                return Ok(());
             }
-            CommandId::ShowDesktop => return self.toggle_desktop(dock.handle()),
+            CommandId::ShowDesktop => {
+                self.toggle_desktop(dock.handle());
+                return Ok(());
+            }
             CommandId::LockComputer => SystemAction::LockComputer,
             CommandId::RestartComputer => SystemAction::RestartComputer {
                 confirmation: Confirmation::Required,
@@ -183,5 +195,6 @@ impl ModuleHost {
         };
 
         execute_system_action(action, dock.handle());
+        Ok(())
     }
 }

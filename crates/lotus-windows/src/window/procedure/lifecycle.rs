@@ -14,9 +14,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::{
     DismissReason, DockContextRequest, SignedPoint, SwitcherEvent, WindowKind,
-    clear_window_state, initialize_window_state, is_dock_context_window, is_dock_window,
-    is_search_window, low_word, push_context_request, push_dpi_event, push_event,
-    push_resize_event, request_dismiss, window_kind, with_window_state,
+    clear_window_state, initialize_window_state, is_context_menu_window,
+    is_dock_context_window, is_dock_window, is_search_window, low_word,
+    push_context_request, push_dpi_event, push_event, push_resize_event, request_dismiss,
+    window_kind, with_window_state,
 };
 use crate::platform::windows::interaction::{key_is_pressed, request_exit};
 
@@ -44,7 +45,11 @@ pub(super) fn dispatch(
         {
             Some(LRESULT(1))
         }
-        WM_CONTEXTMENU if is_dock_context_window(hwnd) || is_search_window(hwnd) => {
+        WM_CONTEXTMENU
+            if is_context_menu_window(hwnd)
+                || is_dock_context_window(hwnd)
+                || is_search_window(hwnd) =>
+        {
             push_context_request(hwnd, context_request(hwnd, lparam));
             Some(LRESULT(0))
         }

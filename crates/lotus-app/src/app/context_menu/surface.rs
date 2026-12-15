@@ -30,7 +30,7 @@ impl ContextMenuSurface {
         }
     }
 
-    fn handle(&self) -> lotus_windows::WindowHandle {
+    pub(super) fn handle(&self) -> lotus_windows::WindowHandle {
         self.window.handle()
     }
 

@@ -53,7 +53,7 @@ impl SettingsWindow {
         &mut self,
         settings: &DockSettings,
         updates_allowed: bool,
-        integration_allowed: bool,
+        desktop_mode: lotus_settings_protocol::DesktopMode,
         focus: Option<&SettingsApplicationRecord>,
         setup: Option<Setup>,
     ) -> io::Result<bool> {
@@ -68,7 +68,7 @@ impl SettingsWindow {
         let mut session = Session::start(
             settings_snapshot(settings),
             updates_allowed,
-            integration_allowed,
+            desktop_mode,
             setup,
         )?;
         if focus.is_some() && !session.activate(focus) {
@@ -258,7 +258,7 @@ impl Session {
     fn start(
         settings: SettingsSnapshot,
         updates_allowed: bool,
-        integration_allowed: bool,
+        desktop_mode: lotus_settings_protocol::DesktopMode,
         setup: Option<Setup>,
     ) -> io::Result<Self> {
         let executable = std::env::current_exe()?.with_file_name(protocol::EXECUTABLE);
@@ -296,7 +296,7 @@ impl Session {
                     settings,
                     version: env!("CARGO_PKG_VERSION").into(),
                     updates_allowed,
-                    integration_allowed,
+                    desktop_mode,
                     setup,
                 };
                 if protocol::write(&mut writer, &opened).is_err() {

@@ -302,7 +302,8 @@ pub(super) fn execute_dock_action(
                     owner,
                     anchor,
                     dock_model,
-                );
+                    graphics,
+                )?;
             }
             DockHitTarget::SystemStatus(kind) => {
                 auxiliary.hide_launcher();
@@ -311,7 +312,8 @@ pub(super) fn execute_dock_action(
                     owner,
                     anchor,
                     dock_model,
-                );
+                    graphics,
+                )?;
             }
             DockHitTarget::ShowDesktop => {
                 auxiliary.hide_launcher();

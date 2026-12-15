@@ -83,6 +83,11 @@ pub enum PopupAction {
         action: AppMenuAction,
         identity: String,
     },
+    Tray {
+        token: u64,
+        origin: PhysicalUnsignedPoint,
+        gesture: TrayGesture,
+    },
     Activate(TrackedWindowKey),
     CloseWindow(TrackedWindowKey),
     OpenFileLocation(String),
@@ -156,7 +161,22 @@ impl PopupSelection {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrayGesture {
+    Click,
+    RightClick,
+    Select,
+    ShortcutMenu,
+}
+
+pub struct TrayItem<Asset> {
+    pub token: u64,
+    pub title: String,
+    pub icon: Icon<Asset>,
+}
+
 enum PopupKind<Asset> {
+    Tray(Vec<TrayItem<Asset>>),
     System,
     Power,
     FileLocation(String),
@@ -279,6 +299,17 @@ impl<Asset: Clone> DockPopup<Asset> {
         })
     }
 
+    pub fn tray(dpi: u32, items: Vec<TrayItem<Asset>>) -> Option<Self> {
+        Some(Self {
+            scale: DpiScale::new(dpi)?,
+            kind: PopupKind::Tray(items),
+            hovered: None,
+            selected: PopupSelection::Default,
+            offset: 0,
+            theme: Theme::default(),
+        })
+    }
+
     pub fn picker(
         dpi: u32,
         style: WindowPickerStyle,
@@ -384,7 +415,8 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub const fn picker_style(&self) -> Option<WindowPickerStyle> {
         match self.kind {
             PopupKind::Picker { style, .. } => Some(style),
-            PopupKind::System
+            PopupKind::Tray(_)
+            | PopupKind::System
             | PopupKind::Power
             | PopupKind::FileLocation(_)
             | PopupKind::App { .. } => None,

@@ -3,7 +3,7 @@ use lotus_framework_ui::controls::Button;
 use lotus_framework_ui::popup::{self, Confirmation};
 use lotus_framework_ui::settings;
 use lotus_framework_ui::status::{self, Kind};
-use lotus_settings_protocol::{SupportAction, SupportOutcome};
+use lotus_settings_protocol::{DesktopMode, SupportAction, SupportOutcome};
 
 const SETUP: &str = "lotus-support-setup";
 const RESET: &str = "lotus-support-reset";
@@ -17,16 +17,16 @@ pub(super) enum Event {
 
 #[derive(Default)]
 pub(super) struct State {
-    integration_allowed: bool,
+    mode: DesktopMode,
     restart_required: bool,
     confirmation: Option<SupportAction>,
     feedback: Option<(Kind, &'static str)>,
 }
 
 impl State {
-    pub(super) fn new(integration_allowed: bool) -> Self {
+    pub(super) fn new(mode: DesktopMode) -> Self {
         Self {
-            integration_allowed,
+            mode,
             ..Self::default()
         }
     }
@@ -52,7 +52,10 @@ impl State {
             Event::Run(action) if self.restart_required && action != FinishReset => {
                 return None;
             }
-            Event::Run(RestartIntegration) if !self.integration_allowed => return None,
+            Event::Run(RestartIntegration) if self.mode != DesktopMode::Explorer => {
+                return None;
+            }
+            Event::Run(OpenSetup) if self.mode == DesktopMode::Standalone => return None,
             Event::Run(Reset) => {
                 self.confirmation = Some(Reset);
                 return None;
@@ -156,36 +159,39 @@ impl State {
                         ),
                     ],
                 ),
-                settings::section(
-                    "Recovery",
-                    [
-                        action_row(
-                            "Windows integration",
-                            if self.integration_allowed {
-                                "Reconnect the dock, tray and shell integration."
-                            } else {
-                                "Available when Windows integration is enabled."
-                            },
-                            "Restart integration",
-                            SupportAction::RestartIntegration,
-                            enabled && self.integration_allowed,
-                        ),
-                        action_row(
-                            "First setup",
-                            "Review which Lotus features are enabled.",
-                            "Run setup…",
-                            SupportAction::OpenSetup,
-                            enabled,
-                        ),
-                        action_row(
-                            "Reset Lotus",
-                            "Back up settings and restore the defaults.",
-                            "Reset…",
-                            SupportAction::Reset,
-                            enabled,
-                        ),
-                    ],
-                ),
+                settings::section("Recovery", {
+                    let mut rows = Vec::new();
+                    if self.mode != DesktopMode::Standalone {
+                        rows.extend([
+                            action_row(
+                                "Windows integration",
+                                if self.mode == DesktopMode::Explorer {
+                                    "Reconnect the dock, tray and shell integration."
+                                } else {
+                                    "Available when Windows integration is enabled."
+                                },
+                                "Restart integration",
+                                SupportAction::RestartIntegration,
+                                enabled && self.mode == DesktopMode::Explorer,
+                            ),
+                            action_row(
+                                "First setup",
+                                "Review which Lotus features are enabled.",
+                                "Run setup…",
+                                SupportAction::OpenSetup,
+                                enabled,
+                            ),
+                        ]);
+                    }
+                    rows.push(action_row(
+                        "Reset Lotus",
+                        "Back up settings and restore the defaults.",
+                        "Reset…",
+                        SupportAction::Reset,
+                        enabled,
+                    ));
+                    rows
+                }),
             ]
         };
         let feedback = self

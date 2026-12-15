@@ -84,7 +84,6 @@ pub fn matching_commands(query: &str, set: CommandSet) -> Vec<CommandEntry> {
         .iter()
         .copied()
         .filter(|entry| match entry.id {
-            CommandId::OpenNotificationArea => set == CommandSet::Desktop,
             CommandId::OpenFiles | CommandId::TaskManager => set == CommandSet::Standalone,
             _ => true,
         })

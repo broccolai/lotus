@@ -258,13 +258,22 @@ pub enum UpdateIssue {
     InstallFailed,
 }
 
+/// Which desktop services the running dock can actually provide.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DesktopMode {
+    Explorer,
+    Standalone,
+    #[default]
+    Preview,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum Reply {
     Opened {
         settings: SettingsSnapshot,
         version: String,
         updates_allowed: bool,
-        integration_allowed: bool,
+        desktop_mode: DesktopMode,
         setup: Option<Setup>,
     },
     Applied(SettingsSnapshot),

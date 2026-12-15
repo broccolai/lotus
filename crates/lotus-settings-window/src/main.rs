@@ -186,6 +186,7 @@ impl Session {
 
 #[derive(Default)]
 struct Settings {
+    desktop_mode: lotus_settings_protocol::DesktopMode,
     backdrop: bool,
     page: Page,
     version: String,
@@ -382,14 +383,15 @@ impl Settings {
                 settings,
                 version,
                 updates_allowed,
-                integration_allowed,
+                desktop_mode,
                 setup,
             }) => {
                 self.confirm_close = None;
                 self.version = version;
                 self.session = Some(Session::new(settings));
                 self.updates = updates_allowed.then(updates::Updates::default);
-                self.support = support::State::new(integration_allowed);
+                self.desktop_mode = desktop_mode;
+                self.support = support::State::new(desktop_mode);
                 self.setup = setup.map(setup::Wizard::new);
                 self.notice = None;
             }

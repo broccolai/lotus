@@ -412,7 +412,10 @@ pub(super) fn push_context_request(hwnd: HWND, request: DockContextRequest) {
             state.push_event(DockEvent::ContextMenuRequested(request));
         }
         WindowKind::Search => state.push_search_context_request(request),
-        WindowKind::Status | WindowKind::ContextMenu | WindowKind::Switcher => {}
+        WindowKind::ContextMenu => {
+            state.push_event(ContextMenuEvent::ContextRequested(request));
+        }
+        WindowKind::Status | WindowKind::Switcher => {}
     });
 }
 pub(super) fn push_event<E: QueuedEvent>(hwnd: HWND, event: E) {

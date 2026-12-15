@@ -355,14 +355,13 @@ fn load_settings(mode: StartupMode) -> Result<(DockSettings, SettingsStore), App
     Ok((settings, store))
 }
 
-/// The lab relies on Search as its way into Windows and has no Explorer tray.
+/// The lab relies on Search as its way into Windows.
 /// Use the same restrictions at load and Apply, including after a draft edit.
 pub(super) fn standalone_settings(settings: &mut DockSettings) {
     settings.onboarding_version = CURRENT_ONBOARDING_VERSION;
     settings.start_with_windows = false;
     settings.replace_windows_taskbar = false;
     settings.exclusive_taskbar_replacement = false;
-    settings.show_background_apps_status = false;
     settings.search_enabled = true;
     settings.search_open_with_windows_key = true;
 }
