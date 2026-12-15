@@ -165,6 +165,8 @@ impl ModuleHost {
                 self.open_settings(dock_model);
                 return;
             }
+            CommandId::OpenFiles => SystemAction::OpenFiles,
+            CommandId::TaskManager => SystemAction::TaskManager,
             CommandId::OpenVolumeMixer => SystemAction::OpenVolumeMixer,
             CommandId::OpenNotificationArea => {
                 SystemAction::OpenNotificationArea { anchor: None }

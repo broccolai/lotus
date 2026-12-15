@@ -229,7 +229,7 @@ impl ModuleHost {
         }
         let reply = match request {
             Request::Apply(change) => {
-                window.apply(generation, &change, &replies, dock, persistence)
+                window.apply(generation, &change, &replies, dock, persistence, mode)
             }
             Request::ChooseMascot => Some(Reply::MascotPicked(
                 window.pick_mascot(persistence.directory()),

@@ -58,6 +58,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AppError {
+    #[error(
+        "The standalone experiment requires a test session without a desktop shell. The current desktop was left untouched."
+    )]
+    DesktopAlreadyRunning,
     #[error(transparent)]
     Graphics(#[from] lotus_windows::graphics::GraphicsDeviceError),
     #[error("the newly created graphics device was unexpectedly unavailable")]
@@ -137,12 +141,15 @@ enum RestartError {
 enum Session {
     Setup,
     Preview,
+    Standalone,
     Desktop,
 }
 
 impl Session {
     const fn new(mode: StartupMode, onboarding_required: bool) -> Self {
-        if onboarding_required {
+        if matches!(mode, StartupMode::StandaloneShell) {
+            Self::Standalone
+        } else if onboarding_required {
             Self::Setup
         } else if mode.allows_shell_integration() {
             Self::Desktop
@@ -152,7 +159,7 @@ impl Session {
     }
 
     const fn integrates_shell(self) -> bool {
-        matches!(self, Self::Desktop)
+        matches!(self, Self::Desktop | Self::Standalone)
     }
 
     fn auto_hide(self, settings: &DockSettings) -> bool {

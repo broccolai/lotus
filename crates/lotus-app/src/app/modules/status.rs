@@ -9,6 +9,7 @@ use crate::app::AppError;
 use crate::app::dock::DockRuntime;
 use crate::app::status::ZoneAction;
 use crate::app::system_actions::{SystemAction, execute_system_action};
+use crate::app::visuals::SystemStatusKind;
 impl ModuleHost {
     pub(in crate::app) fn refresh_status(&mut self, settings: &DockSettings) {
         self.status.refresh(settings);
@@ -101,10 +102,14 @@ impl ModuleHost {
                 self.media.activate(target, dock_model, owner);
             }
             ZoneAction::Status(kind) => {
-                let outcome = execute_system_action(
-                    SystemAction::ActivateStatus { kind, anchor },
-                    owner,
-                );
+                let action = match (self.lifecycle.standalone(), kind) {
+                    (true, SystemStatusKind::Volume) => SystemAction::OpenVolumeMixer,
+                    (true, SystemStatusKind::Network) => SystemAction::OpenNetworkSettings,
+                    (true, SystemStatusKind::DateTime) => SystemAction::OpenTimeSettings,
+                    (true, SystemStatusKind::BackgroundApps) => SystemAction::TaskManager,
+                    _ => SystemAction::ActivateStatus { kind, anchor },
+                };
+                let outcome = execute_system_action(action, owner);
                 if outcome.advanced_color_changed {
                     dock_model.advanced_color_changed();
                     self.status.refresh(dock_model.settings());

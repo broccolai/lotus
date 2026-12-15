@@ -81,6 +81,7 @@ impl SettingsWindow {
         replies: &SettingsReplies,
         dock: &DockRuntime,
         persistence: &SettingsPersistence,
+        mode: lotus_windows::startup::StartupMode,
     ) -> Option<Reply> {
         if persistence.restart_required() {
             return Some(Reply::Support(SupportOutcome::RestartRequired));
@@ -107,6 +108,9 @@ impl SettingsWindow {
             return Some(Reply::MascotExpired);
         };
         self.merge_app_icons(&mut candidate);
+        if mode == lotus_windows::startup::StartupMode::StandaloneShell {
+            crate::app::startup::standalone_settings(&mut candidate);
+        }
         let candidate = match dock.prepare_settings(candidate) {
             Ok(Some(candidate)) => candidate,
             Ok(None) => {

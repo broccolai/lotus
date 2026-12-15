@@ -8,6 +8,8 @@ use crate::app::visuals::SystemStatusKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SystemAction {
+    OpenFiles,
+    TaskManager,
     OpenVolumeMixer,
     OpenNotificationArea {
         anchor: Option<SignedPoint>,
@@ -21,6 +23,8 @@ pub(super) enum SystemAction {
         confirmation: Confirmation,
     },
     QuitLotus,
+    OpenNetworkSettings,
+    OpenTimeSettings,
     ActivateStatus {
         kind: SystemStatusKind,
         anchor: Option<SignedPoint>,
@@ -43,6 +47,15 @@ pub(super) fn execute_system_action(
     owner: WindowHandle,
 ) -> SystemActionOutcome {
     match action {
+        SystemAction::OpenFiles => {
+            run_launch(owner, "open your home folder", "%USERPROFILE%", None)
+        }
+        SystemAction::TaskManager => run_launch(
+            owner,
+            "open Task Manager",
+            r"%SystemRoot%\System32\Taskmgr.exe",
+            None,
+        ),
         SystemAction::OpenVolumeMixer => {
             run_launch(owner, "open the Windows volume mixer", "sndvol.exe", None)
         }
@@ -75,6 +88,15 @@ pub(super) fn execute_system_action(
             request_exit(0);
             SystemActionOutcome::default()
         }
+        SystemAction::OpenNetworkSettings => {
+            run_launch(owner, "open network settings", "ms-settings:network", None)
+        }
+        SystemAction::OpenTimeSettings => run_launch(
+            owner,
+            "open date and time settings",
+            "ms-settings:dateandtime",
+            None,
+        ),
         SystemAction::ActivateStatus { kind, anchor } => {
             execute_status(kind, anchor, owner)
         }

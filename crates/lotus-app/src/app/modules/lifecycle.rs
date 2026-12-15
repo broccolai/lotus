@@ -50,6 +50,11 @@ impl ModuleHost {
             services.usage,
             services.usage_store,
             services.applications.launcher_icon_client(),
+            if session == Session::Standalone {
+                lotus_search::command::CommandSet::Standalone
+            } else {
+                lotus_search::command::CommandSet::Desktop
+            },
         );
         let settings = SettingsRuntime::new(
             dock.handle(),
@@ -185,6 +190,10 @@ impl ModuleLifecycle {
             previous: self.enabled,
             next,
         }
+    }
+
+    pub(super) const fn standalone(&self) -> bool {
+        matches!(self.session, Session::Standalone)
     }
 
     pub(super) const fn is_setup(&self) -> bool {

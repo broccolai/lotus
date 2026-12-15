@@ -57,7 +57,7 @@ impl IntegrationRecoverySource {
 }
 
 pub(super) struct IntegrationRecovery {
-    shell: ShellIntegration,
+    explorer: Option<ShellIntegration>,
     lifecycle: SystemLifecycleObserver,
     shell_effects_allowed: bool,
     last_maintenance: Option<Instant>,
@@ -78,7 +78,8 @@ impl IntegrationRecovery {
         session: Session,
     ) -> Self {
         Self {
-            shell: ShellIntegration::new(settings, dock, session.integrates_shell()),
+            explorer: (session == Session::Desktop)
+                .then(|| ShellIntegration::new(settings, dock)),
             lifecycle: SystemLifecycleObserver::register(dock.handle()),
             shell_effects_allowed: session.integrates_shell(),
             last_maintenance: None,
@@ -89,13 +90,15 @@ impl IntegrationRecovery {
         self.shell_effects_allowed
     }
 
-    pub(super) const fn requires_maintenance(&self) -> bool {
-        self.shell_effects_allowed && self.shell.requires_maintenance()
+    pub(super) fn requires_maintenance(&self) -> bool {
+        self.explorer
+            .as_ref()
+            .is_some_and(ShellIntegration::requires_maintenance)
     }
 
     pub(super) fn report_ui_progress(&mut self, takeover_allowed: bool) {
-        if self.shell_effects_allowed {
-            self.shell.report_ui_progress(takeover_allowed);
+        if let Some(explorer) = &mut self.explorer {
+            explorer.report_ui_progress(takeover_allowed);
         }
     }
 
@@ -112,7 +115,9 @@ impl IntegrationRecovery {
             return false;
         }
         self.last_maintenance = Some(Instant::now());
-        self.shell.maintain(settings, dock)
+        self.explorer
+            .as_mut()
+            .is_some_and(|explorer| explorer.maintain(settings, dock))
     }
 
     pub(super) fn recovery_source(
@@ -123,9 +128,9 @@ impl IntegrationRecovery {
         if !self.shell_effects_allowed {
             return None;
         }
-        if let Some(source) = self
-            .shell
-            .take_recovery_request(message.is_thread_message(), message.id())
+        if let Some(explorer) = &self.explorer
+            && let Some(source) =
+                explorer.take_recovery_request(message.is_thread_message(), message.id())
         {
             return Some(match source {
                 ShellRecoverySource::TaskbarCreated => {
@@ -148,7 +153,12 @@ impl IntegrationRecovery {
         match event {
             // AppBar changes also broadcast SPI_SETWORKAREA. Rebuilding the
             // registrations here would recursively change the work area.
-            SystemLifecycleEvent::WorkAreaChanged if self.shell.has_reservations() => {
+            SystemLifecycleEvent::WorkAreaChanged
+                if self
+                    .explorer
+                    .as_ref()
+                    .is_some_and(ShellIntegration::has_reservations) =>
+            {
                 Some(IntegrationRecoverySource::AppBarPositionChanged)
             }
             SystemLifecycleEvent::DisplayChanged
@@ -183,7 +193,7 @@ impl IntegrationRecovery {
 
         format!(
             "shell={:?}\nlifecycle={}\ngraphics={:?}\ntray={}\nmonitors={:?}\nmonitor_replicas={}\nmonitor_topology_generation={}\ninput={}",
-            self.shell.health(),
+            self.explorer.as_ref().map(ShellIntegration::health),
             lifecycle,
             graphics.health(),
             tray,
@@ -206,8 +216,10 @@ impl IntegrationRecovery {
         if !self.shell_effects_allowed {
             return IntegrationRecoveryOutcome::Disabled;
         }
-        if source == IntegrationRecoverySource::AppBarPositionChanged {
-            self.shell.recover(
+        if source == IntegrationRecoverySource::AppBarPositionChanged
+            && let Some(explorer) = self.explorer.as_mut()
+        {
+            explorer.recover(
                 context.dock_model.settings(),
                 context.primary_dock.window(),
                 source.shell_source(),
@@ -215,9 +227,9 @@ impl IntegrationRecovery {
             context.primary_dock.invalidate();
             lotus_windows::diagnostics::record_diagnostic(
                 "integration.appbar_position_reconciled",
-                &format!("shell={:?}", self.shell.health()),
+                &format!("shell={:?}", explorer.health()),
             );
-            return if self.shell.health() == ShellIntegrationHealth::Degraded {
+            return if explorer.health() == ShellIntegrationHealth::Degraded {
                 IntegrationRecoveryOutcome::Degraded
             } else {
                 IntegrationRecoveryOutcome::Recovered
@@ -236,15 +248,19 @@ impl IntegrationRecovery {
                 &error,
             );
         }
-        self.shell.recover(
-            context.dock_model.settings(),
-            context.primary_dock.window(),
-            source.shell_source(),
-        );
-        degraded |= self.shell.health() == ShellIntegrationHealth::Degraded;
-
-        let tray_health = lotus_windows::tray::recover();
-        degraded |= tray_health == lotus_windows::tray::TrayIntegrationHealth::Degraded;
+        let tray_health = if let Some(explorer) = self.explorer.as_mut() {
+            explorer.recover(
+                context.dock_model.settings(),
+                context.primary_dock.window(),
+                source.shell_source(),
+            );
+            degraded |= explorer.health() == ShellIntegrationHealth::Degraded;
+            let health = lotus_windows::tray::recover();
+            degraded |= health == lotus_windows::tray::TrayIntegrationHealth::Degraded;
+            Some(health)
+        } else {
+            None
+        };
 
         if context.graphics.poll() || context.graphics.lost().is_some() {
             if let Some(loss) = context.graphics.lost() {
@@ -305,7 +321,7 @@ impl IntegrationRecovery {
         source: IntegrationRecoverySource,
         context: &IntegrationRecoveryContext<'_>,
         mut degraded: bool,
-        tray_health: lotus_windows::tray::TrayIntegrationHealth,
+        tray_health: Option<lotus_windows::tray::TrayIntegrationHealth>,
     ) -> IntegrationRecoveryOutcome {
         let lifecycle_health = match self.lifecycle.health() {
             SystemLifecycleHealth::Healthy => "healthy",
@@ -329,7 +345,7 @@ impl IntegrationRecovery {
             &format!(
                 "source={} shell={:?} lifecycle={} graphics={:?} tray={:?} monitors={:?} replicas={} topology={} input={}",
                 source.diagnostic_name(),
-                self.shell.health(),
+                self.explorer.as_ref().map(ShellIntegration::health),
                 lifecycle_health,
                 context.graphics.health(),
                 tray_health,

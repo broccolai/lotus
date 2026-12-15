@@ -4,7 +4,9 @@ use lotus_core::launcher_model::{LauncherModel, QueryEdit, SelectionMove};
 use lotus_core::search::{ApplicationEntry, SearchCatalog, SearchUsage};
 
 use crate::calculator::{Calculation, calculate};
-use crate::command::{CommandEntry, CommandId, command_query, matching_commands};
+use crate::command::{
+    CommandEntry, CommandId, CommandSet, command_query, matching_commands,
+};
 
 const ANIMATION_MILLISECONDS: u128 = 140;
 const COMPLETE_PROGRESS: u16 = 1_000;
@@ -25,6 +27,7 @@ pub struct CatalogRevision {
 pub struct SearchController {
     model: LauncherModel,
     catalog_revision: Option<CatalogRevision>,
+    command_set: CommandSet,
     command_results: Vec<CommandEntry>,
     command_selected: Option<usize>,
     command_visible_start: usize,
@@ -33,10 +36,11 @@ pub struct SearchController {
 }
 
 impl SearchController {
-    pub fn new(result_limit: usize, usage: SearchUsage) -> Self {
+    pub fn new(result_limit: usize, usage: SearchUsage, command_set: CommandSet) -> Self {
         Self {
             model: LauncherModel::with_usage(result_limit, usage),
             catalog_revision: None,
+            command_set,
             command_results: Vec::new(),
             command_selected: None,
             command_visible_start: 0,
@@ -244,7 +248,7 @@ impl SearchController {
             return;
         };
 
-        self.command_results = matching_commands(query);
+        self.command_results = matching_commands(query, self.command_set);
         self.command_selected =
             (self.result_limit != 0 && !self.command_results.is_empty()).then_some(0);
         self.command_visible_start = 0;

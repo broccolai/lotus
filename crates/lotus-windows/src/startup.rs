@@ -116,6 +116,7 @@ pub enum StartupMode {
     Standard,
     Development,
     Preview,
+    StandaloneShell,
 }
 
 impl StartupMode {
@@ -136,7 +137,7 @@ impl StartupMode {
     }
 
     pub const fn uses_isolated_settings(self) -> bool {
-        matches!(self, Self::Preview)
+        matches!(self, Self::Preview | Self::StandaloneShell)
     }
 
     pub const fn restart_argument(self) -> &'static str {
@@ -144,6 +145,7 @@ impl StartupMode {
             Self::Standard => "--normal-mode",
             Self::Development => "--development",
             Self::Preview => "--test-mode",
+            Self::StandaloneShell => "--standalone-shell",
         }
     }
 }
@@ -205,6 +207,8 @@ where
             select_mode(&mut mode, &mut requested_mode, StartupMode::Development)?;
         } else if argument_eq(argument, "--test-mode") {
             select_mode(&mut mode, &mut requested_mode, StartupMode::Preview)?;
+        } else if argument_eq(argument, "--standalone-shell") {
+            select_mode(&mut mode, &mut requested_mode, StartupMode::StandaloneShell)?;
         } else if argument_eq(argument, "--normal-mode") {
             select_mode(&mut mode, &mut requested_mode, StartupMode::Standard)?;
         } else if argument_eq(argument, "--restart-after") {
@@ -254,7 +258,7 @@ where
         if cleanup_update.is_some() {
             return Err(
                 StartupArgsError::NonStandardModeWithInstalledUpdateArgument {
-                    mode: mode_name(mode),
+                    mode: mode.restart_argument(),
                     argument: "--cleanup-update",
                 },
             );
@@ -262,7 +266,7 @@ where
         if post_install_health {
             return Err(
                 StartupArgsError::NonStandardModeWithInstalledUpdateArgument {
-                    mode: mode_name(mode),
+                    mode: mode.restart_argument(),
                     argument: "--post-install-health",
                 },
             );
@@ -287,21 +291,13 @@ fn select_mode(
         && previous != next
     {
         return Err(StartupArgsError::ConflictingModes {
-            first: mode_name(previous),
-            second: mode_name(next),
+            first: previous.restart_argument(),
+            second: next.restart_argument(),
         });
     }
     *mode = next;
     *requested_mode = Some(next);
     Ok(())
-}
-
-const fn mode_name(mode: StartupMode) -> &'static str {
-    match mode {
-        StartupMode::Standard => "--normal-mode",
-        StartupMode::Development => "--development",
-        StartupMode::Preview => "--test-mode",
-    }
 }
 
 fn argument_eq(argument: &OsStr, expected: &str) -> bool {

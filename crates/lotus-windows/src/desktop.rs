@@ -3,6 +3,13 @@ use windows::Win32::System::Shutdown::LockWorkStation;
 
 mod worker;
 
+/// A shell experiment must never take ownership from an existing desktop.
+/// Check both shell registration and taskbar discovery during shell startup.
+pub fn shell_present() -> bool {
+    !unsafe { windows::Win32::UI::WindowsAndMessaging::GetShellWindow() }.is_invalid()
+        || !crate::platform::windows::taskbar::taskbar_windows().is_empty()
+}
+
 #[derive(Debug, Error)]
 pub enum ShowDesktopError {
     #[error("The Show Desktop worker is unavailable")]

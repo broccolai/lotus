@@ -61,6 +61,11 @@ impl StartupEnvironment {
 pub(super) fn prepare() -> Result<Option<Launch>, AppError> {
     let startup = parse_startup_args(std::env::args_os().skip(1))?;
     let _restart_wait = wait_for_restart_source(startup.restart_after)?;
+    if startup.mode == StartupMode::StandaloneShell
+        && lotus_windows::desktop::shell_present()
+    {
+        return Err(AppError::DesktopAlreadyRunning);
+    }
     let environment = StartupEnvironment::detect(startup.mode);
     record_launch_context(environment);
 
@@ -133,7 +138,7 @@ fn record_launch_context(environment: StartupEnvironment) {
             ("development", u64::from(environment.mode.is_development())),
             (
                 "preview",
-                u64::from(environment.mode.uses_isolated_settings()),
+                u64::from(environment.mode == StartupMode::Preview),
             ),
             ("debug_build", u64::from(cfg!(debug_assertions))),
             (
@@ -292,7 +297,9 @@ fn load_settings(mode: StartupMode) -> Result<(DockSettings, SettingsStore), App
         .map(PathBuf::from)
         .ok_or(AppError::MissingLocalAppData)?;
     let live_settings_directory = local_app_data.join("Lotus");
-    let settings_directory = if mode.uses_isolated_settings() {
+    let settings_directory = if mode == StartupMode::StandaloneShell {
+        live_settings_directory.join("standalone-lab")
+    } else if mode.uses_isolated_settings() {
         let preview_directory = live_settings_directory.join("preview");
         seed_preview_settings(&live_settings_directory, &preview_directory)?;
         preview_directory
@@ -305,9 +312,14 @@ fn load_settings(mode: StartupMode) -> Result<(DockSettings, SettingsStore), App
     let settings_existed = store.settings_path().exists();
 
     if !settings_existed {
-        let shipped_defaults = decode_settings(include_str!(
+        let mut shipped_defaults = decode_settings(include_str!(
             "../../../lotus-core/assets/settings.default.json"
         ))?;
+        if mode == StartupMode::StandaloneShell {
+            // No Explorer AppBar to reserve space against a maximized app.
+            shipped_defaults.auto_hide_dock = true;
+            standalone_settings(&mut shipped_defaults);
+        }
         store.save(&shipped_defaults)?;
     }
 
@@ -336,7 +348,24 @@ fn load_settings(mode: StartupMode) -> Result<(DockSettings, SettingsStore), App
         SettingsLoadSource::CreatedDefaults | SettingsLoadSource::Existing => {}
     }
 
-    Ok((load.settings, store))
+    let mut settings = load.settings;
+    if mode == StartupMode::StandaloneShell {
+        standalone_settings(&mut settings);
+    }
+    Ok((settings, store))
+}
+
+/// The lab relies on Search as its way into Windows and has no Explorer tray.
+/// Use the same restrictions at load and Apply, including after a draft edit.
+pub(super) fn standalone_settings(settings: &mut DockSettings) {
+    settings.onboarding_version = CURRENT_ONBOARDING_VERSION;
+    settings.start_with_windows = false;
+    settings.replace_windows_taskbar = false;
+    settings.exclusive_taskbar_replacement = false;
+    settings.show_background_apps_status = false;
+    settings.show_desktop_button = false;
+    settings.search_enabled = true;
+    settings.search_open_with_windows_key = true;
 }
 
 fn seed_preview_settings(

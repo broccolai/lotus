@@ -43,7 +43,7 @@ impl NotificationBadges {
 
     /// Clear the previous snapshot on a subscription change or worker replacement.
     pub(super) fn reconcile(&mut self, settings: &DockSettings) -> bool {
-        let enabled = self.session.integrates_shell()
+        let enabled = self.session == Session::Desktop
             && settings.notification_badge_style != NotificationBadgeStyle::Off;
         if !enabled && !self.enabled {
             return false;

@@ -61,12 +61,14 @@ impl LauncherRuntime {
         usage: lotus_core::search::SearchUsage,
         usage_store: SearchUsageStore,
         icon_hydrator: LauncherIconClient,
+        commands: lotus_search::command::CommandSet,
     ) -> Self {
         Self {
             surface: LauncherSurface::new(window),
             controller: SearchController::new(
                 usize::try_from(settings.search_result_limit).unwrap_or(8),
                 usage,
+                commands,
             ),
             usage_store,
             assets: LauncherAssets::new(icon_hydrator),
@@ -369,10 +371,11 @@ impl LauncherRuntime {
 
 const fn command_icon(command: CommandId) -> DockIcon {
     let asset = match command {
+        CommandId::OpenFiles => EmbeddedIcon::FluentOpen,
         CommandId::OpenSettings => EmbeddedIcon::FluentSettings,
         CommandId::OpenVolumeMixer => EmbeddedIcon::FluentVolume,
         CommandId::OpenNotificationArea => EmbeddedIcon::FluentTray,
-        CommandId::ShowDesktop => EmbeddedIcon::FluentDesktop,
+        CommandId::ShowDesktop | CommandId::TaskManager => EmbeddedIcon::FluentDesktop,
         CommandId::LockComputer => EmbeddedIcon::FluentLock,
         CommandId::RestartComputer => EmbeddedIcon::FluentRestart,
         CommandId::ShutDownComputer => EmbeddedIcon::FluentPower,

@@ -105,31 +105,24 @@ impl ShellIntegrationError {
 
 pub struct ShellIntegration {
     taskbar_created_message: u32,
-    recovery_enabled: bool,
     active: Option<ActiveShellIntegration>,
     pending_exclusive_start: Option<PendingExclusiveStart>,
     health: ShellIntegrationHealth,
 }
 
 impl ShellIntegration {
-    pub fn new(settings: &DockSettings, dock: &DockWindow, enabled: bool) -> Self {
+    pub fn new(settings: &DockSettings, dock: &DockWindow) -> Self {
         let taskbar_created_message = register_taskbar_created_message();
         let mut integration = Self {
             taskbar_created_message,
-            recovery_enabled: enabled,
             active: None,
             pending_exclusive_start: None,
             health: ShellIntegrationHealth::Disabled,
         };
-        if enabled {
-            if let Err(error) = TaskbarStateGuard::recover_abandoned() {
-                crate::diagnostics::record_error(
-                    "shell_integration.startup_recovery",
-                    &error,
-                );
-            }
-            integration.recover(settings, dock, ShellRecoverySource::Startup);
+        if let Err(error) = TaskbarStateGuard::recover_abandoned() {
+            crate::diagnostics::record_error("shell_integration.startup_recovery", &error);
         }
+        integration.recover(settings, dock, ShellRecoverySource::Startup);
         integration
     }
 
@@ -258,7 +251,7 @@ impl ShellIntegration {
             );
         }
 
-        if !RECOVERY_QUEUED.swap(false, Ordering::AcqRel) || !self.recovery_enabled {
+        if !RECOVERY_QUEUED.swap(false, Ordering::AcqRel) {
             return None;
         }
         Some(match RECOVERY_SOURCE.swap(0, Ordering::AcqRel) {
@@ -273,11 +266,6 @@ impl ShellIntegration {
         dock: &DockWindow,
         source: ShellRecoverySource,
     ) {
-        if !self.recovery_enabled {
-            self.release_to_normal_placement(settings, dock, "disabled");
-            self.health = ShellIntegrationHealth::Disabled;
-            return;
-        }
         if self.taskbar_created_message == 0 {
             self.taskbar_created_message = register_taskbar_created_message();
         }

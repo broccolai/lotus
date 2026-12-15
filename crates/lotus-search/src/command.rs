@@ -1,6 +1,8 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandId {
     OpenSettings,
+    OpenFiles,
+    TaskManager,
     OpenVolumeMixer,
     OpenNotificationArea,
     ShowDesktop,
@@ -17,7 +19,23 @@ pub struct CommandEntry {
     keywords: &'static str,
 }
 
-const COMMANDS: [CommandEntry; 8] = [
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandSet {
+    Desktop,
+    Standalone,
+}
+
+const COMMANDS: [CommandEntry; 10] = [
+    command(
+        CommandId::OpenFiles,
+        "Open Files",
+        "file explorer home folders",
+    ),
+    command(
+        CommandId::TaskManager,
+        "Task Manager",
+        "processes run new task",
+    ),
     command(
         CommandId::OpenSettings,
         "Open Lotus Settings",
@@ -56,7 +74,7 @@ pub fn command_query(query: &str) -> Option<&str> {
     query.trim_start().strip_prefix('>').map(str::trim)
 }
 
-pub fn matching_commands(query: &str) -> Vec<CommandEntry> {
+pub fn matching_commands(query: &str, set: CommandSet) -> Vec<CommandEntry> {
     let terms = query
         .split_whitespace()
         .map(str::to_ascii_lowercase)
@@ -65,6 +83,13 @@ pub fn matching_commands(query: &str) -> Vec<CommandEntry> {
     COMMANDS
         .iter()
         .copied()
+        .filter(|entry| match entry.id {
+            CommandId::OpenNotificationArea | CommandId::ShowDesktop => {
+                set == CommandSet::Desktop
+            }
+            CommandId::OpenFiles | CommandId::TaskManager => set == CommandSet::Standalone,
+            _ => true,
+        })
         .filter(|entry| {
             let searchable =
                 format!("{} {}", entry.title, entry.keywords).to_ascii_lowercase();
