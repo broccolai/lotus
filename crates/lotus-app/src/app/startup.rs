@@ -84,7 +84,7 @@ pub(super) fn prepare() -> Result<Option<Launch>, AppError> {
         lotus_windows::diagnostics::record_error("update.cleanup_requested", &error);
     }
 
-    let Some(instance) = SingleInstance::acquire()? else {
+    let Some(instance) = SingleInstance::acquire(startup.mode)? else {
         return Ok(None);
     };
     let Some(PreparedSettings {

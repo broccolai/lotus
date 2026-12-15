@@ -1,6 +1,14 @@
 # Standalone Lotus experiment
 
-The experiment asks whether Windows can provide folder windows and system controls while Lotus runs without an Explorer desktop. It does not register a shell or change the system at sign-in. Use only a disposable Windows VM with a snapshot, an independent way to open Task Manager, and an already shell-free interactive session. A normal Windows desktop, including a default Windows Sandbox session, already has a shell.
+The experiment asks whether Windows can provide folder windows and system controls while Lotus runs without an Explorer desktop. It does not register a shell or change the system at sign-in. For full sign-in testing use a disposable Windows VM with a snapshot, an independent way to open Task Manager, and an already shell-free interactive session. A normal Windows desktop, including a default Windows Sandbox session, already has a shell.
+
+## Verified on a separate Win32 desktop
+
+On Windows 11 Pro build 26200, an alternate desktop created with CreateDesktopW had no shell or taskbar. The test launched the branch executable there with a temporary local app data directory, a test profile folder, and auto-hide disabled. The lab has a separate single-instance mutex so the installed Lotus process can stay on the ordinary desktop.
+
+Two launches produced a visible dock. Window messages addressed to the lab dock and Search invoked **> files** three times. Each opened a visible CabinetWClass window on the alternate desktop. The repeat run verified the test folder title twice and exited via **> quit**. No shell or taskbar was observed there, and the original desktop shell and taskbar handles were unchanged.
+
+This checks folder delegation within one existing Windows logon. The original Explorer session was still available. A separate desktop is not a security boundary and does not prove cold sign-in, physical keyboard routing, or behavior without any Explorer shell in the session.
 
 ## Running the experiment
 
