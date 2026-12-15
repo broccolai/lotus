@@ -74,3 +74,41 @@ impl Request {
         })
     }
 }
+
+/// `Shell_NotifyIconGetRect` asks for extent (2), then signed origin (1).
+/// This layout is the fixed-width envelope observed on Windows 11 build 26200.
+pub(super) struct GeometryQuery {
+    pub owner: HWND,
+    pub id: u32,
+    pub guid: Option<[u8; 16]>,
+    pub extent: bool,
+}
+
+impl GeometryQuery {
+    // SAFETY: packet data is borrowed only during the synchronous WM_COPYDATA.
+    pub unsafe fn read(sender: WPARAM, packet: &COPYDATASTRUCT) -> Option<Self> {
+        if packet.dwData != 3 || packet.cbData != 40 || packet.lpData.is_null() {
+            return None;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(packet.lpData.cast::<u8>(), 40) };
+        let word = |start| u32::from_le_bytes(std::array::from_fn(|i| bytes[start + i]));
+        if word(0) != SIGNATURE
+            || word(8) != 32
+            || word(12) != 0
+            || word(16) as usize != sender.0
+        {
+            return None;
+        }
+        let guid: [u8; 16] = bytes[24..40].try_into().ok()?;
+        Some(Self {
+            owner: HWND(std::ptr::with_exposed_provenance_mut(sender.0)),
+            id: word(20),
+            guid: (guid != [0; 16]).then_some(guid),
+            extent: match word(4) {
+                1 => false,
+                2 => true,
+                _ => return None,
+            },
+        })
+    }
+}

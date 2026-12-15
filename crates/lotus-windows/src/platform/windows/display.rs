@@ -138,7 +138,7 @@ pub(crate) fn secondary_displays() -> Result<Vec<Display>> {
         .collect())
 }
 
-fn all_displays() -> Result<Vec<Display>> {
+pub(crate) fn all_displays() -> Result<Vec<Display>> {
     let mut displays = Vec::new();
     unsafe {
         EnumDisplayMonitors(

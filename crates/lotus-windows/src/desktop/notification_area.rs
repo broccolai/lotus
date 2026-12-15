@@ -211,6 +211,16 @@ unsafe extern "system" fn receive(
             let packet = unsafe {
                 &*std::ptr::with_exposed_provenance::<COPYDATASTRUCT>(l.0.cast_unsigned())
             };
+            if packet.dwData == 3 {
+                let result =
+                    unsafe { wire::GeometryQuery::read(w, packet) }.and_then(|query| {
+                        unsafe { state.as_ref() }?
+                            .try_borrow()
+                            .ok()?
+                            .geometry(&query)
+                    });
+                return LRESULT(result.unwrap_or_default());
+            }
             let accepted = unsafe { state.as_ref() }
                 .and_then(|cell| cell.try_borrow_mut().ok())
                 .is_some_and(|mut registry| {

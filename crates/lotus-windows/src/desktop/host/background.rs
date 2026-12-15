@@ -1,17 +1,19 @@
+mod wallpaper;
+use wallpaper::Wallpaper;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, PaintDesktop,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CREATESTRUCTW, CreatePopupMenu, DefWindowProcW, DestroyMenu,
-    GWLP_USERDATA, GetSystemMetrics, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, MF_SEPARATOR,
-    MF_STRING, PostMessageW, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetTimer, SetWindowLongPtrW, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE,
-    WM_ENDSESSION, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CREATESTRUCTW, DefWindowProcW, DestroyMenu, GWLP_USERDATA, GetSystemMetrics,
+    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassW,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetTimer,
+    SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_ERASEBKGND, WM_MOUSEACTIVATE,
+    WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
-use windows::core::{Error, w};
+use windows::core::Error;
 
 use super::{CLASS, RESTART};
 use crate::NativeError;
@@ -36,7 +38,7 @@ pub enum Action {
 }
 
 pub struct DesktopHost {
-    window: NativeWindow<()>,
+    window: NativeWindow<Wallpaper>,
     rehearsal: bool,
 }
 
@@ -64,9 +66,11 @@ impl DesktopHost {
             owner: None,
         };
         // SAFETY: procedure retains only the creation pointer until WM_NCDESTROY.
-        let window = unsafe { NativeWindow::create(instance, CLASS, spec, Box::new(()))? };
+        let window =
+            unsafe { NativeWindow::create(instance, CLASS, spec, Box::default())? };
         let host = Self { window, rehearsal };
         host.place()?;
+
         if unsafe { SetTimer(Some(host.window.hwnd()), 1, 1000, None) } == 0 {
             return Err(Error::from_thread().into());
         }
@@ -95,19 +99,38 @@ impl DesktopHost {
             };
             if message.target_window() == Some(self.window.handle()) {
                 match message.id() {
-                    WM_TIMER if message.parameter() == 1 => return Ok(Action::Tick),
+                    WM_TIMER if message.parameter() == 1 => {
+                        if self.window.state().poll() {
+                            let _ = unsafe {
+                                InvalidateRect(Some(self.window.hwnd()), None, false)
+                            };
+                        }
+                        return Ok(Action::Tick);
+                    }
                     RESTART => {
                         return Ok(Action::RestartSettings(
                             u32::try_from(message.parameter()).unwrap_or_default(),
                         ));
                     }
                     RETURN => return Ok(Action::Return),
+                    super::menu::SELECT => {
+                        if let Some(action) = super::menu::action(
+                            i32::try_from(message.parameter()).unwrap_or_default(),
+                        ) {
+                            return Ok(action);
+                        }
+                        continue;
+                    }
+                    super::menu::FALLBACK => {
+                        if let Some(action) =
+                            self.recovery(super::menu::point(message.parameter()))
+                        {
+                            return Ok(action);
+                        }
+                        continue;
+                    }
                     OPEN_MENU => {
-                        let bytes = message.parameter().to_le_bytes();
-                        let point = (
-                            i32::from(i16::from_le_bytes([bytes[0], bytes[1]])),
-                            i32::from(i16::from_le_bytes([bytes[2], bytes[3]])),
-                        );
+                        let point = super::menu::point(message.parameter());
                         if let Some(action) = self.menu(point) {
                             return Ok(action);
                         }
@@ -115,6 +138,10 @@ impl DesktopHost {
                     }
                     REPOSITION => {
                         let _ = self.place();
+                        self.window.state().reset();
+                        let _ = unsafe {
+                            InvalidateRect(Some(self.window.hwnd()), None, false)
+                        };
                     }
                     _ => {}
                 }
@@ -124,19 +151,17 @@ impl DesktopHost {
     }
 
     fn menu(&self, point: (i32, i32)) -> Option<Action> {
-        let exit = if self.rehearsal {
-            w!("End rehearsal")
-        } else {
-            w!("Return to Windows")
-        };
-        // This short-lived native menu must be usable even if the GPU or dock failed.
+        // A broken shell extension must never block desktop recovery.
+        if !super::menu::recovery_requested() && super::menu::launch(point, self.rehearsal)
+        {
+            return None;
+        }
+        self.recovery(point)
+    }
+
+    fn recovery(&self, point: (i32, i32)) -> Option<Action> {
         unsafe {
-            let menu = CreatePopupMenu().ok()?;
-            let _ = AppendMenuW(menu, MF_STRING, 1, w!("Open Files"));
-            let _ = AppendMenuW(menu, MF_STRING, 2, w!("Task Manager"));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, 3, w!("Restart Lotus"));
-            let _ = AppendMenuW(menu, MF_STRING, 4, exit);
+            let menu = super::menu::recovery(self.rehearsal).ok()?;
             let choice = TrackPopupMenu(
                 menu,
                 TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -147,13 +172,7 @@ impl DesktopHost {
                 None,
             );
             let _ = DestroyMenu(menu);
-            match choice.0 {
-                1 => Some(Action::Files),
-                2 => Some(Action::TaskManager),
-                3 => Some(Action::Restart),
-                4 => Some(Action::Return),
-                _ => None,
-            }
+            super::menu::action(choice.0)
         }
     }
 }
@@ -189,7 +208,16 @@ unsafe extern "system" fn procedure(
             let mut paint = PAINTSTRUCT::default();
             unsafe {
                 let dc = BeginPaint(hwnd, &raw mut paint);
-                let _ = PaintDesktop(dc);
+                let address = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+                // NativeWindow keeps this pointer valid until WM_NCDESTROY.
+                let wallpaper =
+                    std::ptr::with_exposed_provenance::<Wallpaper>(address.cast_unsigned())
+                        .as_ref();
+                if let Some(wallpaper) = wallpaper {
+                    wallpaper.paint(dc);
+                } else {
+                    let _ = PaintDesktop(dc);
+                }
                 let _ = EndPaint(hwnd, &raw const paint);
             }
             return LRESULT(0);
@@ -206,7 +234,11 @@ unsafe extern "system" fn procedure(
             return LRESULT(0);
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
-            if message == WM_DISPLAYCHANGE {
+            if message == WM_DISPLAYCHANGE
+                || w.0
+                    == windows::Win32::UI::WindowsAndMessaging::SPI_SETDESKWALLPAPER.0
+                        as usize
+            {
                 let _ =
                     unsafe { PostMessageW(Some(hwnd), REPOSITION, WPARAM(0), LPARAM(0)) };
             }

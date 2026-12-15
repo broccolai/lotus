@@ -90,6 +90,15 @@ impl PressedKeys {
         self.is_down(key::LEFT_ALT) || self.is_down(key::RIGHT_ALT)
     }
 
+    /// True only for a new single-key chord with one Windows key.
+    pub fn windows_chord(self, event: KeyEvent) -> bool {
+        if event.transition != Transition::Down || self.is_down(event.key) {
+            return false;
+        }
+        self.is_down(key::LEFT_WINDOWS) != self.is_down(key::RIGHT_WINDOWS)
+            && !self.any_non_windows_down()
+    }
+
     fn any_non_windows_down(&self) -> bool {
         self.0
             .iter()

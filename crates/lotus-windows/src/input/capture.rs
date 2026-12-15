@@ -38,6 +38,7 @@ thread_local! {
 }
 
 pub(super) struct HookState {
+    standalone: bool,
     pub(super) sequence: InputSequence,
     pub(super) sender: mpsc::SyncSender<InputAction>,
     pub(super) shared: Arc<Shared>,
@@ -99,6 +100,9 @@ pub(super) fn input_thread(
     let initial_pressed = pressed_keys();
     HOOK_STATE.with(|slot| {
         *slot.borrow_mut() = Some(HookState {
+            standalone: std::env::args_os().any(|arg| arg == "--standalone-shell")
+                && crate::desktop::host::Supervisor::inherited()
+                    .is_some_and(|s| s.active_sign_in()),
             sequence: InputSequence::new(config, initial_pressed),
             sender,
             shared: Arc::clone(shared),
@@ -280,10 +284,19 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
 
         let readiness =
             InputReadiness::from_bits(state.shared.readiness.load(Ordering::Acquire));
+        let shortcut =
+            state.standalone && state.sequence.pressed_keys().windows_chord(event);
         let (decision, win_disqualified) =
             state
                 .sequence
                 .transition(event, readiness.search, readiness.switcher);
+        // Always advance the bare-Windows-key state before handling the chord.
+        if shortcut
+            && matches!(decision, HookDecision::Pass)
+            && crate::desktop::post_shortcut(state.ui_thread, key)
+        {
+            return HookOutcome::Suppress;
+        }
         if win_disqualified {
             METRICS.record_input_win_sequence_disqualified();
         }

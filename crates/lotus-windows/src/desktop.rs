@@ -5,8 +5,13 @@ pub mod host;
 mod notification_area;
 mod standalone;
 pub use notification_area::NotificationArea;
+mod tiling;
+pub(crate) use tiling::post_shortcut;
+pub use tiling::{DesktopAction, Tiling};
+mod work_area;
 mod worker;
 pub use standalone::StandaloneDesktop;
+pub use work_area::WorkAreas;
 
 /// A shell experiment must never take ownership from an existing desktop.
 /// Check both shell registration and taskbar discovery during shell startup.

@@ -1,9 +1,12 @@
 //! The standalone desktop stays responsive independently of the dock process.
 mod background;
-
+mod menu;
+mod startup;
 use std::path::Path;
 
 pub use background::{Action, DesktopHost};
+pub use menu::show_desktop_menu;
+pub use startup::launch_startup_apps;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetPropW, GetSystemMetrics, GetWindowThreadProcessId,
@@ -90,6 +93,10 @@ impl Supervisor {
         }
         self.last_check = Some(std::time::Instant::now());
         self.window().is_none()
+    }
+
+    pub fn active_sign_in(&self) -> bool {
+        self.sign_in && self.window().is_some() && !desktop_present()
     }
 
     pub fn needs_recovery(&self) -> bool {

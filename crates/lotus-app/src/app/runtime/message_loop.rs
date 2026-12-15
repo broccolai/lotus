@@ -40,6 +40,10 @@ pub(crate) fn run_message_loop(
     auxiliary: &mut ModuleHost,
 ) -> Result<(), AppError> {
     MessageLoop {
+        tiling: runtime
+            .integration
+            .owns_work_area()
+            .then(lotus_windows::desktop::Tiling::new),
         supervisor: (runtime.session == crate::app::Session::Standalone)
             .then(lotus_windows::desktop::host::Supervisor::inherited)
             .flatten(),
@@ -73,6 +77,7 @@ pub(crate) fn flush_frame(
 }
 
 struct MessageLoop<'a, 'runtime> {
+    tiling: Option<lotus_windows::desktop::Tiling>,
     supervisor: Option<lotus_windows::desktop::host::Supervisor>,
     heartbeat: UiHeartbeatTimer,
     auto_hide_transition: bool,
@@ -206,6 +211,25 @@ impl MessageLoop<'_, '_> {
             && self.auxiliary.runtime_capabilities_ready()
     }
 
+    fn handle_desktop_shortcut(&mut self, message: &NativeMessage) -> bool {
+        if let Some(tiling) = self.tiling.as_mut()
+            && let Some(action) = tiling.handle(message, self.window_tracker)
+        {
+            use lotus_windows::desktop::DesktopAction;
+            let owner = self.primary_dock.window().handle();
+            match action {
+                DesktopAction::ShowDesktop => self.auxiliary.toggle_desktop(owner),
+                DesktopAction::Files => {
+                    use crate::app::system_actions::{SystemAction, execute_system_action};
+                    execute_system_action(SystemAction::OpenFiles, owner);
+                }
+                DesktopAction::Arranged => {}
+            }
+            return true;
+        }
+        false
+    }
+
     fn process_message(
         &mut self,
         message: &NativeMessage,
@@ -217,6 +241,9 @@ impl MessageLoop<'_, '_> {
             self.continuation_queued = false;
         }
         self.refresh_tracked_windows(timing)?;
+        if self.handle_desktop_shortcut(message) {
+            return Ok(());
+        }
 
         let recovery_started = std::time::Instant::now();
         if self.handle_graphics_recovery_wake(message)? {
@@ -331,6 +358,9 @@ impl MessageLoop<'_, '_> {
             lotus_windows::interaction::request_exit(0);
             return Ok(());
         }
+        if let Some(tiling) = self.tiling.as_mut() {
+            tiling.finish_restore();
+        }
         crate::app::shell_launch::poll(self.primary_dock.window().handle(), self.auxiliary);
         crate::app::activation::poll_close_failures(self.primary_dock.window().handle());
         let auto_hide_changed = self.sync_auto_hide()?;
@@ -366,7 +396,9 @@ impl MessageLoop<'_, '_> {
         let enabled = self.runtime.session.auto_hide(self.dock_model.settings());
         self.maximized.refresh(
             self.window_tracker,
-            !enabled && self.runtime.session == crate::app::Session::Standalone,
+            !enabled
+                && self.runtime.session == crate::app::Session::Standalone
+                && !self.runtime.integration.owns_work_area(),
         );
         let auto_hide_changed = self.auto_hide.sync(
             self.primary_dock,

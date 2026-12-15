@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER,
 };
 
-use super::wire::Request;
+use super::wire::{GeometryQuery, Request};
 use super::{Item, on_current_desktop};
 use crate::native_icon::raster::{OwnedIcon, copy_icon, rasterize_icon};
 
@@ -35,6 +35,7 @@ struct Registration {
     hidden: bool,
     title: String,
     icon: Option<OwnedIcon>,
+    anchor: std::cell::Cell<Option<(POINT, u32)>>,
 }
 
 impl Registry {
@@ -70,9 +71,18 @@ impl Registry {
                 x: i32::try_from(origin.x).unwrap_or_default(),
                 y: i32::try_from(origin.y).unwrap_or_default(),
             };
-            let _ = unsafe {
+            if unsafe {
                 windows::Win32::Graphics::Gdi::ClientToScreen(popup.raw(), &raw mut point)
-            };
+            }
+            .as_bool()
+            {
+                // Preserve the drawn icon, not the mouse location. The popup closes
+                // before the app can query its geometry on its own message loop.
+                let dpi =
+                    unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(popup.raw()) };
+                let edge = (20 * dpi + 48) / 96;
+                entry.anchor.set(Some((point, edge)));
+            }
             if matches!(gesture, TrayGesture::Click | TrayGesture::RightClick) {
                 let mut cursor = POINT::default();
                 if unsafe { GetCursorPos(&raw mut cursor) }.is_ok() {
@@ -81,6 +91,26 @@ impl Registry {
             }
             entry.invoke(gesture, point);
         }
+    }
+
+    pub(super) fn geometry(&self, query: &GeometryQuery) -> Option<isize> {
+        let entry = self.entries.iter().find(|entry| {
+            if query.guid.is_some() {
+                entry.guid == query.guid
+            } else {
+                entry.guid.is_none() && entry.owner == query.owner && entry.id == query.id
+            }
+        })?;
+        if entry.hidden || !entry.live() {
+            return None;
+        }
+        let (point, edge) = entry.anchor.get()?;
+        let packed = if query.extent {
+            edge | (edge << 16)
+        } else {
+            (point.x.cast_unsigned() & 0xffff) | (point.y.cast_unsigned() << 16)
+        };
+        Some(packed.cast_signed() as isize)
     }
 
     pub(super) fn apply(&mut self, request: Request) -> bool {
@@ -119,6 +149,7 @@ impl Registry {
                     hidden: false,
                     title: String::new(),
                     icon: None,
+                    anchor: std::cell::Cell::default(),
                 };
                 item.update(request);
                 self.entries.push(item);

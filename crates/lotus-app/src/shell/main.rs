@@ -32,6 +32,7 @@ fn run() -> Result<()> {
         return Err("Expected a single shell command".into());
     }
     let rehearsal = match argument.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--desktop-menu") => return host::show_desktop_menu(),
         Some("--rehearse") => true,
         Some("--recover") if host::selected_by_policy(&executable) && !host::running() => {
             return return_to_windows();

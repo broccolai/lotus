@@ -239,7 +239,7 @@ fn discover_entries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<Application
         .collect()
 }
 
-fn known_folder(folder: &GUID) -> Option<PathBuf> {
+pub(crate) fn known_folder(folder: &GUID) -> Option<PathBuf> {
     let path = unsafe { SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None) }.ok()?;
     let path = CoTaskMemPath(path);
     unsafe { path.0.to_string() }.ok().map(PathBuf::from)

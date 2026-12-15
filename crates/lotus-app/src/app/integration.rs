@@ -58,6 +58,7 @@ impl IntegrationRecoverySource {
 
 pub(super) struct IntegrationRecovery {
     explorer: Option<ShellIntegration>,
+    work_areas: Option<lotus_windows::desktop::WorkAreas>,
     lifecycle: SystemLifecycleObserver,
     shell_effects_allowed: bool,
     last_maintenance: Option<Instant>,
@@ -78,12 +79,19 @@ impl IntegrationRecovery {
         session: Session,
     ) -> Self {
         Self {
+            work_areas: (session == Session::Standalone)
+                .then(|| lotus_windows::desktop::WorkAreas::acquire(settings, dock))
+                .flatten(),
             explorer: (session == Session::Desktop)
                 .then(|| ShellIntegration::new(settings, dock)),
             lifecycle: SystemLifecycleObserver::register(dock.handle()),
             shell_effects_allowed: session.integrates_shell(),
             last_maintenance: None,
         }
+    }
+
+    pub(super) const fn owns_work_area(&self) -> bool {
+        self.work_areas.is_some()
     }
 
     pub(super) const fn shell_effects_allowed(&self) -> bool {
@@ -247,6 +255,9 @@ impl IntegrationRecovery {
                 "integration.primary_placement_failed",
                 &error,
             );
+        }
+        if let Some(areas) = self.work_areas.as_mut() {
+            areas.sync(context.dock_model.settings(), context.primary_dock.window());
         }
         let tray_health = if let Some(explorer) = self.explorer.as_mut() {
             explorer.recover(

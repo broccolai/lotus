@@ -22,6 +22,10 @@ impl NativeMessage {
         self.0.wParam.0
     }
 
+    pub(crate) const fn data(&self) -> isize {
+        self.0.lParam.0
+    }
+
     pub const fn is_thread_message(&self) -> bool {
         self.0.hwnd.0.is_null()
     }

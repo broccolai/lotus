@@ -2,7 +2,7 @@
 
 Lotus can run a dock, notification area and wallpaper on a desktop without an Explorer taskbar. Windows still handles window creation, sizing, composition and ordinary app activation. The standalone dock delegates folder windows to Windows. The ordinary Explorer-backed installation remains the default.
 
-**Status:** tested on an inactive Win32 desktop inside an existing logon. Cold sign-in and recovery to Explorer under a custom shell policy have **not** been proved. No Lotus installer, settings action or launcher command writes a shell policy. Do not replace the daily shell on the strength of a rehearsal.
+**Status.** A Windows 11 Pro sign-in on build 26200 started the standalone supervisor and dock without an Explorer desktop. That first trial exposed wallpaper, startup, tray and window placement gaps. The updated dock was exercised in the same session. The revised supervisor still needs a fresh sign-in, including verification of startup and return to Explorer. No Lotus installer, settings action or launcher command writes a shell policy.
 
 ## Supervised rehearsal
 
@@ -10,13 +10,25 @@ Build with `cargo build --locked -p lotus-app -p lotus-settings-window`. Keep `l
 
     .\lotus-shell.exe --rehearse
 
-This refuses an existing desktop shell or even a hidden taskbar. It will never start Explorer as a recovery action. Right-click the wallpaper for **Open Files**, **Task Manager**, **Restart Lotus** or **End rehearsal**. From another process on that desktop, `lotus-shell.exe --return` asks the host to stop. The direct `lotus.exe --standalone-shell` path is still useful for dock-only debugging and has no wallpaper or supervisor.
+This refuses an existing desktop shell or even a hidden taskbar. It will never start Explorer as a recovery action. Right-click the wallpaper and open **Lotus** for **Open Files**, **Task Manager**, **Restart Lotus** or **End rehearsal**. From another process on that desktop, `lotus-shell.exe --return` asks the host to stop. The direct `lotus.exe --standalone-shell` path is still useful for dock-only debugging and has no wallpaper or supervisor.
 
-The host uses Windows PaintDesktop over the virtual monitor bounds. It stays separate from the dock and its GPU resources. The dock publishes readiness after its first frame. The host checks that window and its owning process once per second while the menu is closed. It allows 30 missed checks during startup or 20 consecutive misses after readiness. A requested stop gets five seconds before forced termination of that child only. Two retries are allowed. After 120 consecutive healthy checks, the failure count resets. An intentional quit ends the session. A settings restart goes through the same host and reopens Settings. A competing desktop or taskbar causes Lotus to yield.
+The host spans the virtual monitor bounds. Windows can report success from PaintDesktop while painting solid black. On first paint and after a display or wallpaper change, the host checks samples on each display. If the surface is flat or drawing failed, a worker decodes the configured local image and produces a centered Fill crop per display size. Matching displays share a buffer. The fallback currently supports one static image, without independent per-monitor images, other fit modes or live wallpaper providers.
+
+The desktop menu uses the shell desktop folder's IContextMenu in a separate process. Folder background actions and installed extensions come from Windows. The host does not provide an Explorer icon view. Hold **Ctrl** while right-clicking to open the direct recovery menu without loading extensions.
+
+The supervisor monitors the dock. The dock publishes readiness after its first frame. The host checks that window and its owning process once per second while the menu is closed. It allows 30 missed checks during startup or 20 consecutive misses after readiness. A requested stop gets five seconds before forced termination of that child only. Two retries are allowed. After 120 consecutive healthy checks, the failure count resets. An intentional quit ends the session. A settings restart goes through the same host and reopens Settings. A competing desktop or taskbar causes Lotus to yield.
 
 The dock checks for loss of its own supervisor. If it disappears, the dock exits and releases the notification area. In a sign-in trial only, it asks the policy-selected launcher to recover Windows. This depends on the dock still processing messages. Keep a separate recovery path for loss of both processes.
 
-The lab uses `%LOCALAPPDATA%\Lotus\standalone-lab` for settings and search history. Updates, login registration, the Explorer guardian, badge reader and AppBar reservations stay off. Edge reveal is the default. With auto-hide turned off, a tracked maximized window temporarily enables edge reveal on its own monitor. Lotus never changes the shared Windows work area or resizes application windows. This does not reserve room for every snapped or custom borderless window.
+The lab uses %LOCALAPPDATA%\Lotus\standalone-lab for settings and search history. Updates, login registration, the Explorer guardian, badge reader and AppBar reservations stay off. Rehearsals share an existing logon's work area and use edge reveal on maximized displays.
+
+## Real sign-in behavior
+
+Only the supervised sign-in dock reserves space. When auto-hide is off, Lotus uses the existing AppBar geometry to set a session-only Windows work area on displays with a dock. It releases its reservation when auto-hide is enabled or the dock exits normally, provided the work area still matches. A real fullscreen application remains distinct from a maximized window. Edge dragging supports halves and corners. Windows-key arrows tile, maximize, restore and minimize eligible foreground windows. Win+D and Win+E use the existing Show Desktop and Files actions. These are basic window placements. The Windows 11 hover picker, snap groups and the suggested second window are outside this implementation.
+
+The supervisor reads Windows startup selections once after a responsive dock, never during rehearsal or on dock restarts. It reads Run registrations for the current user and machine, the machine's 32-bit Run view, and shortcuts or executables in the user and common Startup folders. It consults StartupApproved, skips disabled and unknown explicit states and excludes the ordinary Lotus executable. StartupApproved is an implementation detail. Missing entries are treated as ordinary registrations. Only local absolute EXE commands are accepted from Run. No startup preferences are written. RunOnce, packaged startup tasks and policy-specific startup processing are not replayed.
+
+The trial's startup discovery dry run selected six ordinary entries and omitted the disabled programs and ordinary Lotus. Actual launches still need sign-in verification. Do not infer startup coverage from a process already running.
 
 ## Sign-in trial contract
 
@@ -25,7 +37,7 @@ The separate sign-in path requires the [per-user Custom User Interface policy](h
 - From an existing Explorer desktop, `lotus-shell.exe --arm-once` checks the policy and both companion files. It creates `next-sign-in` in the lab directory for this executable only. Check the process exit code. Zero means success.
 - `lotus-shell.exe --cancel` removes that permission. It does not change policy.
 - At sign-in the launcher consumes permission **before** starting the dock. Missing, mismatched, undeletable or hour-old permission means it should start Windows instead. When Lotus exits or exhausts its retries, the launcher attempts to start the system Explorer and checks for a registered desktop for up to ten seconds. It requests Task Manager if the desktop fails to appear. It skips recovery during sign-out.
-- To leave a running trial, choose **Return to Windows** on the wallpaper or run `lotus-shell.exe --return`. If both Lotus processes are unavailable, use Ctrl+Shift+Esc or Ctrl+Alt+Delete to reach Task Manager and restore the previous policy through the independent recovery path. A folder window alone is not proof that the Windows shell is back.
+- To leave a running trial, choose **Lotus ? Return to Windows** on the wallpaper or run `lotus-shell.exe --return`. If both Lotus processes are unavailable, use Ctrl+Shift+Esc or Ctrl+Alt+Delete to reach Task Manager and restore the previous policy through the independent recovery path. A folder window alone is not proof that the Windows shell is back.
 
 **The policy persists.** One use applies to the permission file only. Restore the previous policy and verify a normal sign-in before moving, deleting or updating the launcher. If Windows cannot start the launcher, its fallback cannot run.
 
@@ -47,7 +59,7 @@ The standalone session owns one invisible, zero-size `Shell_TrayWnd` named `Lotu
 
 Use **> tray** or the background apps control. Both open the same Lotus popup. The list is a snapshot taken when opened. Closed, hidden and replaced registrations cannot receive a stale row action. The registry owns copies of icon handles, rasterizes visible icons on demand and caps storage at 256 registrations. No file paths, balloon contents or icon history are stored. A desktop-local TaskbarCreated announcement lets already-running apps register again.
 
-The private Shell32 envelope was observed on this Windows build. Only the validated 1,484-byte layout is accepted. Unsupported messages and sizes are rejected. This is not a complete Explorer tray implementation. Balloon notifications, hover events, double-click gestures, icon rectangle queries, elevated clients and other Windows builds remain unverified or unsupported. The receiver does not relax Windows message filtering.
+The private Shell32 envelope was observed on this Windows build. Registration uses the validated 1,484-byte layout. Geometry uses a separate 40-byte request. Unsupported messages and sizes are rejected. This is not a complete Explorer tray implementation. Balloon notifications, hover events, double-click gestures, elevated clients and other Windows builds remain unverified or unsupported. The receiver does not relax Windows message filtering.
 
 Disposable client windows used the actual Shell32 API on the alternate desktop. Checks covered startup re-registration, add, duplicate rejection, modify, hide, show, delete, version negotiation, two GUIDs with the same numeric ID, keyboard selection beyond the first six rows, pointer and context callbacks, stale selection and process-window cleanup. With the receiver active, two more folder opens produced File Explorer windows and no registered shell. The Lotus settings companion also opened and closed, then the tray still accepted input.
 
@@ -58,7 +70,7 @@ Right-click checks sent mouse messages to the Lotus row and inspected the client
 - **Steam** opened a 189 by 456 SDL popup in two runs. Steam's web helper launch log confirmed both popup owner process IDs. No Steam menu item was invoked. The client was shut down separately after each run.
 - **Notepad++ 8.9.4 portable** opened its own tray menu. Selecting Activate restored the editor.
 - **AutoHotkey 2.0.19**, both 32-bit and 64-bit, opened its standard menu for an idle script. Selecting Open showed the script window.
-- **Electron 40.10.2** delivered the raw right-click event to a disposable client. Its built-in context menu did not appear. The inactive desktop reported no foreground window and Windows denied the foreground grant. This still needs an interactive desktop check. Discord Phoenix was not tested.
+- **Electron 40.10.2** delivered the raw right-click event to a disposable client. Its built-in context menu did not appear. The inactive desktop reported no foreground window and Windows denied the foreground grant. This still needs an interactive desktop check. Discord Phoenix was tested separately during the real sign-in. Its Rust tray client requires a successful Shell_NotifyIconGetRect before opening the menu. The receiver now returns the last invoked icon's screen origin and size in response to the observed two-part geometry query. Before first invocation, or for removed or hidden entries, no anchor is available. Live verification found a ten-item native menu owned by Phoenix. No menu command was selected.
 
 Lotus asks Windows to let only the selected icon's live owner take foreground focus while the Lotus popup is still active. A denied grant does not suppress the callback. This does not bypass Windows focus policy.
 
@@ -66,7 +78,7 @@ Lotus asks Windows to let only the selected icon's live owner take foreground fo
 
 The supervised rehearsal handled a frozen dock UI thread, two successive crashes and a bounded stop at the third failure. A disposable tray client registered again after replacement. Killing the supervisor caused the dock to exit and release its receiver. The external return command also worked with the desktop menu open. A simulated foreign taskbar caused a clean exit without closing the foreign window. A missing dock executable ended rehearsal without launching a desktop.
 
-A maximized fixture on the primary monitor temporarily hid the dock. On the portrait monitor with replicas enabled, only the portrait dock hid. Restore and minimize returned the docks to their prior bounds. The host spanned the measured virtual screen. These checks used window messages and bounds, without physical keyboard or pointer input or visual inspection of wallpaper pixels.
+In the shared-work-area rehearsal a maximized fixture on the primary monitor temporarily hid the dock. On the portrait monitor with replicas enabled, only the portrait dock hid. Restore and minimize returned the docks to their prior bounds. The host spanned the measured virtual screen. These checks used window messages and bounds, without physical keyboard or pointer input or visual inspection of wallpaper pixels.
 
 A disposable launcher harness used real temporary permission files with simulated policy, desktop and process-launch responses. It checked arming, cancellation, expiry, path mismatch, consumption, failure fallback, shutdown and the Task Manager decision. It cannot establish what Windows actually does at sign-in.
 
@@ -74,8 +86,10 @@ A disposable launcher harness used real temporary permission files with simulate
 
 Run `scripts/diagnostics/observe-desktop-shell.ps1 -Seconds 60` from a second console on the same desktop. Expect zero shell windows and Windows taskbars, one Lotus desktop host and one Lotus tray receiver in a supervised rehearsal. The observer samples every 250 ms and can miss short transitions.
 
-Use **> files** and the wallpaper menu to open the profile folder. Check navigation, context menus and file dialogs, then close and repeat. A new tab may reuse a window. Verify that the shell and taskbar stay absent. On exit the host and receiver counts should both return to zero.
+Use **> files** and the **Lotus** wallpaper submenu to open the profile folder. Check navigation, context menus and file dialogs, then close and repeat. A new tab may reuse a window. Verify that the shell and taskbar stay absent. On exit the host and receiver counts should both return to zero.
 
 ## Remaining interactive checks
 
-Verify cold sign-in, startup applications, actual Explorer recovery, wallpaper appearance, physical Windows-key and Alt+Tab routing, foreground-sensitive tray menus, edge reveal, fullscreen games, display changes, sleep and resume. Test Task Manager, the mixer, network and time settings in that session. Lotus does not host desktop icons, emulate Start or the calendar flyout, or replay Windows startup entries. The standalone settings UI omits Explorer-dependent and sign-in controls. Keep ordinary desktop integration until the real session tests pass.
+On the sign-in desktop, maximized Zen occupied the 2560 ? 1376 work area above the 64-pixel dock strip. A disposable window verified keyboard halves, quarter, restore, maximize-to-half placement and mouse edge snapping. In a separate host rehearsal, wallpaper pixels were present on all three monitors before and after refresh. Windows supplied the desktop menu entries and the recovery submenu was available.
+
+Still verify fresh sign-in with the new supervisor, real startup launches, return to Explorer, physical Alt+Tab routing, fullscreen games, monitor hot-plug, sleep and resume. Test the mixer, network and time settings in that session. Keep ordinary desktop integration available.

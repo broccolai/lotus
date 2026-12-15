@@ -111,6 +111,7 @@ pub(super) fn run(executable: &Path, rehearsal: bool) -> Result<End> {
     let background = DesktopHost::create(rehearsal)?;
     let mut dock = Dock::start(executable, false, rehearsal)?;
     let mut failures = 0;
+    let mut startup_pending = !rehearsal;
     loop {
         let action = background.next_action()?;
         if host::ending_session() || matches!(action, Action::SignOut) {
@@ -151,6 +152,10 @@ pub(super) fn run(executable: &Path, rehearsal: bool) -> Result<End> {
                         return Ok(End::Return);
                     }
                 } else if !dock.stalled() {
+                    if startup_pending && dock.ready && dock.misses == 0 {
+                        startup_pending = false;
+                        host::launch_startup_apps();
+                    }
                     if dock.healthy >= STABLE_PROBES {
                         failures = 0;
                     }
