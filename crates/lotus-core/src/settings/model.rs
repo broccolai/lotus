@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, HashSet};
 
+use lotus_framework_core::typography::FAMILY;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::{SearchOptions, TaskbarOptions};
 use crate::application::{
     ApplicationIdentity, ApplicationMatchStrength, is_reliable_application_identity,
     is_shared_host_executable,
@@ -23,6 +25,18 @@ pub enum NotificationBadgeStyle {
     Count,
 }
 
+impl NotificationBadgeStyle {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Dot, Self::Count];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Dot => "Dot",
+            Self::Count => "Number",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WindowPickerStyle {
@@ -39,6 +53,17 @@ pub enum UpdateChannel {
     Alpha,
 }
 
+impl UpdateChannel {
+    pub const ALL: [Self; 2] = [Self::Stable, Self::Alpha];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "Stable",
+            Self::Alpha => "Alpha",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DockZone {
@@ -52,11 +77,20 @@ impl DockZone {
     pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
 }
 
+impl std::fmt::Display for DockZone {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Left => "Left",
+            Self::Center => "Center",
+            Self::Right => "Right",
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum InterfaceFont {
     #[default]
-    Segoe,
-    Fraunces,
+    InstrumentSans,
     System(String),
 }
 
@@ -64,15 +98,18 @@ impl InterfaceFont {
     #[must_use]
     pub fn system(name: &str) -> Self {
         let name = name.trim();
-        if !is_valid_font_family(name) {
-            return Self::Segoe;
-        }
-        if name.eq_ignore_ascii_case("segoe")
-            || name.eq_ignore_ascii_case("Segoe UI Variable Text")
+        if !is_valid_font_family(name)
+            || [
+                FAMILY,
+                "instrumentSans",
+                "segoe",
+                "Segoe UI Variable Text",
+                "Fraunces",
+            ]
+            .iter()
+            .any(|family| name.eq_ignore_ascii_case(family))
         {
-            Self::Segoe
-        } else if name.eq_ignore_ascii_case("fraunces") {
-            Self::Fraunces
+            Self::InstrumentSans
         } else {
             Self::System(name.to_owned())
         }
@@ -81,8 +118,7 @@ impl InterfaceFont {
     #[must_use]
     pub fn label(&self) -> &str {
         match self {
-            Self::Segoe => "Segoe UI Variable Text",
-            Self::Fraunces => "Fraunces",
+            Self::InstrumentSans => FAMILY,
             Self::System(name) => name,
         }
     }
@@ -94,8 +130,7 @@ impl Serialize for InterfaceFont {
         S: serde::Serializer,
     {
         match self {
-            Self::Segoe => serializer.serialize_str("segoe"),
-            Self::Fraunces => serializer.serialize_str("fraunces"),
+            Self::InstrumentSans => serializer.serialize_str("instrumentSans"),
             Self::System(name) => serializer.serialize_str(name),
         }
     }
@@ -107,7 +142,7 @@ impl<'de> Deserialize<'de> for InterfaceFont {
         D: serde::Deserializer<'de>,
     {
         let value = Value::deserialize(deserializer)?;
-        Ok(value.as_str().map_or(Self::Segoe, Self::system))
+        Ok(value.as_str().map_or_else(Self::default, Self::system))
     }
 }
 
@@ -197,7 +232,7 @@ impl Default for DockSettings {
             background_color: "#11141A".into(),
             accent_color: "#F5A5A5".into(),
             foreground_color: "#F7F8FB".into(),
-            interface_font: InterfaceFont::Segoe,
+            interface_font: InterfaceFont::default(),
             mascot_image_path: None,
             show_app_dock: true,
             show_unpinned_running_apps: true,
@@ -269,14 +304,18 @@ impl DockSettings {
     }
 
     fn normalize_dimensions(&mut self) {
-        self.icon_size = self.icon_size.clamp(24, 72);
-        self.item_spacing = self.item_spacing.clamp(2, 24);
-        self.horizontal_padding = self.horizontal_padding.clamp(4, 48);
-        self.vertical_padding = self.vertical_padding.clamp(4, 32);
-        self.bottom_offset = self.bottom_offset.min(96);
-        self.screen_edge_inset = self.screen_edge_inset.min(96);
+        let clamp = |value: u32, (min, max)| value.clamp(min, max);
+        self.icon_size = clamp(self.icon_size, TaskbarOptions::ICON_SIZE);
+        self.item_spacing = clamp(self.item_spacing, TaskbarOptions::ITEM_SPACING);
+        self.horizontal_padding =
+            clamp(self.horizontal_padding, TaskbarOptions::HORIZONTAL_PADDING);
+        self.vertical_padding =
+            clamp(self.vertical_padding, TaskbarOptions::VERTICAL_PADDING);
+        self.bottom_offset = clamp(self.bottom_offset, TaskbarOptions::EDGE_OFFSET);
+        self.screen_edge_inset = clamp(self.screen_edge_inset, TaskbarOptions::EDGE_OFFSET);
         self.corner_radius = self.corner_radius.min(48);
-        self.search_result_limit = self.search_result_limit.clamp(1, 8);
+        self.search_result_limit =
+            clamp(self.search_result_limit, SearchOptions::RESULT_LIMIT);
     }
 
     fn normalize_appearance(&mut self) {
@@ -355,6 +394,34 @@ pub struct ApplicationIconOverride {
 }
 
 impl ApplicationIconOverride {
+    pub fn upsert(overrides: &mut Vec<Self>, mut updated: Self) {
+        let identity = updated.application_identity();
+        if let Some(existing) = overrides.iter_mut().find(|existing| {
+            existing.id.eq_ignore_ascii_case(&updated.id)
+                || existing.matches_identity(&identity)
+        }) {
+            // Keep the stored identity and extension fields if the catalog renamed the app.
+            updated.id.clone_from(&existing.id);
+            for (name, value) in std::mem::take(&mut existing.extra_fields) {
+                updated.extra_fields.entry(name).or_insert(value);
+            }
+            *existing = updated;
+        } else {
+            overrides.push(updated);
+        }
+    }
+
+    pub fn remove(
+        overrides: &mut Vec<Self>,
+        id: &str,
+        identity: Option<&ApplicationIdentity>,
+    ) {
+        overrides.retain(|entry| {
+            !entry.id.eq_ignore_ascii_case(id)
+                && identity.is_none_or(|identity| !entry.matches_identity(identity))
+        });
+    }
+
     #[must_use]
     pub fn application_identity(&self) -> ApplicationIdentity {
         ApplicationIdentity::new(

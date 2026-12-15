@@ -18,6 +18,7 @@ lotus-dock.workspace = true
 lotus-media.workspace = true
 lotus-search.workspace = true
 lotus-settings.workspace = true
+lotus-settings-protocol.workspace = true
 lotus-switcher.workspace = true
 lotus-ui.workspace = true
 lotus-windows.workspace = true

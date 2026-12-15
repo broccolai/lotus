@@ -2,15 +2,16 @@ mod owner;
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use atomic_write_file::AtomicWriteFile;
 pub use lotus_core::settings::UpdateChannel;
+use lotus_framework_storage::{JsonError, JsonFile, JsonFormat, WriteMode};
+use lotus_framework_update::readiness::{self, MarkerError};
+use lotus_framework_update::{handoff, installer};
 pub use lotus_update::{Release, StagedUpdate, UpdateError, UpdateResult, UpdateStatus};
-use lotus_update::{UpdateStateLock, UpdateWorker};
+use lotus_update::{UpdateStateLock, UpdateWorker, verify_staged_installer};
 use owner::{UpdateOwner, capture_owner};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -25,7 +26,6 @@ const INSTALL_UPDATE_ARGUMENT: &str = "--install-update";
 const UPDATE_HELPER_NAME: &str = "lotus-update-helper.exe";
 const UPDATE_STATE_NAME: &str = "update-state.json";
 const UPDATE_LOCK_NAME: &str = "update-state.lock";
-const STAGING_MARKER_NAME: &str = "lotus-update.staged";
 const POST_INSTALL_HEALTH_MARKER_NAME: &str = "lotus-health.pending";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{EB208C8B-11C0-4B22-93A9-8113140647AA}_is1";
 const STALE_STAGING_AGE: Duration = Duration::from_hours(24);
@@ -91,6 +91,8 @@ struct UpdateJournal {
     #[serde(default)]
     installer_owner: Option<UpdateOwner>,
     target_version: String,
+    #[serde(default)]
+    installer_digest: Option<String>,
     source_executable: PathBuf,
     staging_directory: PathBuf,
     phase: UpdatePhase,
@@ -190,6 +192,7 @@ pub fn launch_installer(
         owner: capture_owner(std::process::id())?,
         installer_owner: None,
         target_version: staged.version.clone(),
+        installer_digest: Some(staged.installer_digest()),
         source_executable: source.clone(),
         staging_directory: staged.directory.clone(),
         phase: UpdatePhase::Prepared,
@@ -197,31 +200,23 @@ pub fn launch_installer(
     };
     write_journal(&journal)?;
     let helper = staged.directory.join(UPDATE_HELPER_NAME);
-    if let Err(error) = fs::copy(&source, &helper) {
-        abandon_prepared_update(&journal, "Lotus could not stage its update helper.");
-        return Err(UpdateInstallError::CopyHelper(error));
-    }
-    let mut child = match Command::new(&helper)
-        .arg(INSTALL_UPDATE_ARGUMENT)
-        .arg(&staged.executable)
-        .arg("--restart-after")
-        .arg(std::process::id().to_string())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            abandon_prepared_update(&journal, "Lotus could not launch its update helper.");
-            return Err(UpdateInstallError::LaunchHelper(error));
-        }
-    };
-    let handoff = (|| {
-        journal.owner =
-            Some(capture_owner(child.id())?.ok_or(UpdateInstallError::JournalBusy)?);
+    let parent = std::process::id().to_string();
+    let arguments = [
+        OsStr::new(INSTALL_UPDATE_ARGUMENT),
+        staged.executable.as_os_str(),
+        OsStr::new("--restart-after"),
+        OsStr::new(&parent),
+    ];
+    let started = handoff::start_helper(&source, &helper, arguments, |pid| {
+        journal.owner = Some(capture_owner(pid)?.ok_or(UpdateInstallError::JournalBusy)?);
         write_journal(&journal)
-    })();
-    if let Err(error) = handoff {
-        let _ = child.kill();
-        let _ = child.wait();
+    });
+    if let Err(error) = started {
+        let error = match error {
+            handoff::StartError::Copy(error) => UpdateInstallError::CopyHelper(error),
+            handoff::StartError::Launch(error) => UpdateInstallError::LaunchHelper(error),
+            handoff::StartError::Ownership(error) => error,
+        };
         abandon_prepared_update(&journal, "Lotus could not hand off its update helper.");
         return Err(error);
     }
@@ -251,22 +246,33 @@ pub fn run_helper_if_requested() -> Result<bool, UpdateInstallError> {
     if !matches!(journal.phase, UpdatePhase::Prepared) {
         return Err(UpdateInstallError::UnexpectedHelperPhase);
     }
-    let installer = validated_journal_installer(&installer, &journal)?;
-    wait_for_update_source(startup.restart_after)?;
-    journal.phase = UpdatePhase::InstallerRunning;
-    if let Err(error) = write_journal(&journal) {
-        let _ = relaunch_source(&journal);
-        return Err(error);
-    }
-    match run_installer(&installer, &mut journal)
-        .and_then(|()| relaunch_installed(&journal))
+    let current = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(UpdateInstallError::CurrentExecutable)?;
+    let expected = journal.staging_directory.join(UPDATE_HELPER_NAME);
+    if !expected
+        .canonicalize()
+        .is_ok_and(|expected| paths_equal(&current, &expected))
     {
-        Ok(()) => Ok(true),
-        Err(error) => {
-            recover_failed_update(&journal, &error.to_string())?;
-            Ok(true)
-        }
+        return Err(UpdateInstallError::UnexpectedHelperOwner);
     }
+    let parent = startup
+        .restart_after
+        .filter(|pid| *pid != 0 && *pid != std::process::id())
+        .ok_or(UpdateInstallError::MissingUpdateSource)?;
+    let installer = validated_journal_installer(&installer, &journal)?;
+    handoff::complete(
+        &mut journal,
+        |_| wait_for_update_source(parent),
+        |journal| {
+            journal.phase = UpdatePhase::InstallerRunning;
+            write_journal(journal)?;
+            run_installer(&installer, journal)?;
+            relaunch_installed(journal)
+        },
+        |journal, error| recover_failed_update(journal, &error.to_string()),
+    )?;
+    Ok(true)
 }
 
 pub fn recover_startup(
@@ -333,17 +339,15 @@ pub fn prepare_post_install_health() -> Result<PostInstallHealthCheck, UpdateIns
     verify_post_install_target_unlocked()?;
     let expected_version = env!("CARGO_PKG_VERSION").to_owned();
     let marker = post_install_health_marker()?;
-    if marker.exists() {
-        let marker_version =
-            fs::read_to_string(&marker).map_err(UpdateInstallError::HealthMarkerRead)?;
-        let marker_version = marker_version.trim();
-        if marker_version != expected_version {
-            return Err(UpdateInstallError::TargetVersionMismatch {
-                expected: marker_version.to_owned(),
-                actual: expected_version,
-            });
+    readiness::verify_marker(&marker, &expected_version).map_err(|error| match error {
+        MarkerError::VersionMismatch { recorded } => {
+            UpdateInstallError::TargetVersionMismatch {
+                expected: recorded,
+                actual: expected_version.clone(),
+            }
         }
-    }
+        error => readiness_error(error),
+    })?;
     let attempt_id = read_journal()?
         .map(|journal| journal.attempt_id)
         .unwrap_or_default();
@@ -399,43 +403,60 @@ fn commit_post_install_runtime_readiness(
     if health.expected_version != env!("CARGO_PKG_VERSION") {
         return Err(UpdateInstallError::StaleHealthCompletion);
     }
-    if let Some(mut journal) = read_journal()? {
-        validate_journal(&journal)?;
-        if journal.target_version != health.expected_version
-            || journal.attempt_id != health.attempt_id
-        {
-            return Err(UpdateInstallError::StaleHealthCompletion);
-        }
-        let installed =
-            std::env::current_exe().map_err(UpdateInstallError::CurrentExecutable)?;
-        if !paths_equal(&journal.source_executable, &installed) {
-            crate::diagnostics::record_message(
-                "update.portable_migration",
-                &format!(
-                    "Lotus installed version {} while preserving settings from {}.",
-                    journal.target_version,
-                    journal.source_executable.display()
-                ),
-            );
-        }
-        journal.phase = UpdatePhase::RuntimeReady;
-        journal.diagnostic = None;
-        write_journal(&journal)?;
-        cleanup_journal_staging(&journal)?;
-        clear_journal()?;
-    } else if !health.attempt_id.is_empty() {
-        return Err(UpdateInstallError::StaleHealthCompletion);
-    }
     let marker = post_install_health_marker()?;
-    if marker.exists() {
-        let marker_version =
-            fs::read_to_string(&marker).map_err(UpdateInstallError::HealthMarkerRead)?;
-        if marker_version.trim() != health.expected_version {
-            return Err(UpdateInstallError::StaleHealthCompletion);
-        }
-        fs::remove_file(marker).map_err(UpdateInstallError::HealthMarkerRemove)?;
+    let recorded = readiness::record_ready(
+        &marker,
+        &health.expected_version,
+        readiness_error,
+        || record_runtime_ready(health),
+    )?;
+    if recorded {
+        clear_journal()?;
     }
     Ok(())
+}
+
+fn record_runtime_ready(
+    health: &PostInstallHealthCheck,
+) -> Result<bool, UpdateInstallError> {
+    let Some(mut journal) = read_journal()? else {
+        return if health.attempt_id.is_empty() {
+            Ok(false)
+        } else {
+            Err(UpdateInstallError::StaleHealthCompletion)
+        };
+    };
+    validate_journal(&journal)?;
+    if journal.target_version != health.expected_version
+        || journal.attempt_id != health.attempt_id
+    {
+        return Err(UpdateInstallError::StaleHealthCompletion);
+    }
+    let installed =
+        std::env::current_exe().map_err(UpdateInstallError::CurrentExecutable)?;
+    if !paths_equal(&journal.source_executable, &installed) {
+        crate::diagnostics::record_message(
+            "update.portable_migration",
+            &format!(
+                "Lotus installed version {} while preserving settings from {}.",
+                journal.target_version,
+                journal.source_executable.display()
+            ),
+        );
+    }
+    journal.phase = UpdatePhase::RuntimeReady;
+    journal.diagnostic = None;
+    write_journal(&journal)?;
+    cleanup_journal_staging(&journal)?;
+    Ok(true)
+}
+
+fn readiness_error(error: MarkerError) -> UpdateInstallError {
+    match error {
+        MarkerError::Read(error) => UpdateInstallError::HealthMarkerRead(error),
+        MarkerError::Remove(error) => UpdateInstallError::HealthMarkerRemove(error),
+        MarkerError::VersionMismatch { .. } => UpdateInstallError::StaleHealthCompletion,
+    }
 }
 
 pub fn cleanup_stale_staging() -> Vec<UpdateInstallError> {
@@ -479,7 +500,12 @@ pub fn cleanup_requested_staging_directory(path: &Path) -> Result<(), UpdateInst
 
 fn cleanup_staging_directory(path: &Path) -> Result<(), UpdateInstallError> {
     let directory = staging_directory_from_path(path)?;
-    remove_staging_directory(directory)
+    remove_staging_directory(directory, |marker| {
+        let version = std::str::from_utf8(marker).map_err(std::io::Error::other)?;
+        lotus_framework_update::Version::parse(version)
+            .map(|_| ())
+            .map_err(std::io::Error::other)
+    })
 }
 pub const fn is_update_wake(message: u32) -> bool {
     message == UPDATE_WAKE_MESSAGE
@@ -489,25 +515,39 @@ fn run_installer(
     installer: &Path,
     journal: &mut UpdateJournal,
 ) -> Result<(), UpdateInstallError> {
-    let mut child = Command::new(installer)
-        .arg("/VERYSILENT")
-        .arg("/SUPPRESSMSGBOXES")
-        .arg("/NORESTART")
-        .arg("/RESTARTLOTUS=0")
-        .spawn()
-        .map_err(UpdateInstallError::LaunchInstaller)?;
-    let ownership = (|| {
-        journal.installer_owner = capture_owner(child.id())?;
-        write_journal(journal)
-    })();
-    // Even if recording ownership fails, the installer must finish before recovery.
-    let status = child.wait().map_err(UpdateInstallError::WaitInstaller)?;
-    ownership?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(UpdateInstallError::InstallerExit(status.code()))
+    let digest = journal
+        .installer_digest
+        .as_deref()
+        .ok_or(UpdateInstallError::MissingInstallerDigest)?;
+    let verified = verify_staged_installer(
+        &journal.staging_directory,
+        &journal.target_version,
+        digest,
+    )
+    .map_err(UpdateInstallError::InstallerVerification)?;
+    if !paths_equal(installer, &verified) {
+        return Err(UpdateInstallError::InstallerPathMismatch {
+            requested: installer.to_owned(),
+            expected: verified,
+        });
     }
+    installer::run(
+        &verified,
+        installer::Options {
+            arguments: &["/RESTARTLOTUS=0"],
+            ..installer::Options::default()
+        },
+        |pid| {
+            journal.installer_owner = capture_owner(pid)?;
+            write_journal(journal)
+        },
+    )
+    .map_err(|error| match error {
+        installer::RunError::Launch(error) => UpdateInstallError::LaunchInstaller(error),
+        installer::RunError::Wait(error) => UpdateInstallError::WaitInstaller(error),
+        installer::RunError::Ownership(error) => error,
+        installer::RunError::Exit(code) => UpdateInstallError::InstallerExit(code),
+    })
 }
 fn recover_failed_update(
     journal: &UpdateJournal,
@@ -562,7 +602,7 @@ fn abandon_prepared_update(journal: &UpdateJournal, diagnostic: &str) {
         crate::diagnostics::record_error("update.rollback_journal", &error);
         return;
     }
-    if let Err(error) = cleanup_staging_directory(&journal.staging_directory) {
+    if let Err(error) = cleanup_journal_staging(journal) {
         crate::diagnostics::record_error("update.rollback_cleanup", &error);
         return;
     }
@@ -580,8 +620,8 @@ fn fail_journal(
     failed.diagnostic = Some(diagnostic.to_owned());
     write_journal(&failed)
 }
-fn wait_for_update_source(restart_after: Option<u32>) -> Result<(), UpdateInstallError> {
-    wait_for_restart_source(restart_after)
+fn wait_for_update_source(process_id: u32) -> Result<(), UpdateInstallError> {
+    wait_for_restart_source(Some(process_id))
         .map(|_| ())
         .map_err(UpdateInstallError::RestartWait)
 }
@@ -654,25 +694,19 @@ fn has_pending_install_marker(directory: &Path) -> bool {
 }
 fn read_journal() -> Result<Option<UpdateJournal>, UpdateInstallError> {
     let path = journal_path()?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let content = fs::read(path).map_err(UpdateInstallError::JournalRead)?;
-    serde_json::from_slice(&content)
-        .map(Some)
-        .map_err(UpdateInstallError::JournalDecode)
+    JsonFile::new(&path).read().map_err(|error| match error {
+        JsonError::Io(error) => UpdateInstallError::JournalRead(error),
+        JsonError::Json(error) => UpdateInstallError::JournalDecode(error),
+    })
 }
 fn write_journal(journal: &UpdateJournal) -> Result<(), UpdateInstallError> {
     let path = journal_path()?;
-    let directory = path
-        .parent()
-        .ok_or(UpdateInstallError::InvalidJournalPath)?;
-    fs::create_dir_all(directory).map_err(UpdateInstallError::JournalWrite)?;
-    let content = serde_json::to_vec(journal).map_err(UpdateInstallError::JournalEncode)?;
-    let mut file = AtomicWriteFile::open(path).map_err(UpdateInstallError::JournalWrite)?;
-    file.write_all(&content)
-        .map_err(UpdateInstallError::JournalWrite)?;
-    file.commit().map_err(UpdateInstallError::JournalWrite)
+    JsonFile::new(&path)
+        .write(journal, JsonFormat::Compact, WriteMode::Replace)
+        .map_err(|error| match error {
+            JsonError::Io(error) => UpdateInstallError::JournalWrite(error),
+            JsonError::Json(error) => UpdateInstallError::JournalEncode(error),
+        })
 }
 fn clear_journal() -> Result<(), UpdateInstallError> {
     let path = journal_path()?;
@@ -683,11 +717,11 @@ fn clear_journal() -> Result<(), UpdateInstallError> {
 }
 fn validate_journal(journal: &UpdateJournal) -> Result<(), UpdateInstallError> {
     validate_journal_structure(journal)?;
-    if let Some(owner) = journal.owner {
-        owner.ensure_exited()?;
-    }
-    if let Some(owner) = journal.installer_owner {
-        owner.ensure_exited()?;
+    if !handoff::owners_exited(
+        [journal.owner, journal.installer_owner],
+        UpdateOwner::is_running,
+    )? {
+        return Err(UpdateInstallError::JournalBusy);
     }
     Ok(())
 }
@@ -706,18 +740,18 @@ fn validate_journal_structure(journal: &UpdateJournal) -> Result<(), UpdateInsta
 
 fn validate_journal_staging(journal: &UpdateJournal) -> Result<(), UpdateInstallError> {
     let path = &journal.staging_directory;
-    if !path.is_absolute() || !has_staging_name(path) {
+    if !has_staging_path_shape(path) {
         return Err(UpdateInstallError::InvalidCleanupPath(path.to_owned()));
     }
-    if !path.exists() {
-        return Ok(());
-    }
-    let marker = fs::read_to_string(path.join(STAGING_MARKER_NAME))
-        .map_err(|_| UpdateInstallError::InvalidCleanupPath(path.to_owned()))?;
-    if marker == journal.target_version {
-        Ok(())
-    } else {
-        Err(UpdateInstallError::InvalidCleanupPath(path.to_owned()))
+    match path.symlink_metadata() {
+        Ok(_)
+            if staging_marker(path)
+                .is_ok_and(|marker| marker == journal.target_version.as_bytes()) =>
+        {
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(UpdateInstallError::InvalidCleanupPath(path.to_owned())),
     }
 }
 
@@ -745,14 +779,29 @@ fn canonicalize_installer_path(path: PathBuf) -> Result<PathBuf, UpdateInstallEr
 
 fn cleanup_journal_staging(journal: &UpdateJournal) -> Result<(), UpdateInstallError> {
     validate_journal(journal)?;
-    remove_staging_directory(&journal.staging_directory)
+    remove_staging_directory(&journal.staging_directory, |marker| {
+        if marker == journal.target_version.as_bytes() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("the staged update version changed"))
+        }
+    })
 }
 
-fn remove_staging_directory(directory: &Path) -> Result<(), UpdateInstallError> {
-    if directory.exists() {
-        fs::remove_dir_all(directory).map_err(UpdateInstallError::Cleanup)?;
-    }
-    Ok(())
+fn remove_staging_directory(
+    directory: &Path,
+    validate_marker: impl FnOnce(&[u8]) -> std::io::Result<()>,
+) -> Result<(), UpdateInstallError> {
+    lotus_update::staging_layout(&std::env::temp_dir())
+        .map_err(|error| UpdateInstallError::Cleanup(std::io::Error::other(error)))?
+        .cleanup(directory, validate_marker)
+        .map_err(UpdateInstallError::Cleanup)
+}
+
+fn staging_marker(directory: &Path) -> std::io::Result<Vec<u8>> {
+    lotus_update::staging_layout(&std::env::temp_dir())
+        .map_err(std::io::Error::other)?
+        .read_marker(directory)
 }
 
 fn lock_update_journal() -> Result<UpdateStateLock, UpdateInstallError> {
@@ -820,11 +869,14 @@ fn validate_staging_directory(path: &Path) -> Result<(), UpdateInstallError> {
     }
 }
 fn is_staging_directory(path: &Path) -> bool {
-    has_staging_path_shape(path) && path.join(STAGING_MARKER_NAME).is_file()
+    has_staging_path_shape(path) && staging_marker(path).is_ok()
 }
 fn validate_staging_reference(path: &Path) -> Result<(), UpdateInstallError> {
     if has_staging_path_shape(path)
-        && (!path.exists() || path.join(STAGING_MARKER_NAME).is_file())
+        && (path
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            || staging_marker(path).is_ok())
     {
         Ok(())
     } else {
@@ -882,6 +934,8 @@ pub enum UpdateInstallError {
     CurrentExecutable(#[source] std::io::Error),
     #[error("the update helper is missing its installer target")]
     MissingTarget,
+    #[error("the update helper is missing its parent process")]
+    MissingUpdateSource,
     #[error("updates require an installed release build")]
     UpdatesUnavailable,
     #[error("the update journal is unavailable")]
@@ -902,8 +956,6 @@ pub enum UpdateInstallError {
     TargetVersionMismatch { expected: String, actual: String },
     #[error("the update source executable is invalid")]
     InvalidSource,
-    #[error("the update journal path is invalid")]
-    InvalidJournalPath,
     #[error("the Lotus installation directory is invalid")]
     InvalidInstallDirectory,
     #[error("invalid update helper arguments: {0}")]
@@ -918,6 +970,10 @@ pub enum UpdateInstallError {
     LaunchInstaller(#[source] std::io::Error),
     #[error("Lotus could not wait for its installer: {0}")]
     WaitInstaller(#[source] std::io::Error),
+    #[error("the update journal is missing the verified installer checksum")]
+    MissingInstallerDigest,
+    #[error("Lotus could not verify the staged installer: {0}")]
+    InstallerVerification(#[source] UpdateError),
     #[error("the update helper installer target could not be resolved ({path}): {source}")]
     InstallerPathCanonicalize {
         path: PathBuf,

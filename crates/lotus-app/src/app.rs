@@ -564,10 +564,9 @@ fn prepare_initial_windows(
         )?;
     }
     if open_settings && !onboarding_required {
-        windows.auxiliary.open_settings_without_refresh(
-            windows.dock_model.settings(),
-            windows.graphics,
-        )?;
+        windows
+            .auxiliary
+            .open_settings(windows.dock_model, windows.graphics)?;
     }
     Ok(())
 }

@@ -63,13 +63,15 @@ impl SettingsDraft {
     }
     pub(super) fn complete_save(
         &mut self,
-        submitted: &SettingsSubmission,
+        submitted: Option<&SettingsSubmission>,
         applied: DockSettings,
         requires_restart: bool,
     ) -> bool {
         // Reopening discards the old draft. Preserve edits in the new session
         // relative to its own baseline, rather than the old submission.
-        let baseline = if Arc::ptr_eq(&self.session, &submitted.session) {
+        let baseline = if let Some(submitted) = submitted
+            && Arc::ptr_eq(&self.session, &submitted.session)
+        {
             &submitted.settings
         } else {
             &self.baseline
@@ -180,8 +182,9 @@ impl SettingsDraft {
             SettingsToggle::ShowMediaMetadata => self.draft.show_media_metadata = value,
             SettingsToggle::StartWithWindows => self.draft.start_with_windows = value,
             SettingsToggle::ReplaceWindowsTaskbar => {
-                self.draft.replace_windows_taskbar = value;
-                self.draft.exclusive_taskbar_replacement = value;
+                let mut options = self.draft.taskbar_options();
+                options.set_replacement(value);
+                self.draft.set_taskbar_options(options);
             }
             SettingsToggle::HideWhenFullscreen => self.draft.hide_when_fullscreen = value,
             SettingsToggle::AutoHideDock => self.draft.auto_hide_dock = value,
@@ -265,19 +268,13 @@ impl SettingsDraft {
                 None => return SettingsAction::ChooseForegroundColor,
             },
             SettingsControl::NotificationBadgeStyle => {
-                let styles = [
-                    NotificationBadgeStyle::Off,
-                    NotificationBadgeStyle::Dot,
-                    NotificationBadgeStyle::Count,
-                ];
-                let Some(style) = styles.get(index) else {
+                let Some(style) = NotificationBadgeStyle::ALL.get(index) else {
                     return SettingsAction::None;
                 };
                 self.draft.notification_badge_style = *style;
             }
             SettingsControl::UpdateChannel => {
-                let channels = [UpdateChannel::Stable, UpdateChannel::Alpha];
-                let Some(channel) = channels.get(index) else {
+                let Some(channel) = UpdateChannel::ALL.get(index) else {
                     return SettingsAction::None;
                 };
                 self.draft.update_channel = *channel;
@@ -329,11 +326,7 @@ impl SettingsDraft {
     }
 
     pub(super) fn cycle_notification_badge_style(&mut self, reverse: bool) {
-        let styles = [
-            NotificationBadgeStyle::Off,
-            NotificationBadgeStyle::Dot,
-            NotificationBadgeStyle::Count,
-        ];
+        let styles = NotificationBadgeStyle::ALL;
         let current = styles
             .iter()
             .position(|style| *style == self.draft.notification_badge_style)
@@ -342,7 +335,7 @@ impl SettingsDraft {
             styles[cycle_index(current, styles.len(), reverse)];
     }
     pub(super) fn cycle_update_channel(&mut self, reverse: bool) {
-        let channels = [UpdateChannel::Stable, UpdateChannel::Alpha];
+        let channels = UpdateChannel::ALL;
         let current = channels
             .iter()
             .position(|channel| *channel == self.draft.update_channel)
@@ -621,31 +614,11 @@ impl SettingsScene {
     pub fn set_mascot_image_path(&mut self, path: Option<String>) {
         self.draft.set_mascot_image_path(path);
     }
-    pub fn set_application_icon_override(
-        &mut self,
-        mut override_: ApplicationIconOverride,
-    ) {
-        let identity = override_.application_identity();
-        if let Some(existing) =
-            self.draft
-                .draft
-                .application_icon_overrides
-                .iter_mut()
-                .find(|existing| {
-                    existing.id.eq_ignore_ascii_case(&override_.id)
-                        || existing.matches_identity(&identity)
-                })
-        {
-            // Keep persistence identity and extension fields when the UI row
-            // uses a newer catalog identity for the same application.
-            override_.id.clone_from(&existing.id);
-            for (name, value) in std::mem::take(&mut existing.extra_fields) {
-                override_.extra_fields.entry(name).or_insert(value);
-            }
-            *existing = override_;
-        } else {
-            self.draft.draft.application_icon_overrides.push(override_);
-        }
+    pub fn set_application_icon_override(&mut self, override_: ApplicationIconOverride) {
+        ApplicationIconOverride::upsert(
+            &mut self.draft.draft.application_icon_overrides,
+            override_,
+        );
     }
     pub fn reset_application_icon_override(&mut self, id: &str) {
         let identity = self
@@ -653,15 +626,11 @@ impl SettingsScene {
             .iter()
             .find(|application| application.id.eq_ignore_ascii_case(id))
             .map(super::SettingsApplicationRecord::application_identity);
-        self.draft
-            .draft
-            .application_icon_overrides
-            .retain(|override_| {
-                !override_.id.eq_ignore_ascii_case(id)
-                    && identity
-                        .as_ref()
-                        .is_none_or(|identity| !override_.matches_identity(identity))
-            });
+        ApplicationIconOverride::remove(
+            &mut self.draft.draft.application_icon_overrides,
+            id,
+            identity.as_ref(),
+        );
     }
     pub fn set_background_color(&mut self, color: String) {
         self.draft.set_background_color(color);

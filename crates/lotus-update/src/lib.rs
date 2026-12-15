@@ -1,28 +1,32 @@
 #![forbid(unsafe_code)]
 
 mod release_notes;
-mod state_lock;
 mod worker;
 
-use std::fmt::Write as _;
-use std::fs::{self, File};
-use std::io::{self, Write as _};
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::io::{self, Read};
+use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use lotus_core::settings::UpdateChannel;
+pub use lotus_framework_storage::FileLease as UpdateStateLock;
+use lotus_framework_update::client::{
+    ChecksumError, Client, MetadataError, Redirects, RequestError,
+};
+use lotus_framework_update::feed::FeedError;
+use lotus_framework_update::{
+    Artifact, ArtifactError, Channel, Sha256Digest, StageError, StageLayout,
+    UpdateStatus as ReleaseStatus, compare,
+};
 use semver::Version;
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
-pub use state_lock::UpdateStateLock;
 use thiserror::Error;
 pub use worker::{UpdateResult, UpdateWorker};
 
 const RELEASES_API: &str =
     "https://api.github.com/repos/broccolai/lotus/releases?per_page=100";
-const METADATA_DOWNLOAD_LIMIT: u64 = 64 * 1024;
-const INSTALLER_DOWNLOAD_LIMIT: u64 = 64 * 1024 * 1024;
-const STAGING_MARKER_NAME: &str = "lotus-update.staged";
+const INSTALLER_DOWNLOAD_LIMIT: NonZeroU64 = NonZeroU64::new(64 * 1024 * 1024).unwrap();
+const PRODUCT: &str = "lotus";
+const STAGING_PREFIX: &str = "lotus-update-";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Release {
@@ -45,6 +49,13 @@ pub struct StagedUpdate {
     pub version: String,
     pub executable: PathBuf,
     pub directory: PathBuf,
+    installer_digest: Sha256Digest,
+}
+
+impl StagedUpdate {
+    pub fn installer_digest(&self) -> String {
+        self.installer_digest.to_string()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -52,13 +63,9 @@ pub enum UpdateError {
     #[error("Lotus has an invalid current version: {0}")]
     CurrentVersion(#[source] semver::Error),
     #[error("GitHub could not be reached: {0}")]
-    Request(#[source] ureq::Error),
-    #[error("GitHub returned an invalid Lotus release version: {tag}")]
-    ReleaseVersion {
-        tag: String,
-        #[source]
-        source: semver::Error,
-    },
+    Request(#[source] RequestError),
+    #[error("Lotus could not read GitHub release metadata: {0}")]
+    Metadata(#[source] FeedError),
     #[error("GitHub returned no eligible Lotus releases for the selected update channel")]
     NoEligibleRelease,
     #[error("the selected Lotus release is missing its {asset} asset")]
@@ -67,6 +74,8 @@ pub enum UpdateError {
     InvalidChecksum,
     #[error("the downloaded release did not match its published SHA-256 checksum")]
     ChecksumMismatch,
+    #[error("Lotus could not verify the installer: {0}")]
+    Artifact(#[source] ArtifactError),
     #[error("Lotus could not stage the update: {0}")]
     Staging(#[source] io::Error),
     #[error("Lotus update work stopped unexpectedly; please try again")]
@@ -78,19 +87,14 @@ pub fn check(
     channel: UpdateChannel,
 ) -> Result<UpdateStatus, UpdateError> {
     let current = Version::parse(current_version).map_err(UpdateError::CurrentVersion)?;
-    let release = fetch_release(channel)?;
-    let latest =
-        Version::parse(&release.version).map_err(|source| UpdateError::ReleaseVersion {
-            tag: release.version.clone(),
-            source,
-        })?;
-    match latest.cmp(&current) {
-        std::cmp::Ordering::Greater => Ok(UpdateStatus::Available {
+    let (latest, release) = fetch_release(channel)?;
+    match compare(&current, &latest) {
+        ReleaseStatus::Available => Ok(UpdateStatus::Available {
             current: current.to_string(),
             release,
         }),
-        std::cmp::Ordering::Equal => Ok(UpdateStatus::Current { release }),
-        std::cmp::Ordering::Less => Ok(UpdateStatus::Ahead {
+        ReleaseStatus::Current => Ok(UpdateStatus::Current { release }),
+        ReleaseStatus::Ahead => Ok(UpdateStatus::Ahead {
             current: current.to_string(),
             release,
         }),
@@ -98,160 +102,125 @@ pub fn check(
 }
 
 pub fn stage(release: &Release) -> Result<StagedUpdate, UpdateError> {
-    let checksum = download(&release.checksum_url, METADATA_DOWNLOAD_LIMIT)?;
-    let expected = std::str::from_utf8(&checksum)
-        .ok()
-        .and_then(|value| value.split_whitespace().next())
-        .filter(|value| {
-            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
-        .ok_or(UpdateError::InvalidChecksum)?;
-    let installer = download(&release.installer_url, INSTALLER_DOWNLOAD_LIMIT)?;
-    let digest = Sha256::digest(&installer);
-    let mut actual = String::with_capacity(64);
-    for byte in digest {
-        write!(actual, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    if !actual.eq_ignore_ascii_case(expected) {
-        return Err(UpdateError::ChecksumMismatch);
-    }
-
-    let directory = staging_directory(&release.version);
-    fs::create_dir(&directory).map_err(UpdateError::Staging)?;
-    let executable = directory.join("lotus-setup.exe");
-    let partial = directory.join("lotus-setup.exe.partial");
-    let staged = (|| {
-        let mut marker = File::create(directory.join(STAGING_MARKER_NAME))
-            .map_err(UpdateError::Staging)?;
-        marker
-            .write_all(release.version.as_bytes())
-            .map_err(UpdateError::Staging)?;
-        marker.sync_all().map_err(UpdateError::Staging)?;
-
-        let mut output = File::create(&partial).map_err(UpdateError::Staging)?;
-        output.write_all(&installer).map_err(UpdateError::Staging)?;
-        output.sync_all().map_err(UpdateError::Staging)?;
-        fs::rename(&partial, &executable).map_err(UpdateError::Staging)?;
-        Ok(StagedUpdate {
-            version: release.version.clone(),
-            executable,
-            directory: directory.clone(),
-        })
-    })();
-
-    if staged.is_err() {
-        let _ = fs::remove_dir_all(&directory);
-    }
-    staged
+    let client = client(Duration::from_secs(30));
+    let digest = client
+        .checksum(&release.checksum_url)
+        .map_err(|error| match error {
+            ChecksumError::Request(error) => UpdateError::Request(error),
+            ChecksumError::Digest(_) => UpdateError::InvalidChecksum,
+        })?;
+    let installer = client
+        .stream(&release.installer_url)
+        .map_err(UpdateError::Request)?;
+    stage_installer(&release.version, digest, installer)
 }
 
-fn fetch_release(channel: UpdateChannel) -> Result<Release, UpdateError> {
-    let releases = agent()
-        .get(RELEASES_API)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .header("User-Agent", concat!("Lotus/", env!("CARGO_PKG_VERSION")))
-        .call()
-        .map_err(UpdateError::Request)?
-        .body_mut()
-        .read_json::<Vec<GitHubRelease>>()
-        .map_err(UpdateError::Request)?;
-    let release =
-        select_release(releases, channel).ok_or(UpdateError::NoEligibleRelease)?;
-    let tag = release.tag_name.trim();
-    let version = tag.strip_prefix('v').unwrap_or(tag);
-    let installer_name = format!("lotus-v{version}-windows-x86_64-setup.exe");
-    let checksum_name = format!("{installer_name}.sha256");
-    let installer_url = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == installer_name)
-        .map(|asset| asset.browser_download_url.clone())
-        .ok_or_else(|| UpdateError::MissingAsset {
-            asset: installer_name.clone(),
-        })?;
-    let checksum_url = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == checksum_name)
-        .map(|asset| asset.browser_download_url.clone())
-        .ok_or_else(|| UpdateError::MissingAsset {
-            asset: checksum_name.clone(),
-        })?;
-    Ok(Release {
+fn stage_installer(
+    version: &str,
+    digest: Sha256Digest,
+    installer: impl Read,
+) -> Result<StagedUpdate, UpdateError> {
+    let root = std::env::temp_dir();
+    let layout = staging_layout(&root).map_err(stage_error)?;
+    let directory = layout
+        .stage(
+            Artifact { digest, size: None },
+            installer,
+            INSTALLER_DOWNLOAD_LIMIT,
+            |_| Ok(version.as_bytes().to_vec()),
+        )
+        .map_err(stage_error)?;
+    Ok(StagedUpdate {
         version: version.to_owned(),
-        page_url: release.html_url,
-        notes: release_notes::fetch(version, release.body.as_deref().unwrap_or_default()),
-        installer_url,
-        checksum_url,
+        executable: layout.installer_path(&directory),
+        directory,
+        installer_digest: digest,
     })
 }
 
-fn select_release(
-    releases: impl IntoIterator<Item = GitHubRelease>,
-    channel: UpdateChannel,
-) -> Option<GitHubRelease> {
-    releases
-        .into_iter()
-        .filter_map(|release| {
-            let tag = release.tag_name.trim();
-            let version = tag.strip_prefix('v').unwrap_or(tag);
-            Version::parse(version)
-                .ok()
-                .map(|version| (version, release))
-        })
-        .filter(|(version, release)| {
-            !release.draft
-                && (channel == UpdateChannel::Alpha
-                    || (!release.prerelease && version.pre.is_empty()))
-        })
-        .max_by(|left, right| left.0.cmp(&right.0))
-        .map(|(_, release)| release)
+pub fn verify_staged_installer(
+    directory: &Path,
+    version: &str,
+    checksum: &str,
+) -> Result<PathBuf, UpdateError> {
+    let digest = checksum.parse().map_err(|_| UpdateError::InvalidChecksum)?;
+    let root = std::env::temp_dir();
+    staging_layout(&root)
+        .map_err(stage_error)?
+        .verified_installer(
+            directory,
+            Artifact { digest, size: None },
+            INSTALLER_DOWNLOAD_LIMIT,
+            |marker| {
+                if marker == version.as_bytes() {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "the staged update version changed",
+                    ))
+                }
+            },
+        )
+        .map_err(stage_error)
 }
 
-fn download(url: &str, limit: u64) -> Result<Vec<u8>, UpdateError> {
-    agent()
-        .get(url)
-        .header("User-Agent", concat!("Lotus/", env!("CARGO_PKG_VERSION")))
-        .call()
-        .map_err(UpdateError::Request)?
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()
-        .map_err(UpdateError::Request)
+pub fn staging_layout(root: &Path) -> Result<StageLayout<'_>, StageError> {
+    StageLayout::new(root, PRODUCT, STAGING_PREFIX)
 }
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .into()
+fn artifact_error(error: ArtifactError) -> UpdateError {
+    match error {
+        ArtifactError::ChecksumMismatch => UpdateError::ChecksumMismatch,
+        error => UpdateError::Artifact(error),
+    }
 }
 
-fn staging_directory(version: &str) -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    std::env::temp_dir().join(format!(
-        "lotus-update-{version}-{}-{nonce}",
-        std::process::id()
-    ))
+fn stage_error(error: StageError) -> UpdateError {
+    match error {
+        StageError::Artifact(error) => artifact_error(error),
+        StageError::Directory(error) | StageError::Marker(error) => {
+            UpdateError::Staging(error)
+        }
+        error @ StageError::Layout => UpdateError::Staging(io::Error::other(error)),
+    }
 }
 
-#[derive(Deserialize)]
-struct GitHubRelease {
-    tag_name: String,
-    draft: bool,
-    prerelease: bool,
-    html_url: String,
-    assets: Vec<GitHubAsset>,
-    #[serde(default)]
-    body: Option<String>,
+fn fetch_release(channel: UpdateChannel) -> Result<(Version, Release), UpdateError> {
+    let channel = match channel {
+        UpdateChannel::Stable => Channel::Stable,
+        UpdateChannel::Alpha => Channel::Alpha,
+    };
+    let release = client(Duration::from_secs(30))
+        .github_release(RELEASES_API, channel)
+        .map_err(|error| match error {
+            MetadataError::Request(error) => UpdateError::Request(error),
+            MetadataError::Feed(error) => UpdateError::Metadata(error),
+        })?
+        .ok_or(UpdateError::NoEligibleRelease)?;
+    let assets = release
+        .windows_assets(PRODUCT)
+        .map_err(|error| UpdateError::MissingAsset { asset: error.name })?;
+    let installer_url = assets.installer.to_owned();
+    let checksum_url = assets.checksum.to_owned();
+    let notes = release_notes::fetch(
+        &release.version,
+        release.notes.as_deref().unwrap_or_default(),
+    );
+    let selected = Release {
+        version: release.version.to_string(),
+        page_url: release.page_url,
+        notes,
+        installer_url,
+        checksum_url,
+    };
+    Ok((release.version, selected))
 }
 
-#[derive(Deserialize)]
-struct GitHubAsset {
-    name: String,
-    browser_download_url: String,
+fn client(timeout: Duration) -> Client {
+    Client::new(
+        concat!("Lotus/", env!("CARGO_PKG_VERSION")),
+        timeout,
+        Redirects::FollowHttps,
+    )
 }

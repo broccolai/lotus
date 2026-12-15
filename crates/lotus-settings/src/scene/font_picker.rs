@@ -24,18 +24,12 @@ impl FontPickerState {
             .into_iter()
             .filter_map(|name| match InterfaceFont::system(&name) {
                 InterfaceFont::System(family) => Some(family),
-                _ => None,
+                InterfaceFont::InstrumentSans => None,
             })
             .collect();
         fonts.sort_by_cached_key(|name| name.to_lowercase());
         fonts.dedup_by(|left, right| left.to_lowercase() == right.to_lowercase());
-        fonts.splice(
-            0..0,
-            [
-                InterfaceFont::Segoe.label().to_owned(),
-                InterfaceFont::Fraunces.label().to_owned(),
-            ],
-        );
+        fonts.insert(0, InterfaceFont::default().label().to_owned());
         self.selected = fonts
             .iter()
             .position(|name| name.to_lowercase() == current.label().to_lowercase())

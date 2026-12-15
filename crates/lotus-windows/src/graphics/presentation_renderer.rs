@@ -1,6 +1,7 @@
 use std::iter::once;
 use std::mem::ManuallyDrop;
 
+use lotus_framework_core::typography::FAMILY;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::icon::{Icon, RasterIcon};
 use lotus_ui::presentation::{
@@ -20,14 +21,13 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE,
-    DWRITE_FONT_AXIS_TAG_WEIGHT, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_FAR,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteFactory6, IDWriteTextFormat,
+    IDWriteFactory, IDWriteFactory5, IDWriteFontCollection, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGISurface, IDXGISwapChain1};
 use windows::core::{Error as WindowsError, Interface, PCWSTR, w};
@@ -41,10 +41,6 @@ use crate::resource_cache::BoundedResourceCache;
 use crate::responsiveness::CacheClass;
 
 const BITMAP_CACHE_BYTES: usize = 16 * 1024 * 1024;
-const FRAUNCES_SOFTNESS: DWRITE_FONT_AXIS_TAG =
-    DWRITE_FONT_AXIS_TAG(u32::from_le_bytes(*b"SOFT"));
-const FRAUNCES_WONK: DWRITE_FONT_AXIS_TAG =
-    DWRITE_FONT_AXIS_TAG(u32::from_le_bytes(*b"WONK"));
 
 pub(super) enum PresentationDrawResult {
     Complete,
@@ -57,11 +53,10 @@ pub(super) struct PresentationRenderer {
     context: ID2D1DeviceContext,
     target: Option<ID2D1Bitmap1>,
     write_factory: IDWriteFactory,
-    write_factory6: IDWriteFactory6,
     modern_symbol_font: bool,
     interface_font: InterfaceFont,
-    interface_font_name: String,
-    default_interface_font_name: String,
+    system_interface_font: Option<Vec<u16>>,
+    bundled_family_name: Vec<u16>,
     brushes: BoundedResourceCache<ColorKey, ID2D1SolidColorBrush>,
     text_formats: BoundedResourceCache<TextFormatKey, IDWriteTextFormat>,
     assets: EmbeddedIconCache,
@@ -84,23 +79,20 @@ impl PresentationRenderer {
             unsafe { device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? };
         let write_factory: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let write_factory6: IDWriteFactory6 = write_factory.cast()?;
-        let bundled_fonts = BundledFontCollection::create(&write_factory6)?;
+        let write_factory5: IDWriteFactory5 = write_factory.cast()?;
+        let bundled_fonts = BundledFontCollection::create(&write_factory5)?;
         let modern_symbol_font =
             system_font_family_exists(&write_factory, w!("Segoe Fluent Icons"))?;
-        let default_interface_font_name =
-            resolve_interface_font(&write_factory, &InterfaceFont::Segoe);
         let mut renderer = Self {
             factory,
             _device: device,
             context,
             target: None,
             write_factory,
-            write_factory6,
             modern_symbol_font,
-            interface_font: InterfaceFont::Segoe,
-            interface_font_name: default_interface_font_name.clone(),
-            default_interface_font_name,
+            interface_font: InterfaceFont::default(),
+            system_interface_font: None,
+            bundled_family_name: utf16_z(FAMILY),
             brushes: BoundedResourceCache::new(CacheClass::D2dBrushes, 64),
             text_formats: BoundedResourceCache::new(CacheClass::DwriteTextFormats, 32),
             assets: EmbeddedIconCache::create()?,
@@ -465,40 +457,37 @@ impl PresentationRenderer {
         if let Some(format) = self.text_formats.get(&key) {
             return Ok(format.clone());
         }
-        let interface_font = utf16_z(&self.interface_font_name);
-        let default_interface_font = utf16_z(&self.default_interface_font_name);
-        let format = if style.family == FontFamily::Brand
-            || (style.family == FontFamily::Interface
-                && self.interface_font == InterfaceFont::Fraunces)
-        {
-            self.brand_text_format(style)?
-        } else {
-            let family = match style.family {
-                FontFamily::Interface => PCWSTR(interface_font.as_ptr()),
-                FontFamily::DefaultInterface => PCWSTR(default_interface_font.as_ptr()),
-                FontFamily::SystemSymbols if self.modern_symbol_font => {
-                    w!("Segoe Fluent Icons")
+        let (family, collection): (PCWSTR, Option<&IDWriteFontCollection>) =
+            match (style.family, &self.system_interface_font) {
+                (FontFamily::SystemSymbols, _) if self.modern_symbol_font => {
+                    (w!("Segoe Fluent Icons"), None)
                 }
-                FontFamily::SystemSymbols => w!("Segoe MDL2 Assets"),
-                FontFamily::Brand => unreachable!(),
+                (FontFamily::SystemSymbols, _) => (w!("Segoe MDL2 Assets"), None),
+                (FontFamily::Interface, Some(name)) => (PCWSTR(name.as_ptr()), None),
+                (
+                    FontFamily::Brand
+                    | FontFamily::Interface
+                    | FontFamily::DefaultInterface,
+                    _,
+                ) => (
+                    PCWSTR(self.bundled_family_name.as_ptr()),
+                    Some(self.bundled_fonts.collection()),
+                ),
             };
-            let weight = match style.weight {
-                FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
-                FontWeight::Semibold => {
-                    windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_SEMI_BOLD
-                }
-            };
-            unsafe {
-                self.write_factory.CreateTextFormat(
-                    family,
-                    None,
-                    weight,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    style.size,
-                    w!("en-us"),
-                )?
-            }
+        let weight = match style.weight {
+            FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
+            FontWeight::Semibold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        };
+        let format = unsafe {
+            self.write_factory.CreateTextFormat(
+                family,
+                collection,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                style.size,
+                w!("en-us"),
+            )?
         };
         unsafe {
             format.SetTextAlignment(match style.horizontal {
@@ -523,47 +512,9 @@ impl PresentationRenderer {
         }
 
         self.interface_font.clone_from(interface_font);
-        self.interface_font_name =
-            resolve_interface_font(&self.write_factory, interface_font);
+        self.system_interface_font =
+            resolve_system_font(&self.write_factory, interface_font);
         self.text_formats.clear();
-    }
-
-    fn brand_text_format(
-        &self,
-        style: TextStyle,
-    ) -> Result<IDWriteTextFormat, WindowsError> {
-        let weight = match style.weight {
-            FontWeight::Normal => 400.0,
-            FontWeight::Semibold => 600.0,
-        };
-        let axes = [
-            DWRITE_FONT_AXIS_VALUE {
-                axisTag: DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE,
-                value: style.size.clamp(9.0, 144.0),
-            },
-            DWRITE_FONT_AXIS_VALUE {
-                axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
-                value: weight,
-            },
-            DWRITE_FONT_AXIS_VALUE {
-                axisTag: FRAUNCES_SOFTNESS,
-                value: 0.0,
-            },
-            DWRITE_FONT_AXIS_VALUE {
-                axisTag: FRAUNCES_WONK,
-                value: 1.0,
-            },
-        ];
-        let format = unsafe {
-            self.write_factory6.CreateTextFormat(
-                w!("Fraunces"),
-                self.bundled_fonts.collection(),
-                &axes,
-                style.size,
-                w!("en-us"),
-            )?
-        };
-        format.cast()
     }
 
     fn ensure_embedded(
@@ -758,21 +709,14 @@ fn system_font_family_exists(
     Ok(exists.as_bool())
 }
 
-fn resolve_interface_font(factory: &IDWriteFactory, font: &InterfaceFont) -> String {
-    let requested = match font {
-        InterfaceFont::Segoe => "Segoe UI Variable Text",
-        InterfaceFont::Fraunces => return "Fraunces".into(),
-        InterfaceFont::System(name) => name,
+fn resolve_system_font(factory: &IDWriteFactory, font: &InterfaceFont) -> Option<Vec<u16>> {
+    let InterfaceFont::System(name) = font else {
+        return None;
     };
-    let requested_wide = utf16_z(requested);
-    if system_font_family_exists(factory, PCWSTR(requested_wide.as_ptr())).unwrap_or(false)
-    {
-        return requested.to_owned();
-    }
-    if system_font_family_exists(factory, w!("Segoe UI Variable Text")).unwrap_or(false) {
-        return "Segoe UI Variable Text".into();
-    }
-    "Segoe UI".into()
+    let name = utf16_z(name);
+    system_font_family_exists(factory, PCWSTR(name.as_ptr()))
+        .unwrap_or(false)
+        .then_some(name)
 }
 
 fn utf16_z(value: &str) -> Vec<u16> {

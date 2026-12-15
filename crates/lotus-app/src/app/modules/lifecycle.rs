@@ -59,6 +59,7 @@ impl ModuleHost {
             dock_model.settings().clone(),
             updates_allowed && is_installed().unwrap_or(false),
             updates_allowed,
+            shell_effects_allowed,
             services.applications.settings_icon_client(),
         )?;
         let context_menu_window = dock.create_context_menu_window()?;

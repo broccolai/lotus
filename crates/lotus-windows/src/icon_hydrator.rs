@@ -1,3 +1,5 @@
+mod thumbnail;
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,11 +58,18 @@ pub struct DockIconRequest {
 
 #[derive(Clone, Debug)]
 pub struct SettingsIconRequest {
+    pub target: SettingsIconTarget,
     pub identity: String,
     pub icon_source: PathBuf,
     pub custom_image_path: Option<PathBuf>,
     pub pixel_size: u32,
     pub settings_revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsIconTarget {
+    Native,
+    Preview { session: u64, row: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +105,7 @@ pub struct HydratedDockIcon {
 
 #[derive(Clone, Debug)]
 pub struct HydratedSettingsIcon {
+    pub target: SettingsIconTarget,
     pub identity: String,
     pub icon_source: PathBuf,
     pub custom_image_path: Option<PathBuf>,
@@ -577,7 +587,13 @@ fn hydrate_settings_icon(
         .as_deref()
         .and_then(|path| custom_images.image(path).ok())
         .or_else(|| source_icon(native_icons, &request.icon_source, request.pixel_size));
+    let icon = match request.target {
+        SettingsIconTarget::Native => icon,
+        SettingsIconTarget::Preview { .. } => icon
+            .and_then(|icon| thumbnail::fit(icon, request.pixel_size, &request.identity)),
+    };
     HydratedSettingsIcon {
+        target: request.target,
         identity: request.identity.clone(),
         icon_source: request.icon_source.clone(),
         custom_image_path: request.custom_image_path.clone(),
@@ -762,7 +778,8 @@ fn same_request(left: &IconHydrationResult, right: &IconHydrationResult) -> bool
                 && left.pixel_size == right.pixel_size
         }
         (IconHydrationResult::Settings(left), IconHydrationResult::Settings(right)) => {
-            left.identity == right.identity
+            left.target == right.target
+                && left.identity == right.identity
                 && left.icon_source == right.icon_source
                 && left.custom_image_path == right.custom_image_path
                 && left.pixel_size == right.pixel_size

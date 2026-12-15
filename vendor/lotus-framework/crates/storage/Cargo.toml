@@ -1,0 +1,20 @@
+[package]
+name = "lotus-framework-storage"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "JSON files, preferences, atomic writes, and cross-process file leases"
+
+[features]
+theme = ["dep:lotus-framework-core", "serde/derive"]
+
+[dependencies]
+lotus-framework-core = { path = "../core", version = "0.1.0", optional = true }
+serde = "1"
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+
+[lints]
+workspace = true

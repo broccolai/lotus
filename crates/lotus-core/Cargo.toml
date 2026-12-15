@@ -9,6 +9,8 @@ authors.workspace = true
 
 [dependencies]
 atomic-write-file.workspace = true
+lotus-framework-core.workspace = true
+lotus-framework-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

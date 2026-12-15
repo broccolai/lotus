@@ -24,7 +24,7 @@ try {
     Invoke-CargoStep 'format' @('fmt', '--all', '--', '--check')
     Invoke-CargoStep 'clippy' @('clippy', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings')
     Invoke-CargoStep 'test' @('test', '--workspace', '--all-features', '--locked')
-    Invoke-CargoStep 'build' @('build', '--locked', '-p', 'lotus-app', '-p', 'lotus-shell-bridge', '-p', 'lotus-explorer-bridge')
+    Invoke-CargoStep 'build' @('build', '--locked', '-p', 'lotus-app', '-p', 'lotus-settings-window', '-p', 'lotus-shell-bridge', '-p', 'lotus-explorer-bridge')
 }
 finally {
     Pop-Location

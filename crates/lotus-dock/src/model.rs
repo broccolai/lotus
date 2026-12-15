@@ -43,7 +43,12 @@ impl SettingsImpact {
     pub fn between(previous: &DockSettings, current: &DockSettings) -> Self {
         Self {
             changed: previous != current,
-            restart_required: restart_required(previous, current),
+            restart_required: previous
+                .general_options()
+                .requires_restart_to(current.general_options())
+                || previous
+                    .taskbar_options()
+                    .requires_restart_to(current.taskbar_options()),
         }
     }
 }
@@ -299,14 +304,4 @@ fn next_pin_id(pins: &[PinnedApp], preferred: &str) -> String {
         }
         suffix = suffix.saturating_add(1);
     }
-}
-
-fn restart_required(previous: &DockSettings, current: &DockSettings) -> bool {
-    previous.replace_windows_taskbar != current.replace_windows_taskbar
-        || previous.exclusive_taskbar_replacement != current.exclusive_taskbar_replacement
-        || previous.notification_badge_style != current.notification_badge_style
-        || (current.replace_windows_taskbar
-            && (previous.icon_size != current.icon_size
-                || previous.vertical_padding != current.vertical_padding
-                || previous.bottom_offset != current.bottom_offset))
 }

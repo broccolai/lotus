@@ -26,6 +26,12 @@ pub(super) enum IntegrationRecoverySource {
     AppBarPositionChanged,
 }
 
+pub(super) enum IntegrationRecoveryOutcome {
+    Disabled,
+    Recovered,
+    Degraded,
+}
+
 impl IntegrationRecoverySource {
     const fn diagnostic_name(self) -> &'static str {
         match self {
@@ -188,13 +194,13 @@ impl IntegrationRecovery {
         &mut self,
         source: IntegrationRecoverySource,
         context: &mut IntegrationRecoveryContext<'_>,
-    ) {
+    ) -> IntegrationRecoveryOutcome {
         lotus_windows::diagnostics::record_diagnostic(
             "integration.recovery_requested",
             &format!("source={}", source.diagnostic_name()),
         );
         if !self.shell_effects_allowed {
-            return;
+            return IntegrationRecoveryOutcome::Disabled;
         }
         if source == IntegrationRecoverySource::AppBarPositionChanged {
             self.shell.recover(
@@ -207,7 +213,11 @@ impl IntegrationRecovery {
                 "integration.appbar_position_reconciled",
                 &format!("shell={:?}", self.shell.health()),
             );
-            return;
+            return if self.shell.health() == ShellIntegrationHealth::Degraded {
+                IntegrationRecoveryOutcome::Degraded
+            } else {
+                IntegrationRecoveryOutcome::Recovered
+            };
         }
         self.lifecycle.recover_registration();
         let mut degraded = false;
@@ -283,7 +293,7 @@ impl IntegrationRecovery {
 
         context.primary_dock.invalidate();
         context.auxiliary.invalidate_surfaces();
-        self.record_recovery_outcome(source, context, degraded, tray_health);
+        self.record_recovery_outcome(source, context, degraded, tray_health)
     }
 
     fn record_recovery_outcome(
@@ -292,7 +302,7 @@ impl IntegrationRecovery {
         context: &IntegrationRecoveryContext<'_>,
         mut degraded: bool,
         tray_health: lotus_windows::tray::TrayIntegrationHealth,
-    ) {
+    ) -> IntegrationRecoveryOutcome {
         let lifecycle_health = match self.lifecycle.health() {
             SystemLifecycleHealth::Healthy => "healthy",
             SystemLifecycleHealth::Degraded => {
@@ -325,5 +335,10 @@ impl IntegrationRecovery {
                 input_health,
             ),
         );
+        if degraded {
+            IntegrationRecoveryOutcome::Degraded
+        } else {
+            IntegrationRecoveryOutcome::Recovered
+        }
     }
 }

@@ -17,15 +17,27 @@ Copyright (c) Microsoft Corporation.
 
 Licensed under the MIT License: https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE
 
-## Fraunces
+## Instrument Sans
 
-The Lotus setup wordmark uses Fraunces from Google Fonts.
+Lotus uses Instrument Sans for its default interface and wordmarks.
 
-Copyright 2020 The Fraunces Project Authors.
+Copyright 2022 The Instrument Sans Project Authors.
 
 Licensed under the SIL Open Font License, Version 1.1. Distributed builds include the complete
-license at `licenses/Fraunces-OFL.txt`; the source copy is
-`crates/lotus-windows/assets/fonts/OFL.txt`.
+license at `licenses/InstrumentSans-OFL.txt`; the source copy is
+`vendor/lotus-framework/crates/core/assets/fonts/InstrumentSans-OFL.txt`.
+
+## Lucide
+
+The Iced Settings window uses icons from Lucide through Lotus Framework.
+The source and license are in `vendor/lotus-framework/crates/ui/assets/lucide`.
+Distributed builds include the ISC and Feather MIT notices in `licenses/Lucide.txt`.
+
+## Tabler and Phosphor
+
+Lotus Framework also bundles Tabler and Phosphor icons under the MIT license.
+Distributed builds include their notices in `licenses/Tabler.txt` and
+`licenses/Phosphor.txt`.
 
 ## MinHook
 

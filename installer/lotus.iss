@@ -31,13 +31,18 @@ VersionInfoProductVersion={#MyVersionInfoVersion}
 
 [Files]
 Source: "..\target\release\lotus.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\lotus-settings.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\lotus_shell_bridge.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\lotus_explorer_bridge.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\crates\lotus-windows\assets\fonts\OFL.txt"; DestDir: "{app}\licenses"; DestName: "Fraunces-OFL.txt"; Flags: ignoreversion
+Source: "..\vendor\lotus-framework\crates\core\assets\fonts\InstrumentSans-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\vendor\lotus-framework\crates\ui\assets\lucide\LICENSE"; DestDir: "{app}\licenses"; DestName: "Lucide.txt"; Flags: ignoreversion
+Source: "..\vendor\lotus-framework\crates\ui\assets\tabler\LICENSE"; DestDir: "{app}\licenses"; DestName: "Tabler.txt"; Flags: ignoreversion
+Source: "..\vendor\lotus-framework\crates\ui\assets\phosphor\LICENSE"; DestDir: "{app}\licenses"; DestName: "Phosphor.txt"; Flags: ignoreversion
 Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+#include "..\vendor\lotus-framework\scripts\Install-HealthMarker.iss"
 
 [Icons]
 Name: "{group}\lotus"; Filename: "{app}\{#MyAppExeName}"
@@ -61,14 +66,6 @@ begin
   Result := '--restart-after ' + IntToStr(GetCurrentProcessId) +
     ' --cleanup-update "' + ExpandConstant('{src}') +
     '" --open-settings --post-install-health';
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssPostInstall then
-    SaveStringToFile(
-      ExpandConstant('{app}\lotus-health.pending'),
-      '{#MyAppVersion}', False);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

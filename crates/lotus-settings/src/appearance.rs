@@ -122,8 +122,9 @@ pub fn theme_for(settings: &DockSettings) -> Theme {
     };
     theme.with_material_opacity(opacity).with_interface_font(
         match &settings.interface_font {
-            lotus_core::settings::InterfaceFont::Segoe => InterfaceFont::Segoe,
-            lotus_core::settings::InterfaceFont::Fraunces => InterfaceFont::Fraunces,
+            lotus_core::settings::InterfaceFont::InstrumentSans => {
+                InterfaceFont::InstrumentSans
+            }
             lotus_core::settings::InterfaceFont::System(name) => {
                 InterfaceFont::System(name.clone().into())
             }

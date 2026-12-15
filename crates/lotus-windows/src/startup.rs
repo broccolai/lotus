@@ -225,6 +225,8 @@ where
             restart_after = Some(process_id);
         } else if argument_eq(argument, "--open-settings") {
             open_settings = true;
+        } else if argument_eq(argument, "--framework-settings") {
+            // Older shortcuts used this flag to open the now-default Settings window.
         } else if argument_eq(argument, "--cleanup-update") {
             index += 1;
             cleanup_update = Some(PathBuf::from(

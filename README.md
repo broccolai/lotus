@@ -17,8 +17,20 @@ A native Windows 11 dock, search, and Alt+Tab replacement.
 Download the latest Lotus Setup from releases and run it. Lotus installs for your Windows
 account, appears in the Start menu and Installed apps, and opens first setup on its first run.
 
-The Windows zip remains available as a portable build: extract it and run `lotus.exe`. Portable
-use does not require an installer; remove its extracted folder when you no longer need it.
+For the portable build, extract the Windows ZIP and run `lotus.exe` from the extracted folder.
+Keep the included Settings executable beside it.
+
+Lotus Settings and Setup use Lotus Framework's standalone window, sidebar,
+rounded content pane, and controls. The dock supplies the settings and applies
+the changes. Its taskbar and Windows shell surfaces use the native renderer.
+The adopted framework revision is recorded in
+[`vendor/lotus-framework/README.md`](vendor/lotus-framework/README.md).
+
+## building from source
+
+Build the dock, Settings and both shell bridges together with `cargo build --locked --workspace`.
+Keep `lotus-settings.exe` beside `lotus.exe`. If the companion is missing, Lotus opens
+the legacy Settings window.
 
 ## uninstall
 
@@ -30,7 +42,7 @@ remove the extracted folder.
 Lotus supports native Windows 11. Some Windows shell flyout placement can vary by Windows build;
 when Lotus cannot safely place a flyout, Windows keeps its normal placement.
 
-If the dock or an integration is not behaving as expected, open Settings > About and try Restart
+If the dock or an integration is not behaving as expected, open Settings > Support and try Restart
 Lotus integration. Reset Lotus safely restores default settings while preserving a backup and
 custom assets. Export diagnostics creates a local, redacted text report for support.
 

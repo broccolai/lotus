@@ -8,6 +8,7 @@ mod search_events;
 mod settings_actions;
 mod settings_commit;
 mod settings_events;
+mod settings_setup;
 mod settings_support;
 mod update_events;
 mod window_events;

@@ -2,6 +2,9 @@ mod applications;
 mod assets;
 mod events;
 mod pickers;
+mod preview;
+mod preview_apps;
+mod preview_update;
 mod surface;
 mod updates;
 
@@ -10,23 +13,29 @@ use std::time::Instant;
 
 pub(in crate::app) use applications::application_records;
 pub(in crate::app) use events::{ApplicationPreviewRefresh, SettingsCommand};
-use lotus_core::settings::{ApplicationIconOverride, DockSettings};
+use lotus_core::dock::DockItem;
+use lotus_core::settings::{ApplicationIconOverride, DockSettings, UpdateChannel};
 use lotus_settings::scene::{
-    SettingsAction, SettingsPointerCapture, SettingsScene, SettingsSubmission,
-    SettingsUpdateActivity,
+    SettingsAction, SettingsApplicationRecord, SettingsPointerCapture, SettingsScene,
+    SettingsSubmission, SettingsUpdateActivity,
 };
+use lotus_settings_protocol::{AppPage, AppRequest, Setup, SetupMode, UpdateAction};
 use lotus_windows::graphics::{DeviceState, GraphicsDevice};
 use lotus_windows::icon_hydrator::{
-    HydratedSettingsIcon, SettingsIconClient, SettingsIconRequest,
+    HydratedSettingsIcon, SettingsIconClient, SettingsIconRequest, SettingsIconTarget,
 };
 use lotus_windows::interaction::PointerCursor;
 use lotus_windows::responsiveness::{LayoutOperation, METRICS};
 use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
+use lotus_windows::startup::StartupMode;
 use lotus_windows::update::{Release, UpdateResult, UpdateStartError};
 use lotus_windows::window::{
     SettingsEvent, SettingsKey as WindowSettingsKey, SettingsWindow,
 };
 pub(in crate::app) use pickers::{ApplicationIconOutcome, ColorOutcome, ColorTarget};
+pub(in crate::app) use preview::{
+    PreviewReplies, PreviewSetupStage, merge_preview_settings, preview_settings,
+};
 use surface::SettingsSurface;
 use updates::SettingsUpdates;
 
@@ -43,6 +52,8 @@ pub(in crate::app) struct SettingsRuntime {
     expected_icons: HashMap<String, SettingsIconRequest>,
     icon_settings_revision: u64,
     updates: SettingsUpdates,
+    integration_allowed: bool,
+    preview: preview::SettingsPreview,
 }
 
 impl SettingsRuntime {
@@ -51,6 +62,7 @@ impl SettingsRuntime {
         settings: DockSettings,
         installed: bool,
         updates_allowed: bool,
+        integration_allowed: bool,
         icon_hydrator: SettingsIconClient,
     ) -> Result<Self, AppError> {
         let scene = SettingsScene::new(window.dpi(), settings, installed)
@@ -67,6 +79,8 @@ impl SettingsRuntime {
             expected_icons: HashMap::new(),
             icon_settings_revision: 0,
             updates: SettingsUpdates::new(updates_allowed),
+            integration_allowed,
+            preview: preview::SettingsPreview::default(),
         })
     }
 
@@ -91,6 +105,32 @@ impl SettingsRuntime {
         required: bool,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        let mode = if required {
+            SetupMode::Required
+        } else {
+            SetupMode::Replay
+        };
+        if self.open_preview_at(
+            applied,
+            None,
+            Some(Setup {
+                mode,
+                options: applied.setup_options(),
+            }),
+        ) {
+            self.surface.hide();
+            return Ok(());
+        }
+        self.close_preview();
+        self.open_native_onboarding(applied, required, graphics)
+    }
+
+    fn open_native_onboarding(
+        &mut self,
+        applied: &DockSettings,
+        required: bool,
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
         self.surface.use_material(applied);
         self.scene.begin_onboarding(applied.clone(), required);
         self.show(graphics)
@@ -101,6 +141,7 @@ impl SettingsRuntime {
     }
 
     pub(in crate::app) fn hide(&mut self) {
+        self.close_preview();
         self.cancel_update_offer();
         self.scene.close_font_picker();
         self.surface.set_pointer_cursor(PointerCursor::Arrow);
@@ -113,6 +154,133 @@ impl SettingsRuntime {
 
     pub(in crate::app) const fn is_visible(&self) -> bool {
         self.surface.is_visible()
+    }
+
+    pub(in crate::app) fn open_preview(&mut self, applied: &DockSettings) -> bool {
+        self.open_preview_at(applied, None, None)
+    }
+
+    fn open_preview_at(
+        &mut self,
+        applied: &DockSettings,
+        focus: Option<&SettingsApplicationRecord>,
+        setup: Option<Setup>,
+    ) -> bool {
+        if self.is_visible() && setup.is_none() {
+            return false;
+        }
+        match self.preview.open(
+            applied,
+            self.updates.allowed(),
+            self.integration_allowed,
+            focus,
+            setup,
+        ) {
+            Ok(open) => open,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                lotus_windows::diagnostics::record_error(
+                    "settings.preview_open_failed",
+                    &error,
+                );
+                false
+            }
+        }
+    }
+
+    pub(in crate::app) fn close_preview(&mut self) {
+        if self.preview.has_session() {
+            self.icon_hydrator.request_settings(Vec::new());
+        }
+        self.preview.close();
+        self.updates.discard_preview_offer();
+    }
+
+    pub(in crate::app) fn preview_foreground_owner(
+        &self,
+    ) -> Option<lotus_windows::WindowHandle> {
+        self.preview.foreground_owner()
+    }
+
+    pub(in crate::app) fn open_preview_for_app(
+        &mut self,
+        settings: &DockSettings,
+        record: &SettingsApplicationRecord,
+    ) -> bool {
+        self.open_preview_at(settings, Some(record), None)
+    }
+
+    pub(in crate::app) fn begin_preview_setup(&mut self, settings: &DockSettings) -> bool {
+        self.preview.begin_setup_replay(settings)
+    }
+
+    pub(in crate::app) fn preview_setup_stage(&self) -> Option<PreviewSetupStage> {
+        self.preview.setup_stage()
+    }
+
+    pub(in crate::app) fn set_preview_setup_stage(
+        &mut self,
+        generation: u64,
+        stage: Option<PreviewSetupStage>,
+    ) {
+        self.preview.set_setup_stage(generation, stage);
+    }
+
+    pub(in crate::app) fn recover_preview_setup(
+        &mut self,
+        settings: &DockSettings,
+        graphics: &mut DeviceState,
+    ) -> Result<bool, AppError> {
+        if !self.preview.required_setup_disconnected() {
+            return Ok(false);
+        }
+        self.close_preview();
+        self.open_native_onboarding(settings, true, graphics)?;
+        Ok(true)
+    }
+
+    pub(in crate::app) fn preview_request(
+        &self,
+    ) -> Option<(u64, lotus_settings_protocol::Request, PreviewReplies)> {
+        self.preview.next()
+    }
+
+    pub(in crate::app) fn pick_preview_mascot(
+        &mut self,
+        directory: &std::path::Path,
+    ) -> lotus_settings_protocol::MascotPick {
+        self.preview.pick_mascot(directory)
+    }
+
+    pub(in crate::app) fn preview_imported_mascot(&self) -> Option<&str> {
+        self.preview.imported_mascot()
+    }
+
+    pub(in crate::app) fn preview_app_request(
+        &mut self,
+        request: AppRequest,
+        settings: &DockSettings,
+        catalog: &ApplicationCatalogSnapshot,
+        items: &[DockItem],
+        directory: &std::path::Path,
+    ) -> AppPage {
+        let (page, icons) = self
+            .preview
+            .app_request(request, settings, catalog, items, directory);
+        self.icon_hydrator.request_settings(icons);
+        page
+    }
+
+    pub(in crate::app) fn merge_preview_app_icons(&self, candidate: &mut DockSettings) {
+        self.preview.merge_app_icons(candidate);
+    }
+
+    pub(in crate::app) fn preview_app_icons_saved(
+        &mut self,
+        generation: u64,
+        applied: &DockSettings,
+    ) {
+        self.preview.app_icons_saved(generation, applied);
     }
 
     pub(in crate::app) fn diagnostic_surface_state(&self) -> (bool, bool, bool) {
@@ -129,7 +297,7 @@ impl SettingsRuntime {
 
     pub(in crate::app) fn set_applications(
         &mut self,
-        applications: Vec<lotus_settings::scene::SettingsApplicationRecord>,
+        applications: Vec<SettingsApplicationRecord>,
     ) {
         let _ = self.scene.set_applications(applications);
     }
@@ -169,9 +337,7 @@ impl SettingsRuntime {
         self.scene.applications().is_empty()
     }
 
-    pub(in crate::app) fn applications_snapshot(
-        &self,
-    ) -> Vec<lotus_settings::scene::SettingsApplicationRecord> {
+    pub(in crate::app) fn applications_snapshot(&self) -> Vec<SettingsApplicationRecord> {
         self.scene.applications().to_vec()
     }
 
@@ -192,7 +358,7 @@ impl SettingsRuntime {
 
     pub(in crate::app) fn complete_save(
         &mut self,
-        submitted: &SettingsSubmission,
+        submitted: Option<&SettingsSubmission>,
         applied: DockSettings,
         requires_restart: bool,
     ) -> bool {
@@ -274,7 +440,7 @@ impl SettingsRuntime {
     }
 
     pub(in crate::app) fn has_pending_events(&self) -> bool {
-        self.surface.has_pending_events()
+        self.surface.has_pending_events() || self.preview.pending()
     }
 
     fn resize(
@@ -473,7 +639,9 @@ impl SettingsRuntime {
         self.hydrated_icons.clear();
         self.expected_icons.clear();
         let _ = self.scene.retain_application_icons(&[]);
-        self.icon_hydrator.request_settings(Vec::new());
+        if !self.preview.has_session() {
+            self.icon_hydrator.request_settings(Vec::new());
+        }
         self.icon_settings_revision = self.icon_settings_revision.wrapping_add(1);
     }
 
@@ -525,16 +693,28 @@ impl SettingsRuntime {
         Ok(started)
     }
 
-    pub(in crate::app) fn drain_update_results(&self) -> Vec<UpdateResult> {
-        self.updates.drain_results()
+    pub(in crate::app) fn preview_update(
+        &mut self,
+        action: UpdateAction,
+        channel: UpdateChannel,
+        mode: StartupMode,
+    ) {
+        self.updates
+            .preview_action(&self.preview, action, channel, mode);
+    }
+
+    pub(in crate::app) fn drain_update_results(&mut self) -> Vec<UpdateResult> {
+        self.updates.drain_results(&self.preview)
     }
 
     pub(in crate::app) fn hydrate_application_previews(
         &mut self,
         applications: &ApplicationCatalogSnapshot,
-        dock_items: &[lotus_core::dock::DockItem],
+        dock_items: &[DockItem],
     ) {
-        applications::hydrate_previews(self, applications, dock_items);
+        if self.is_visible() {
+            applications::hydrate_previews(self, applications, dock_items);
+        }
     }
 
     pub(in crate::app) fn drain_hydrated_application_icons(
@@ -543,6 +723,10 @@ impl SettingsRuntime {
     ) -> bool {
         let mut changed = false;
         for result in results {
+            if matches!(result.target, SettingsIconTarget::Preview { .. }) {
+                self.preview.thumbnail(result);
+                continue;
+            }
             if result.pixel_size != applications::PREVIEW_ICON_PIXEL_SIZE
                 || result.settings_revision != self.icon_settings_revision
                 || !self
@@ -571,6 +755,7 @@ impl SettingsRuntime {
             self.hydrated_icons.insert(identity.clone(), result);
             changed |= self.scene.set_application_icon(&identity, icon);
         }
+        self.preview.flush_thumbnails();
         changed
     }
 

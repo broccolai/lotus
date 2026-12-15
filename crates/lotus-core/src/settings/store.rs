@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use atomic_write_file::AtomicWriteFile;
+use lotus_framework_storage::{JsonError, JsonFile, JsonFormat, WriteMode, write_atomic};
 use thiserror::Error;
 
 use super::codec::{
@@ -218,8 +218,12 @@ impl SettingsStore {
         description: &'static str,
     ) -> Result<(), SettingsStoreError> {
         let settings = settings.clone().normalized();
-        let json = encode_settings(&settings)?;
-        write_atomic_bytes(path, json.as_bytes(), description)
+        JsonFile::new(path)
+            .write(&settings, JsonFormat::PrettyLine, WriteMode::Replace)
+            .map_err(|error| match error {
+                JsonError::Io(error) => store_io(description, path, error),
+                JsonError::Json(error) => SettingsStoreError::Encode(error),
+            })
     }
 
     fn reset_backup_path(&self) -> Result<PathBuf, SettingsStoreError> {
@@ -243,12 +247,6 @@ impl SettingsStore {
         }
         Ok(candidate)
     }
-}
-
-fn encode_settings(settings: &DockSettings) -> Result<String, SettingsStoreError> {
-    let mut json = serde_json::to_string_pretty(settings)?;
-    json.push('\n');
-    Ok(json)
 }
 
 fn paths_alias(left: &Path, right: &Path) -> Result<bool, SettingsStoreError> {
@@ -290,12 +288,8 @@ fn write_atomic_bytes(
     bytes: &[u8],
     description: &'static str,
 ) -> Result<(), SettingsStoreError> {
-    let mut file = AtomicWriteFile::open(path)
-        .map_err(|error| store_io("open atomic file at", path, error))?;
-    file.write_all(bytes)
-        .map_err(|error| store_io(description, path, error))?;
-    file.commit()
-        .map_err(|error| store_io("commit atomic file at", path, error))
+    write_atomic(path, WriteMode::Replace, |file| file.write_all(bytes))
+        .map_err(|error| store_io(description, path, error))
 }
 
 fn store_io(operation: &'static str, path: &Path, source: io::Error) -> SettingsStoreError {

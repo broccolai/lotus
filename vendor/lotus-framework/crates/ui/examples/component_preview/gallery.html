@@ -1,0 +1,1234 @@
+﻿<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Lotus · Components</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --canvas: #222126;
+      --bg: #17171a;
+      --panel: #1e1e22;
+      --line: #ffffff13;
+      --muted: #aaa8b1;
+      --accent: #f5a5a5;
+      --rail: 228px;
+      font:
+        14px/1.45 "Instrument Sans",
+        "Segoe UI",
+        system-ui,
+        sans-serif;
+      background: var(--bg);
+      color: #f5f2f3;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body,
+    h1,
+    h2,
+    h3,
+    p,
+    figure {
+      margin: 0;
+    }
+    a,
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      text-decoration: none;
+    }
+    button,
+    input,
+    select {
+      background: none;
+      border: none;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button {
+      padding: 0;
+    }
+    button,
+    a,
+    .icon,
+    .tools,
+    header,
+    nav a,
+    .search,
+    .brand,
+    footer,
+    summary,
+    .controls,
+    .title,
+    .meta,
+    .mode {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    svg {
+      width: 17px;
+      height: 17px;
+      flex: none;
+      stroke: currentColor;
+      stroke-width: 1.65;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+    button,
+    a {
+      transition:
+        background 0.14s,
+        color 0.14s,
+        border-color 0.14s;
+    }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    aside {
+      width: var(--rail);
+      position: fixed;
+      inset: 0 auto 0 0;
+      background: linear-gradient(155deg, #2b2328 0%, #201f23 30%, #1c1c20 80%);
+      border-right: 1px solid var(--line);
+      padding: 0 14px 16px;
+      display: flex;
+      flex-direction: column;
+      overflow: auto;
+      z-index: 3;
+    }
+    .brand {
+      padding: 21px 10px 25px;
+      gap: 10px;
+      font-size: 19px;
+      font-weight: 600;
+      letter-spacing: -0.5px;
+    }
+    .brand svg {
+      width: 28px;
+      height: 28px;
+      color: var(--accent);
+      stroke-width: 1.45;
+    }
+    .brand small {
+      font-weight: 400;
+      font-size: 13px;
+      color: var(--muted);
+      letter-spacing: 0;
+      margin-left: -4px;
+    }
+    .search {
+      margin: 0 2px 21px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: #100e124f;
+      border: 1px solid #ffffff1c;
+      color: var(--muted);
+    }
+    .search:focus-within {
+      border-color: var(--accent);
+    }
+    input {
+      width: 100%;
+      min-width: 0;
+      padding: 0;
+      font-size: 13px;
+      color: white;
+      outline: none !important;
+    }
+    input::placeholder {
+      color: #aaa6af;
+    }
+    kbd {
+      font: 12px system-ui;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      padding: 0 5px;
+    }
+    nav a,
+    footer a {
+      padding: 8px 10px;
+      min-height: 36px;
+      border-radius: 7px;
+      font-size: 13px;
+      color: #d0cdd3;
+      gap: 11px;
+    }
+    nav a + a {
+      margin-top: 2px;
+    }
+    nav svg,
+    footer svg {
+      color: var(--muted);
+    }
+    nav a:hover,
+    footer a:hover,
+    .plain:hover,
+    .close:hover {
+      background: #ffffff0a;
+      color: white;
+    }
+    nav a[aria-current] {
+      background: color-mix(in srgb, var(--accent) 11%, transparent);
+      color: var(--accent);
+    }
+    nav a[aria-current] svg {
+      color: inherit;
+    }
+    nav span {
+      margin-left: auto;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      opacity: 0.69;
+    }
+    nav h3 {
+      margin: 21px 10px 7px;
+      color: #928e99;
+      font-weight: 550;
+      font-size: 12px;
+    }
+    footer {
+      margin-top: auto;
+      padding-top: 26px;
+      display: block;
+    }
+    footer a {
+      color: var(--muted);
+    }
+    footer a:first-child {
+      border-top: 1px solid var(--line);
+      border-radius: 0;
+      padding-top: 14px;
+    }
+    main {
+      margin-left: var(--rail);
+    }
+    header {
+      height: 64px;
+      padding: 0 32px;
+      border-bottom: 1px solid var(--line);
+      background: #17171af7;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      justify-content: space-between;
+    }
+    .meta {
+      font-size: 13px;
+      color: var(--muted);
+      gap: 12px;
+    }
+    .meta strong {
+      color: #eeeaf0;
+      font-weight: 500;
+    }
+    .meta i {
+      background: var(--accent);
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+    }
+    .meta b {
+      font-weight: 400;
+      color: #645f68;
+    }
+    .controls {
+      gap: 14px;
+    }
+    .mode {
+      padding: 3px;
+      gap: 1px;
+      background: #101013;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+    }
+    .mode button,
+    .plain,
+    .close {
+      border-radius: 6px;
+      font-size: 13px;
+      padding: 6px 10px;
+      color: var(--muted);
+      gap: 7px;
+    }
+    .mode button:hover {
+      color: white;
+    }
+    .mode [aria-pressed="true"] {
+      background: #36353b;
+      color: white;
+      box-shadow: 0 1px 3px #0003;
+    }
+    .page {
+      padding: 32px 32px 72px;
+      max-width: 1550px;
+      margin: auto;
+    }
+    .title {
+      justify-content: space-between;
+      margin-bottom: 28px;
+    }
+    h1 {
+      font-size: 27px;
+      font-weight: 600;
+      letter-spacing: -0.85px;
+      line-height: 1.2;
+    }
+    .title p,
+    figcaption,
+    .count {
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .title p {
+      margin-top: 6px;
+    }
+    select {
+      font-size: 13px;
+      padding: 7px 10px;
+      border-radius: 7px;
+      background: #222226;
+      border: 1px solid var(--line);
+    }
+    .filter {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .filter select {
+      color: #ebe9ed;
+    }
+    section + section {
+      margin-top: 34px;
+    }
+    h2 {
+      font-size: 16px;
+      letter-spacing: -0.25px;
+      font-weight: 580;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    h2 svg {
+      color: var(--accent);
+      width: 18px;
+      height: 18px;
+    }
+    .count {
+      font-weight: 400;
+      margin-left: 1px;
+    }
+    .grid {
+      display: grid;
+      grid-auto-flow: dense;
+      grid-template-columns: repeat(auto-fill, minmax(min(247px, 100%), 1fr));
+      gap: 14px;
+    }
+    .tile {
+      border: 1px solid #ffffff12;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+      text-align: left;
+      gap: 0;
+      min-width: 0;
+      align-items: stretch;
+      transition:
+        border-color 0.15s,
+        background 0.15s;
+    }
+    .tile:hover {
+      border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+      background: #29272b;
+    }
+    .stage {
+      min-height: 134px;
+      flex: 1;
+      display: grid;
+      place-items: center;
+      background: var(--canvas);
+      overflow: hidden;
+      padding: 12px 0;
+    }
+    .stage img,
+    figure img {
+      max-width: 100%;
+      display: block;
+      height: auto;
+    }
+    .label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 13px 15px;
+      border-top: 1px solid var(--line);
+      font-weight: 500;
+      font-size: 13px;
+    }
+    .label svg {
+      margin-left: auto;
+      width: 15px;
+      color: #88858e;
+    }
+    .tile:hover svg {
+      color: var(--accent);
+    }
+    .wide {
+      grid-column: 1/-1;
+    }
+    .medium {
+      grid-column: span 2;
+    }
+    article {
+      padding: 16px 0 22px;
+      border-top: 1px solid var(--line);
+    }
+    article h3 {
+      font-size: 14px;
+      font-weight: 500;
+      margin-bottom: 14px;
+    }
+    .states {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(var(--width), 100%), 1fr));
+      gap: 14px;
+    }
+    figure {
+      min-width: 0;
+    }
+    figure a {
+      border-radius: 8px;
+      background: var(--canvas);
+      justify-content: center;
+      overflow: hidden;
+      min-height: 84px;
+      outline: 1px solid var(--line);
+      outline-offset: -1px;
+      height: calc(100% - 26px);
+    }
+    figure a:hover {
+      outline-color: var(--accent);
+    }
+    figcaption {
+      margin-top: 6px;
+      text-align: center;
+      font-size: 12px;
+    }
+    dialog {
+      width: min(1050px, 92vw);
+      max-height: 86vh;
+      border-radius: 16px;
+      border: 1px solid #ffffff22;
+      background: #19191d;
+      padding: 0;
+      box-shadow: 0 24px 100px #0008;
+      color: inherit;
+    }
+    dialog::backdrop {
+      background: #09090cc9;
+      backdrop-filter: blur(5px);
+    }
+    dialog header {
+      padding: 0 20px;
+    }
+    dialog h2 {
+      margin: 0;
+    }
+    .close {
+      padding: 8px;
+    }
+    dialog .states {
+      padding: 22px;
+    }
+    .empty {
+      padding: 70px 0;
+      color: var(--muted);
+    }
+    .empty button {
+      margin-top: 12px;
+      color: var(--accent);
+    }
+    #menu,
+    #shade {
+      display: none;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    @media (max-width: 850px) {
+      :root {
+        --rail: 204px;
+      }
+      .page,
+      header {
+        padding-inline: 20px;
+      }
+      .medium {
+        grid-column: 1/-1;
+      }
+      .meta b,
+      .meta span {
+        display: none;
+      }
+    }
+    @media (max-width: 720px) {
+      main {
+        margin: 0;
+      }
+      aside {
+        display: none;
+        width: 242px;
+      }
+      body.open aside {
+        display: flex;
+      }
+      body.open #shade {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: #0009;
+        z-index: 2;
+      }
+      #menu {
+        display: flex;
+        padding: 8px;
+        margin-left: -8px;
+      }
+      .mode button {
+        font-size: 0;
+        gap: 0;
+      }
+      .meta {
+        margin-right: auto;
+      }
+      .page {
+        padding-top: 24px;
+      }
+      .title {
+        flex-wrap: wrap;
+        gap: 14px;
+      }
+      h1 {
+        font-size: 23px;
+      }
+      .filter {
+        gap: 6px;
+      }
+      .grid {
+        gap: 12px;
+      }
+    }
+    /*DEMO_STYLE*/
+  </style>
+  <body>
+    <button id="shade" aria-label="Close navigation"></button>
+    <aside>
+      <a class="brand" href="#components"
+        ><svg viewBox="0 0 28 28">
+          <path
+            d="M14 24C9 19 7 13 14 3c7 10 5 16 0 21Zm0 0C5 23 2 18 1 10c5 0 8 2 10 5m3 9c9-1 12-6 13-14-5 0-8 2-10 5M6 11 5 6l6 3m11 2 1-5-6 3"
+          /></svg
+        >Lotus <small>Framework</small></a
+      >
+      <label class="search"
+        ><span class="icon" data-icon="search"></span
+        ><input type="search" placeholder="Find components" aria-label="Find components" /><kbd
+          >/</kbd
+        ></label
+      >
+      <nav aria-label="Components"></nav>
+      <footer>
+        <a href="atlas.png" download
+          ><span class="icon" data-icon="download"></span>Download atlas</a
+        ><a href="report.json"><span class="icon" data-icon="file"></span>Render report</a>
+      </footer>
+    </aside>
+    <main>
+      <header>
+        <button class="plain" id="menu" aria-label="Open navigation" data-icon="menu"></button>
+        <div class="meta"></div>
+        <div class="mode">
+          <button id="gallery"><span class="icon" data-icon="grid"></span>Playground</button
+          ><button id="compare"><span class="icon" data-icon="rows"></span>Compare states</button>
+        </div>
+      </header>
+      <div class="page">
+        <div class="title">
+          <div>
+            <h1></h1>
+            <p aria-live="polite"></p>
+          </div>
+          <label class="filter"
+            >Preview
+            <select aria-label="Preview state"></select
+          ></label>
+        </div>
+        <div id="results"></div>
+      </div>
+    </main>
+    <dialog aria-labelledby="detail">
+      <header>
+        <h2 id="detail"></h2>
+        <button class="close" data-icon="close" aria-label="Close"></button>
+      </header>
+      <div id="images"></div>
+    </dialog>
+    <script type="application/json" id="data">
+      /*CATALOGUE*/
+    </script>
+    <script>
+      const $ = (selector) => document.querySelector(selector);
+      const { report, native, web, themes, tokens } = JSON.parse($("#data").textContent);
+      const icons = {
+        grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+        rows: "M3 4h18v6H3zM3 14h18v6H3z",
+        search: "M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 15.5 21 21",
+        menu: "M3 5h18M3 12h18M3 19h18",
+        close: "M6 6l12 12M6 18 18 6",
+        download: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
+        file: "M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4",
+        buttons: "M5 4l15 8-7 1-3 7zM14 14l5 6",
+        choices: "M8 6h8a6 6 0 1 1 0 12H8A6 6 0 0 1 8 6M8 9a3 3 0 1 1 0 6 3 3 0 1 1 0-6",
+        fields: "M8 5H4v14h4M16 5h4v14h-4M12 5v14M10 5h4m-4 14h4",
+        lists: "M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5",
+        menus: "M3 4h18v16H3zM7 9h10M7 14h6",
+        feedback: "M2 12h5l3-8 4 16 3-8h5",
+        settings: "M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z",
+        desktop: "M3 4h18v13H3zM8 21h8m-4-4v4M9 4v13",
+        layouts: "M3 3h18v18H3zM3 10h18M13 10v11",
+        expand: "M14 4h6v6M20 4l-7 7M10 20H4v-6m0 6 7-7",
+        type: "M4 8V4h16v4M12 4v16m-4 0h8",
+      };
+      Object.assign(icons, {
+        foundations: icons.type,
+        components: icons.buttons,
+        rows: icons.grid,
+        patterns: icons.rows,
+        applications: icons.desktop,
+      });
+      function icon(name) {
+        return '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + icons[name] + '"/></svg>';
+      }
+      document
+        .querySelectorAll("[data-icon]")
+        .forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
+      const groupsBySection = {
+        components: [
+          ["Actions", "primary-button icon-action link"],
+          ["Input & selection", "search-field range switch-row segmented picker-trigger"],
+          ["Lists & feedback", "menu-option list-row progress"],
+        ],
+        patterns: [
+          ["Toolbars & forms", "command-group search-and-choices amount-fields opacity-draft"],
+          [
+            "Rows & collections",
+            "activity-row counted-heading artwork-cell detail-rows searchable-list",
+          ],
+          ["Status & feedback", "compact-status progress-feedback rail-status-saved confirmation"],
+          ["Navigation & settings", "theme-card page-navigation reminder-grid studio-agenda"],
+        ],
+        applications: [
+          ["Preferences", "digest-settings restore-wizard about-credits"],
+          ["Desktop", "studio-dock field-tools update-retry"],
+          ["Planning", "studio-schedule studio-task"],
+        ],
+      };
+      const groups = [
+        ["foundations", "Foundations", "type-and-icons"],
+        ["components", "Components"],
+        ["patterns", "Patterns"],
+        ["applications", "App examples"],
+      ];
+      // Describe compositions by the controls and layout roles visible in each example.
+      const parts = {
+        "digest-settings": "Saves only in this preview.",
+        "activity-row": "Artwork, label and readout",
+        "summary-row": "Text stack and count",
+        "divided-rows": "List rows and dividers",
+        "counted-heading": "Heading and count",
+        "artwork-cell": "Image and selection",
+        "artwork-tile": "Image and text stack",
+        "compact-status": "Indicator and label",
+        "status-notice": "Status, text and action",
+        "progress-feedback": "Progress, label and readout",
+        "rail-status-saved": "Status indicator and tooltip",
+        "detail-rows": "Labels and aligned values",
+        "studio-agenda": "Artwork, timing and icon button",
+        "studio-task": "Menu heading, caption and buttons",
+        "command-group": "Buttons with shared sizing",
+        "search-and-choices": "Input and segmented control",
+        "catalogue-tools": "Input, segmented control, picker and switch",
+        "amount-fields": "Labels and numeric inputs",
+        "theme-card": "Palette preview and selection",
+        confirmation: "Message and buttons",
+        "page-navigation": "Tabs and selection",
+        "field-tools": "Icon button and segmented control",
+        "studio-dock": "Rail, navigation and status",
+        "reminder-grid": "Timed reminders in a grid",
+        "opacity-draft": "Range and percentage input",
+        "update-retry": "Status and retry action",
+        "studio-schedule": "Schedule rows and timing",
+        "searchable-list": "Search toolbar and list rows",
+        "about-credits": "Credits and expandable rows",
+        "restore-wizard": "Choices and command group",
+      };
+      // Native fixtures stay independent for rendering and regression checks.
+      // A family groups those fixtures only at the browsing boundary.
+      const families = [
+        [
+          "List row",
+          {
+            "list-row": "Standard",
+            "utility-row": "With icon",
+            "utility-row-long": "Long label",
+          },
+        ],
+        [
+          "Activity rows",
+          {
+            "activity-row": "Activity",
+            "summary-row": "Summary",
+            "divided-rows": "Dividers",
+          },
+        ],
+        [
+          "Artwork",
+          {
+            "artwork-cell": "Image",
+            "artwork-tile": "Tile",
+          },
+        ],
+        ["Status", { "compact-status": "Compact", "status-notice": "Notice" }],
+        [
+          "Progress row",
+          {
+            "progress-feedback": "Tracked",
+          },
+        ],
+        [
+          "Search toolbar",
+          {
+            "search-and-choices": "Inline",
+            "narrow-search": "Stacked",
+            "catalogue-tools": "With filters",
+          },
+        ],
+        [
+          "List workspace",
+          {
+            "searchable-list": "Regular",
+            "searchable-list-compact": "Compact",
+            "scroll-edge-hint": "Scroll hint",
+          },
+        ],
+
+        [
+          "Input",
+          {
+            "search-field": "Search",
+            "text-field": "Text",
+            "table-field": "Table number",
+            "number-field": "Number",
+            "percentage-field": "Percentage",
+            "time-field": "Time",
+          },
+        ],
+        ["Menu item", { "menu-option": "Choice", "menu-item-long": "Long label" }],
+        [
+          "Button",
+          {
+            "primary-button": "Primary",
+            "text-button": "Standard",
+            "destructive-button": "Destructive",
+            "labeled-button": "With icon",
+            "toggle-button": "Toggle",
+            "artwork-action": "On artwork",
+            "busy-action": "Busy",
+          },
+        ],
+        [
+          "Icon button",
+          {
+            "icon-action": "Edit",
+            "toolbar-icon": "Search",
+            "bell-icon": "Reminder",
+            "icon-trigger": "Menu",
+          },
+        ],
+        [
+          "Switch",
+          {
+            "switch-row": "With icon",
+            "control-switch": "Inline",
+            "preference-switch": "Preference",
+            "labeled-switch": "Aligned",
+          },
+        ],
+        ["Segmented control", { segmented: "Compact", "tracked-segments": "Toolbar" }],
+        [
+          "Rail status",
+          {
+            "rail-status-saved": "Saved",
+            "rail-status-waiting": "Waiting",
+            "rail-status-attention": "Attention",
+          },
+        ],
+      ];
+      const entries = new Map(report.components.map((item) => [item.component, item]));
+      function groupItems(names) {
+        const items = [];
+        for (const key of names.split(" ")) {
+          const family = families.find(([, options]) => Object.hasOwn(options, key));
+          if (!family) {
+            if (!entries.has(key)) continue;
+            items.push(entries.get(key));
+            entries.delete(key);
+            continue;
+          }
+          const [title, options] = family;
+          const variants = Object.keys(options)
+            .filter((id) => entries.has(id))
+            .map((id) => {
+              const item = entries.get(id);
+              entries.delete(id);
+              return { ...item, variant: options[id] };
+            });
+          if (!variants.length) continue;
+          items.push({
+            component: variants[0].component,
+            title,
+            variants,
+            images: variants.flatMap((v) => v.images),
+          });
+        }
+        return items;
+      }
+      const sections = groups
+        .map(([id, title, names]) => ({
+          id,
+          title,
+          items: groupItems(names ?? groupsBySection[id].map(([, keys]) => keys).join(" ")),
+        }))
+        .filter((section) => section.items.length);
+      if (entries.size)
+        sections.push({ id: "other", title: "Other components", items: [...entries.values()] });
+      if (native) {
+        sections.push({
+          id: "native",
+          title: "Native reference",
+          items: [
+            {
+              component: "native-window",
+              images: [
+                { file: "native.png", state: "native-window" },
+                { file: "matched-offscreen.png", state: "matched-offscreen" },
+              ],
+            },
+          ],
+        });
+        $("footer").insertAdjacentHTML(
+          "beforeend",
+          '<a href="native.json">' + icon("file") + "Native report</a>",
+        );
+      }
+      const all = sections.flatMap((section) => section.items);
+      const titleCase = (name) =>
+        name.replaceAll("-", " ").replace(/^./, (letter) => letter.toUpperCase());
+      const labels = {
+        "digest-settings": "Email digest",
+        "studio-schedule": "Upcoming schedule",
+        "studio-agenda": "Schedule entry",
+        "studio-dock": "Desktop dock",
+        "studio-task": "Backup task",
+        "type-and-icons": "Typography & icons",
+        "labeled-button": "Button with icon",
+        "icon-action": "Icon button",
+        "busy-action": "Busy button",
+        "utility-row-long": "Long utility row",
+        "menu-item-long": "Long menu item",
+        "searchable-list-compact": "Compact searchable list",
+      };
+      const label = (item) => item.title || labels[item.component] || titleCase(item.component);
+      const search = $("input"),
+        filter = $(".filter select"),
+        dialog = $("dialog");
+      const navLink = (id, title, count) =>
+        '<a href="#' +
+        id +
+        '">' +
+        icon(icons[id] ? id : "grid") +
+        title +
+        "<span>" +
+        count +
+        "</span></a>";
+      $("nav").innerHTML = sections
+        .map(({ id, title, items }) => navLink(id, title, items.length))
+        .join("");
+      function grouped(id, items) {
+        const remaining = new Set(items);
+        const result = [];
+        for (const [title, keys] of groupsBySection[id] || []) {
+          const names = keys.split(" ");
+          const members = items.filter((item) =>
+            variantsOf(item).some((v) => names.includes(v.component)),
+          );
+          if (!members.length) continue;
+          members.forEach((item) => remaining.delete(item));
+          result.push([title, members]);
+        }
+        if (remaining.size) result.push(["", [...remaining]]);
+        return result;
+      }
+      if (!web) $("#gallery").lastChild.textContent = "Gallery";
+      filter.add(new Option(web ? "Interactive" : "Default", ""));
+      function scopeStates(items) {
+        const prior = filter.value;
+        filter.length = 1;
+        for (const state of new Set(
+          items.flatMap((item) => item.images.map((image) => image.state)),
+        ))
+          filter.add(new Option(titleCase(state), state));
+        filter.value = prior;
+        if (filter.selectedIndex < 0) filter.selectedIndex = 0;
+      }
+      let compare = false;
+      let galleryTop = 0;
+      function preview(item) {
+        return item.images.find((image) => image.state === filter.value) || item.images[0];
+      }
+      function states(item) {
+        if (item.variants)
+          return item.variants
+            .map(
+              (v) => '<div class="variant-set"><h4>' + v.variant + "</h4>" + states(v) + "</div>",
+            )
+            .join("");
+
+        const toggle = item.images.some((i) => i.state === "on");
+        const width = Math.min(900, item.images[0].width || 420);
+        return (
+          '<div class="states" style="--canvas:' +
+          (item.canvas || "#222126") +
+          ";--width:" +
+          width +
+          'px">' +
+          item.images
+            .map(
+              ({ file, state }) =>
+                '<figure><a href="' +
+                file +
+                '" title="Open original PNG"><img src="' +
+                file +
+                '" alt="' +
+                label(item) +
+                " · " +
+                state +
+                '"></a><figcaption>' +
+                (toggle && state === "rest" ? "Off" : titleCase(state)) +
+                "</figcaption></figure>",
+            )
+            .join("") +
+          "</div>"
+        );
+      }
+      /*DEMOS*/
+      const selections = new Map(),
+        searchSelections = new Map();
+      const variantsOf = (item) => item.variants || [item];
+      function candidates(item) {
+        return variantsOf(item).filter(
+          (v) => !filter.value || v.images.some((i) => i.state === filter.value),
+        );
+      }
+      function matchesSearch(item, v, query) {
+        const text = [item.title, label(v), v.component, v.variant].join(" ").toLowerCase();
+        if (item.title === "Button") query = query.replace(/\bbusy\b/g, "");
+        if (v.images.some((i) => i.state === "disabled"))
+          query = query.replace(/\b(disabled|ready)\b/g, "");
+        return query.split(/\s+/).every((word) => text.includes(word));
+      }
+      function card(item, inspecting = false) {
+        if (compare && !inspecting)
+          return "<article><h3>" + label(item) + "</h3>" + states(item) + "</article>";
+        const interactive = web && (inspecting || !filter.value);
+        const choices = inspecting ? variantsOf(item) : candidates(item);
+        const query = search.value.trim().toLowerCase();
+        const selected = (query ? searchSelections : selections).get(item.component);
+        const variant =
+          choices.find((v) => v.component === selected?.id) ||
+          choices.find((v) => matchesSearch(item, v, query)) ||
+          choices[0];
+        const button = item.title === "Button" && interactive;
+        const mode =
+          selected?.mode ||
+          (query.includes("disabled")
+            ? "Disabled"
+            : query.includes("busy") || variant.component === "busy-action"
+              ? "Busy"
+              : "Ready");
+        const styles =
+          button && choices.length > 1
+            ? choices.filter((v) => v.component !== "busy-action")
+            : choices;
+        const current = styles.includes(variant) ? variant : styles[0];
+        const image = preview(current);
+        const demo = interactive && current.logical_width;
+        const canvas =
+          demo && activeTheme.name !== report.theme ? activeTheme.canvas : current.canvas;
+        const picture = `<img loading="lazy" src="${image.file}" alt="${titleCase(image.state)}">`;
+        const chooser =
+          styles.length > 1
+            ? `<select aria-label="${label(item)} variant" data-variant>${styles.map((v) => `<option value="${v.component}" ${v === current ? "selected" : ""}>${v.variant}</option>`).join("")}</select>`
+            : "";
+        const modes =
+          button && !["toggle-button", "artwork-action"].includes(current.component)
+            ? ["Ready", "Busy", "Disabled"]
+            : current.images.some((i) => i.state === "disabled")
+              ? ["Ready", "Disabled"]
+              : ["Ready"];
+        const activeMode = modes.includes(mode) ? mode : "Ready";
+        const state =
+          button || (interactive && (inspecting || activeMode === "Disabled") && modes.length > 1)
+            ? `<select aria-label="${label(item)} state" data-mode>${modes.map((m) => `<option ${m === activeMode ? "selected" : ""}>${m}</option>`).join("")}</select>`
+            : "";
+        const width = Math.max(...variantsOf(item).map((v) => v.logical_width || 800));
+        return `<div data-family="${item.component}" class="tile ${width > 500 ? "wide" : width > 288 ? "medium" : ""}" style="--canvas:${canvas || "#222126"}">
+          <div class="stage">${demo ? surface(current, activeMode) : picture}</div>
+          <div class="tile-footer">
+          <button class="label" data-item="${item.component}" aria-label="Inspect ${label(item)}">${label(item)}${icon("expand")}</button>
+          ${chooser}${state}</div>
+        </div>`;
+      }
+      $("#results").onchange = (e) => {
+        if (!e.target.matches("[data-variant],[data-mode]")) return;
+        const tile = e.target.closest("[data-family]");
+        const item = all.find((entry) => entry.component === tile.dataset.family);
+        remember(tile, item);
+        const focus = e.target.matches("[data-mode]") ? "[data-mode]" : "[data-variant]";
+        replaceTile(tile, item, focus);
+      };
+      function replaceTile(tile, item, focus) {
+        const replacement = document.createElement("template");
+        replacement.innerHTML = card(item);
+        const next = replacement.content.firstElementChild;
+        const old = tile.querySelector(".demo");
+        if (old) {
+          observer.unobserve(old);
+          stop(old);
+        }
+        tile.replaceWith(next);
+        const demo = next.querySelector(".demo");
+        if (demo) bindDemo(demo);
+        next.querySelector(focus)?.focus({ preventScroll: true });
+      }
+      function render() {
+        const query = search.value.trim().toLowerCase();
+        const current =
+          sections.find((s) => s.id === location.hash.slice(1)) ||
+          sections.find((s) => s.id === "components") ||
+          sections[0];
+        const selected = query ? null : current;
+        scopeStates(selected?.items ?? all);
+        syncTheme();
+        document.querySelectorAll("nav a").forEach((a) => {
+          if (a.hash === "#" + (selected?.id || "all")) a.setAttribute("aria-current", "page");
+          else a.removeAttribute("aria-current");
+        });
+        $("#compare").setAttribute("aria-pressed", compare);
+        $("#gallery").setAttribute("aria-pressed", !compare);
+        $(".filter").hidden = compare;
+        $("h1").textContent = query ? "Search results" : selected?.title || "Components";
+        let count = 0,
+          total = 0;
+        $("#results").innerHTML = (selected ? [selected] : sections)
+          .map(({ id, title, items }) => {
+            const matches = items.filter((item) => {
+              const text = [
+                title,
+                label(item),
+                parts[item.component] || "",
+                item.images.some((i) => i.state === "disabled") ? "ready disabled" : "",
+                ...variantsOf(item).flatMap((v) => [v.component, label(v), v.variant]),
+              ]
+                .join(" ")
+                .toLowerCase();
+              return (
+                query.split(/\s+/).every((word) => text.includes(word)) &&
+                (compare ||
+                  !filter.value ||
+                  item.images.some((image) => image.state === filter.value))
+              );
+            });
+            if (!matches.length) return "";
+            count += matches.length;
+            total += matches.reduce((n, item) => n + item.images.length, 0);
+            const name = selected
+              ? ""
+              : "<h2>" +
+                icon(icons[id] ? id : "grid") +
+                title +
+                '<span class="count">' +
+                matches.length +
+                "</span></h2>";
+            const clusters = selected ? grouped(id, matches) : [["", matches]];
+            return (
+              name +
+              clusters
+                .map(([heading, members], index) => {
+                  const title = heading ? `<h2 class="group-title">${heading}</h2>` : "";
+                  return `<section data-group="${index}">${title}<div class="${compare ? "matrix" : "grid"}">${members.map((item) => card(item)).join("")}</div></section>`;
+                })
+                .join("")
+            );
+          })
+          .join("");
+        const noun = query
+          ? "result"
+          : ({ components: "component", patterns: "pattern", foundations: "reference" }[
+              selected?.id
+            ] ?? "example");
+        $(".title p").textContent =
+          count +
+          " " +
+          noun +
+          (count === 1 ? "" : "s") +
+          (web && !compare && !filter.value
+            ? " \u00b7 Select a name to inspect"
+            : !filter.value || compare
+              ? " \u00b7 " + total + " captured state" + (total === 1 ? "" : "s")
+              : "");
+        if (selected?.id === "foundations" && !compare && !filter.value) showTokens();
+        if (selected?.id === "foundations" && !compare && !filter.value)
+          $(".title p").textContent = "Design tokens, typography and icons";
+        const nav = $("nav");
+        nav.querySelector(".jump")?.remove();
+        const headings = document.querySelectorAll(".group-title");
+        if (headings.length > 1) {
+          const jumps = document.createElement("div");
+          jumps.className = "jump";
+          for (const heading of headings) {
+            const link = document.createElement("button");
+            link.textContent = heading.textContent;
+            link.onclick = () => {
+              closeMenu();
+              heading.scrollIntoView({ block: "start" });
+            };
+            jumps.append(link);
+          }
+          nav.querySelector("[aria-current]")?.after(jumps);
+        }
+        setupDemos();
+        if (!count)
+          $("#results").innerHTML =
+            '<div class="empty">No matching components.<button id="reset">Clear filters</button></div>';
+        window.scrollTo(0, 0);
+      }
+      $("#results").onclick = (e) => {
+        if (e.target.id === "reset") {
+          search.value = filter.value = "";
+          render();
+          return;
+        }
+        const tile = e.target.closest("[data-item]");
+        if (!tile) return;
+        const item = all.find((item) => item.component === tile.dataset.item);
+        openInspector(item, tile);
+      };
+      function openInspector(item, tile) {
+        returnItem = null;
+        $("#detail").textContent = label(item);
+        if (!dialog.open) dialog.showModal();
+        inspect(item);
+        dialog.onclose = () => {
+          const preview = $("#images .demo");
+          if (preview) stop(preview);
+          $("#images").replaceChildren();
+          const top = window.scrollY;
+          render();
+          window.scrollTo(0, top);
+          if (tile) $(`[data-item="${tile.dataset.item}"]`)?.focus({ preventScroll: true });
+        };
+        dialog.scrollTop = 0;
+      }
+      $(".close").onclick = () => dialog.close();
+      dialog.onclick = (e) => {
+        if (e.target === dialog) dialog.close();
+      };
+      function closeMenu() {
+        document.body.classList.remove("open");
+      }
+      $("#shade").onclick = closeMenu;
+      $("#menu").onclick = () => {
+        document.body.classList.add("open");
+        search.focus();
+      };
+      $("aside").onclick = (e) => {
+        if (e.target.closest('a[href^="#"]')) {
+          closeMenu();
+          if (e.target.closest("a").hash === location.hash) {
+            search.value = filter.value = "";
+            render();
+          }
+        }
+      };
+      window.onhashchange = () => {
+        galleryTop = 0;
+        search.value = filter.value = "";
+        render();
+      };
+      search.oninput = () => {
+        galleryTop = 0;
+        searchSelections.clear();
+        render();
+      };
+      filter.onchange = render;
+      $("#gallery").onclick = () => {
+        if (!compare) return;
+        compare = false;
+        render();
+        window.scrollTo(0, galleryTop);
+      };
+      $("#compare").onclick = () => {
+        if (compare) return;
+        galleryTop = scrollY;
+        compare = true;
+        render();
+      };
+      document.onkeydown = (e) => {
+        if (dialog.open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest(".demo,select"))
+          return;
+        if (e.key === "/" && e.target !== search) {
+          e.preventDefault();
+          if (matchMedia("(max-width:720px)").matches) document.body.classList.add("open");
+          search.focus();
+          search.select();
+        }
+        if (e.key === "Escape") {
+          search.value = "";
+          closeMenu();
+          render();
+        }
+        if (e.key === "Enter" && e.target === search) {
+          e.preventDefault();
+          closeMenu();
+          ($("#results .label") || $("#results #reset") || $("#menu")).focus({
+            preventScroll: true,
+          });
+        }
+      };
+      render();
+    </script>
+  </body>
+</html>

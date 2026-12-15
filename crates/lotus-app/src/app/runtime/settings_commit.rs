@@ -1,6 +1,7 @@
 use lotus_core::settings::DockSettings;
 use lotus_dock::model::SettingsImpact;
 use lotus_settings::scene::SettingsSubmission;
+use lotus_settings_protocol::SetupMode;
 use lotus_windows::dialog::show_error;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::interaction::request_exit;
@@ -9,6 +10,7 @@ use lotus_windows::{WindowHandle, startup as startup_registration};
 
 use super::presentation::{apply_fullscreen_visibility, present_dock_change};
 use super::settings_events::SettingsEventContext;
+use super::settings_setup::complete_initial_setup;
 use crate::app::modules::ModuleHost;
 use crate::app::settings::{ColorOutcome, ColorTarget};
 use crate::app::settings_persistence::{
@@ -88,7 +90,7 @@ pub(super) fn apply_changed_settings(
         }
         let settings = context.dock_model.settings().clone();
         let mut change = prepare_settings_change(settings.clone(), &settings, mode);
-        complete_submission(&submitted, settings, &mut change.effects, context);
+        complete_submission(Some(&submitted), settings, &mut change.effects, context);
         if mode == SettingsApplyMode::OnboardingRestart {
             context.auxiliary.end_onboarding();
         }
@@ -132,6 +134,14 @@ pub(super) fn apply_persisted_settings(
     settings: DockSettings,
     context: &mut SettingsEventContext<'_>,
 ) -> Result<(), AppError> {
+    let initial_setup = match &reason {
+        SettingsSaveReason::PreviewSetup {
+            generation,
+            mode: SetupMode::Required,
+            replies,
+        } => Some((*generation, replies.clone())),
+        _ => None,
+    };
     let (mode, submitted) = match reason {
         SettingsSaveReason::Apply {
             onboarding,
@@ -142,8 +152,10 @@ pub(super) fn apply_persisted_settings(
             } else {
                 SettingsApplyMode::Ordinary
             };
-            (mode, submitted)
+            (mode, Some(submitted))
         }
+        SettingsSaveReason::PreviewSettings { .. }
+        | SettingsSaveReason::PreviewSetup { .. } => (SettingsApplyMode::Ordinary, None),
         SettingsSaveReason::Reorder | SettingsSaveReason::Pin => {
             let applications = context.auxiliary.reconcile_application_view(
                 context.window_tracker.current_windows(),
@@ -181,7 +193,12 @@ pub(super) fn apply_persisted_settings(
         context.window_tracker.current_windows(),
         applications.clone(),
     )?;
-    complete_submission(&submitted, settings, &mut change.effects, context);
+    if let Some((generation, replies)) = initial_setup {
+        // A first-run process has no active modules. Start them from the saved
+        // settings through the usual startup path in the replacement process.
+        return complete_initial_setup(generation, &replies, context);
+    }
+    complete_submission(submitted.as_deref(), settings, &mut change.effects, context);
     context.auxiliary.reconcile_switcher_windows(
         context.window_tracker.current_windows(),
         applications,
@@ -194,7 +211,7 @@ pub(super) fn apply_persisted_settings(
 }
 
 fn complete_submission(
-    submitted: &SettingsSubmission,
+    submitted: Option<&SettingsSubmission>,
     settings: DockSettings,
     effects: &mut SettingsEffects,
     context: &mut SettingsEventContext<'_>,
@@ -206,10 +223,9 @@ fn complete_submission(
         requested != RestartDisposition::None,
     );
     effects.restart = if ready {
-        if requested == RestartDisposition::Onboarding {
-            RestartDisposition::Onboarding
-        } else {
-            RestartDisposition::Ordinary
+        match requested {
+            RestartDisposition::None => RestartDisposition::Ordinary,
+            requested => requested,
         }
     } else {
         if requested != RestartDisposition::None {
@@ -481,13 +497,14 @@ pub(super) fn restart_current_process(mode: StartupMode) -> Result<(), RestartEr
     let executable = std::env::current_exe()?;
     // Start the known executable directly: a shell extension must not delay the
     // handoff, and the current process exits only after creation succeeds.
-    std::process::Command::new(executable)
-        .args([
-            "--restart-after",
-            &std::process::id().to_string(),
-            "--open-settings",
-            mode.restart_argument(),
-        ])
+    let mut command = std::process::Command::new(executable);
+    command.args([
+        "--restart-after",
+        &std::process::id().to_string(),
+        "--open-settings",
+        mode.restart_argument(),
+    ]);
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

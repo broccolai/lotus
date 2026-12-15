@@ -210,15 +210,17 @@ pub enum SettingsSlider {
 
 impl SettingsSlider {
     pub const fn range(self) -> (u32, u32) {
+        use lotus_core::settings::{SearchOptions, TaskbarOptions};
+
         match self {
-            Self::IconSize => (24, 72),
-            Self::ItemSpacing => (2, 24),
-            Self::HorizontalPadding => (4, 48),
-            Self::VerticalPadding => (4, 32),
-            Self::BottomOffset | Self::ScreenEdgeInset => (0, 96),
+            Self::IconSize => TaskbarOptions::ICON_SIZE,
+            Self::ItemSpacing => TaskbarOptions::ITEM_SPACING,
+            Self::HorizontalPadding => TaskbarOptions::HORIZONTAL_PADDING,
+            Self::VerticalPadding => TaskbarOptions::VERTICAL_PADDING,
+            Self::BottomOffset | Self::ScreenEdgeInset => TaskbarOptions::EDGE_OFFSET,
             Self::CornerRadius => (0, 48),
             Self::BackgroundOpacity => (8, 95),
-            Self::SearchResultLimit => (1, 8),
+            Self::SearchResultLimit => SearchOptions::RESULT_LIMIT,
         }
     }
 }
@@ -637,11 +639,11 @@ impl SettingsScene {
     pub fn submission(&self) -> SettingsSubmission {
         self.draft.submission()
     }
-    /// Rebase edits made after submission onto the saved settings.
+    /// Rebase edits onto the saved settings. An external save has no native submission.
     /// Returns whether a pending restart can proceed without losing edits.
     pub fn complete_save(
         &mut self,
-        submitted: &SettingsSubmission,
+        submitted: Option<&SettingsSubmission>,
         applied: DockSettings,
         requires_restart: bool,
     ) -> bool {

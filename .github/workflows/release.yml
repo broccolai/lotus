@@ -39,21 +39,22 @@ jobs:
             throw "tag $env:GITHUB_REF_NAME does not match lotus-app version $version"
           }
           "LOTUS_VERSION=$version" >> $env:GITHUB_ENV
-          $numericVersion = ($version -split "-", 2)[0]
-          "LOTUS_VERSION_INFO=$numericVersion.0" >> $env:GITHUB_ENV
       - name: build
         shell: cmd
-        run: cargo build --release --locked -p lotus-app -p lotus-shell-bridge -p lotus-explorer-bridge
+        run: cargo build --release --locked -p lotus-app -p lotus-settings-window -p lotus-shell-bridge -p lotus-explorer-bridge
       - name: package portable build
         shell: pwsh
         run: |
           $archive = "lotus-v$env:LOTUS_VERSION-windows-x86_64.zip"
           $stage = Join-Path $env:RUNNER_TEMP "lotus"
           New-Item -ItemType Directory -Path $stage | Out-Null
-          Copy-Item target\release\lotus.exe, target\release\lotus_shell_bridge.dll, target\release\lotus_explorer_bridge.dll, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage
+          Copy-Item target\release\lotus.exe, target\release\lotus-settings.exe, target\release\lotus_shell_bridge.dll, target\release\lotus_explorer_bridge.dll, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage
           $licenses = Join-Path $stage "licenses"
           New-Item -ItemType Directory -Path $licenses | Out-Null
-          Copy-Item crates\lotus-windows\assets\fonts\OFL.txt -Destination (Join-Path $licenses "Fraunces-OFL.txt")
+          Copy-Item vendor\lotus-framework\crates\core\assets\fonts\InstrumentSans-OFL.txt -Destination $licenses
+          Copy-Item vendor\lotus-framework\crates\ui\assets\lucide\LICENSE -Destination (Join-Path $licenses "Lucide.txt")
+          Copy-Item vendor\lotus-framework\crates\ui\assets\tabler\LICENSE -Destination (Join-Path $licenses "Tabler.txt")
+          Copy-Item vendor\lotus-framework\crates\ui\assets\phosphor\LICENSE -Destination (Join-Path $licenses "Phosphor.txt")
           Copy-Item licenses\*.txt -Destination $licenses
           Compress-Archive -Path "$stage\*" -DestinationPath $archive
           $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -77,16 +78,9 @@ jobs:
           if (-not $iscc) {
             throw "Inno Setup is unavailable after installation"
           }
-          & $iscc installer\lotus.iss
-          if ($LASTEXITCODE -ne 0) {
-            throw "Inno Setup failed with exit code $LASTEXITCODE"
-          }
-          $setup = "dist\lotus-v$env:LOTUS_VERSION-windows-x86_64-setup.exe"
-          if (-not (Test-Path $setup)) {
-            throw "Inno Setup completed without producing $setup"
-          }
-          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $(Split-Path $setup -Leaf)" | Set-Content "$setup.sha256" -Encoding ascii
+          $setup = ./vendor/lotus-framework/scripts/Build-WindowsInstaller.ps1 `
+            -Product lotus -Version $env:LOTUS_VERSION -Script installer/lotus.iss `
+            -OutputDirectory dist -MaximumInstallerBytes 64MB -Compiler $iscc
           $bundle = Join-Path $env:RUNNER_TEMP "release-bundle"
           New-Item -ItemType Directory -Path $bundle | Out-Null
           Copy-Item $env:LOTUS_ARCHIVE, "$env:LOTUS_ARCHIVE.sha256", $setup, "$setup.sha256" -Destination $bundle

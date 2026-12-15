@@ -1,0 +1,9 @@
+[package]
+name = "lotus-framework-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Renderer-independent design tokens and theme presets"
+
+[lints]
+workspace = true

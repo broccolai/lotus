@@ -131,7 +131,7 @@ impl<Asset> Presentation<Asset> {
     pub const fn new(clear: Color) -> Self {
         Self {
             clear,
-            interface_font: InterfaceFont::Segoe,
+            interface_font: InterfaceFont::InstrumentSans,
             primitives: Vec::new(),
         }
     }

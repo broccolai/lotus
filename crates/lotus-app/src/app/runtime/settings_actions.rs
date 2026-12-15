@@ -6,10 +6,11 @@ use super::settings_commit::{
     SettingsApplyMode, apply_changed_settings, apply_color_outcome,
 };
 use super::settings_events::SettingsEventContext;
-use super::settings_support::{export_diagnostics, export_settings, reset_lotus};
+use super::settings_support::{
+    ExportKind, export_from_native, reset_lotus, restart_integration,
+};
 use super::update_events;
 use crate::app::AppError;
-use crate::app::integration::{IntegrationRecoveryContext, IntegrationRecoverySource};
 use crate::app::modules::ModuleHost;
 use crate::app::settings::{ApplicationIconOutcome, ColorTarget};
 
@@ -81,16 +82,7 @@ pub(super) fn execute_settings_action(
             Ok(())
         }
         SettingsAction::RestartIntegration => {
-            context.integration.recover(
-                IntegrationRecoverySource::Settings,
-                &mut IntegrationRecoveryContext {
-                    primary_dock: context.primary_dock,
-                    graphics: context.graphics,
-                    window_tracker: context.window_tracker,
-                    dock_model: context.dock_model,
-                    auxiliary: context.auxiliary,
-                },
-            );
+            restart_integration(context);
             Ok(())
         }
         SettingsAction::ReplaySetup => context.auxiliary.open_onboarding(
@@ -99,11 +91,11 @@ pub(super) fn execute_settings_action(
             context.graphics,
         ),
         SettingsAction::ExportSettings => {
-            export_settings(context);
+            export_from_native(ExportKind::Settings, context);
             Ok(())
         }
         SettingsAction::ExportDiagnostics => {
-            export_diagnostics(context);
+            export_from_native(ExportKind::Diagnostics, context);
             Ok(())
         }
         SettingsAction::ResetLotus => {

@@ -1,0 +1,20 @@
+[package]
+name = "lotus-framework-update"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Update selection and verified installer staging shared by Lotus and Petal"
+
+[dependencies]
+lotus-framework-storage = { path = "../storage", version = "0.1.0" }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+ureq = { version = "3.3", default-features = false, features = ["rustls"] }
+
+[lints]
+workspace = true

@@ -1,8 +1,10 @@
 use lotus_core::dock::DockItem;
-use lotus_core::settings::{ApplicationIconOverride, DockSettings};
+use lotus_core::settings::{ApplicationIconOverride, DockSettings, UpdateChannel};
 use lotus_settings::scene::{SettingsApplicationRecord, SettingsSubmission};
+use lotus_settings_protocol::{AppPage, AppRequest, UpdateAction};
 use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
+use lotus_windows::startup::StartupMode;
 use lotus_windows::window::SettingsEvent;
 
 use super::ModuleHost;
@@ -10,7 +12,7 @@ use crate::app::AppError;
 use crate::app::dock::DockRuntime;
 use crate::app::settings::{
     ApplicationIconOutcome, ApplicationPreviewRefresh, ColorOutcome, ColorTarget,
-    SettingsCommand, application_records,
+    PreviewReplies, PreviewSetupStage, SettingsCommand, application_records,
 };
 
 impl ModuleHost {
@@ -19,9 +21,66 @@ impl ModuleHost {
         dock_model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        if self.settings.open_preview(dock_model.settings()) {
+            return Ok(());
+        }
+        self.open_native_settings(dock_model, graphics)
+    }
+
+    pub(in crate::app) fn open_native_settings(
+        &mut self,
+        dock_model: &DockRuntime,
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
+        self.settings.close_preview();
         self.settings.open(dock_model.settings(), graphics)?;
         self.refresh_open_application_manager(dock_model.items());
         Ok(())
+    }
+
+    pub(in crate::app) fn settings_preview_request(
+        &self,
+    ) -> Option<(u64, lotus_settings_protocol::Request, PreviewReplies)> {
+        self.settings.preview_request()
+    }
+
+    pub(in crate::app) fn pick_preview_mascot(
+        &mut self,
+        directory: &std::path::Path,
+    ) -> lotus_settings_protocol::MascotPick {
+        self.settings.pick_preview_mascot(directory)
+    }
+
+    pub(in crate::app) fn preview_imported_mascot(&self) -> Option<&str> {
+        self.settings.preview_imported_mascot()
+    }
+
+    pub(in crate::app) fn preview_app_request(
+        &mut self,
+        request: AppRequest,
+        dock_model: &DockRuntime,
+        directory: &std::path::Path,
+    ) -> AppPage {
+        let catalog = self.applications.snapshot();
+        self.settings.preview_app_request(
+            request,
+            dock_model.settings(),
+            &catalog,
+            dock_model.items(),
+            directory,
+        )
+    }
+
+    pub(in crate::app) fn merge_preview_app_icons(&self, candidate: &mut DockSettings) {
+        self.settings.merge_preview_app_icons(candidate);
+    }
+
+    pub(in crate::app) fn preview_app_icons_saved(
+        &mut self,
+        generation: u64,
+        applied: &DockSettings,
+    ) {
+        self.settings.preview_app_icons_saved(generation, applied);
     }
 
     pub(in crate::app) fn open_settings_without_refresh(
@@ -29,6 +88,9 @@ impl ModuleHost {
         applied: &DockSettings,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        if self.settings.open_preview(applied) {
+            return Ok(());
+        }
         self.settings.open(applied, graphics)
     }
 
@@ -47,7 +109,6 @@ impl ModuleHost {
         source_index: usize,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        let icon = dock_model.application_icon_preview(source_index);
         let Some(item) = dock_model.item(source_index) else {
             return Ok(());
         };
@@ -64,7 +125,13 @@ impl ModuleHost {
                     )
                 },
             );
-        record.icon = icon;
+        if self
+            .settings
+            .open_preview_for_app(dock_model.settings(), &record)
+        {
+            return Ok(());
+        }
+        record.icon = dock_model.application_icon_preview(source_index);
         let identity = record.id.clone();
         let mut applications = application_records(
             &application_catalog,
@@ -80,6 +147,7 @@ impl ModuleHost {
             applications.push(record);
         }
 
+        self.settings.close_preview();
         self.settings.open(dock_model.settings(), graphics)?;
         self.settings.set_applications(applications);
         self.settings.open_application_manager(&identity);
@@ -94,6 +162,34 @@ impl ModuleHost {
 
     pub(in crate::app) fn settings_owner(&self) -> WindowHandle {
         self.settings.owner()
+    }
+
+    pub(in crate::app) fn preview_foreground_owner(&self) -> Option<WindowHandle> {
+        self.settings.preview_foreground_owner()
+    }
+
+    pub(in crate::app) fn begin_preview_setup(&mut self, settings: &DockSettings) -> bool {
+        self.settings.begin_preview_setup(settings)
+    }
+
+    pub(in crate::app) fn preview_setup_stage(&self) -> Option<PreviewSetupStage> {
+        self.settings.preview_setup_stage()
+    }
+
+    pub(in crate::app) fn set_preview_setup_stage(
+        &mut self,
+        generation: u64,
+        stage: Option<PreviewSetupStage>,
+    ) {
+        self.settings.set_preview_setup_stage(generation, stage);
+    }
+
+    pub(in crate::app) fn recover_preview_setup(
+        &mut self,
+        settings: &DockSettings,
+        graphics: &mut DeviceState,
+    ) -> Result<bool, AppError> {
+        self.settings.recover_preview_setup(settings, graphics)
     }
 
     pub(in crate::app) fn settings_owns_window(&self, window: WindowHandle) -> bool {
@@ -125,7 +221,7 @@ impl ModuleHost {
 
     pub(in crate::app) fn complete_settings_save(
         &mut self,
-        submitted: &SettingsSubmission,
+        submitted: Option<&SettingsSubmission>,
         applied: DockSettings,
         requires_restart: bool,
     ) -> bool {
@@ -186,9 +282,18 @@ impl ModuleHost {
     }
 
     pub(in crate::app) fn drain_update_results(
-        &self,
+        &mut self,
     ) -> Vec<lotus_windows::update::UpdateResult> {
         self.settings.drain_update_results()
+    }
+
+    pub(in crate::app) fn settings_preview_update(
+        &mut self,
+        action: UpdateAction,
+        channel: UpdateChannel,
+        mode: StartupMode,
+    ) {
+        self.settings.preview_update(action, channel, mode);
     }
 
     pub(in crate::app) fn start_update_download(

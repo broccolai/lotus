@@ -70,11 +70,8 @@ pub(super) fn capture_owner(
 }
 
 impl UpdateOwner {
-    pub(super) fn ensure_exited(self) -> Result<(), UpdateInstallError> {
-        if capture_owner(self.process_id)? == Some(self) {
-            return Err(UpdateInstallError::JournalBusy);
-        }
-        Ok(())
+    pub(super) fn is_running(self) -> Result<bool, UpdateInstallError> {
+        Ok(capture_owner(self.process_id)? == Some(self))
     }
 
     pub(super) fn is_current(self) -> Result<bool, UpdateInstallError> {

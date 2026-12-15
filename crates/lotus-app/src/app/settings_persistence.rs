@@ -6,15 +6,26 @@ use std::time::Duration;
 
 use lotus_core::settings::{DockSettings, SettingsReset, SettingsStore};
 use lotus_settings::scene::SettingsSubmission;
+use lotus_settings_protocol::SetupMode;
 use lotus_windows::interaction::UiThreadWake;
 
 use crate::app::AppError;
+use crate::app::settings::PreviewReplies;
 
 #[derive(Clone, Debug)]
 pub(super) enum SettingsSaveReason {
     Apply {
         onboarding: bool,
         submitted: Box<SettingsSubmission>,
+    },
+    PreviewSettings {
+        generation: u64,
+        replies: PreviewReplies,
+    },
+    PreviewSetup {
+        generation: u64,
+        mode: SetupMode,
+        replies: PreviewReplies,
     },
     Reorder,
     Pin,
@@ -26,7 +37,13 @@ pub(super) enum PersistenceOperation {
         reason: SettingsSaveReason,
         settings: Box<DockSettings>,
     },
-    Reset,
+    Reset(SettingsResetOrigin),
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum SettingsResetOrigin {
+    Native,
+    Preview(PreviewReplies),
 }
 
 #[derive(Debug)]
@@ -47,6 +64,7 @@ pub(super) struct PersistenceCompletion {
 pub(super) enum PersistenceRequestError {
     Busy,
     Unavailable,
+    RestartRequired,
 }
 
 impl PersistenceRequestError {
@@ -58,6 +76,7 @@ impl PersistenceRequestError {
             Self::Unavailable => {
                 "Lotus's settings saver is unavailable. Restart Lotus before trying again."
             }
+            Self::RestartRequired => "Restart Lotus to finish resetting its settings.",
         }
     }
 }
@@ -89,6 +108,7 @@ struct PendingOperation {
 struct Coordinator {
     next_id: u64,
     pending: Option<PendingOperation>,
+    reset_committed: bool,
 }
 
 /// Serializes Lotus's durable settings writes without making the UI wait for disk.
@@ -145,8 +165,18 @@ impl SettingsPersistence {
         })
     }
 
-    pub(super) fn request_reset(&self) -> Result<(), PersistenceRequestError> {
-        self.request(PersistenceOperation::Reset)
+    pub(super) fn request_reset(
+        &self,
+        origin: SettingsResetOrigin,
+    ) -> Result<(), PersistenceRequestError> {
+        self.request(PersistenceOperation::Reset(origin))
+    }
+
+    pub(super) fn restart_required(&self) -> bool {
+        self.coordinator
+            .lock()
+            .expect("settings persistence coordinator poisoned")
+            .reset_committed
     }
 
     pub(super) fn drain_completion(&self) -> Option<PersistenceCompletion> {
@@ -170,6 +200,9 @@ impl SettingsPersistence {
                 "discarded an out-of-order settings persistence completion",
             );
             return None;
+        }
+        if matches!(completion.outcome, PersistenceOutcome::Reset(_)) {
+            coordinator.reset_committed = true;
         }
         Some(PersistenceCompletion {
             operation_id: completion.id,
@@ -203,6 +236,9 @@ impl SettingsPersistence {
             .coordinator
             .lock()
             .expect("settings persistence coordinator poisoned");
+        if coordinator.reset_committed {
+            return Err(PersistenceRequestError::RestartRequired);
+        }
         if coordinator.pending.is_some() {
             lotus_windows::diagnostics::record_message(
                 "settings.persistence_busy",
@@ -217,7 +253,7 @@ impl SettingsPersistence {
                 id,
                 settings: settings.clone(),
             },
-            PersistenceOperation::Reset => WorkerCommand::Reset { id },
+            PersistenceOperation::Reset(_) => WorkerCommand::Reset { id },
         };
         if self.commands.send(command).is_err() {
             lotus_windows::diagnostics::record_message(

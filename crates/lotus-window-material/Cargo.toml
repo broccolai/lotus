@@ -1,0 +1,14 @@
+[package]
+name = "lotus-window-material"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+raw-window-handle = "0.6.2"
+windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Dwm"] }
+
+[lints]
+workspace = true

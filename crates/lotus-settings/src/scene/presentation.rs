@@ -420,36 +420,27 @@ impl SettingsScene {
                 bounds,
                 control,
                 "Notification badges",
-                vec![
-                    (
-                        "Off",
-                        self.draft().notification_badge_style
-                            == NotificationBadgeStyle::Off,
-                    ),
-                    (
-                        "Dot",
-                        self.draft().notification_badge_style
-                            == NotificationBadgeStyle::Dot,
-                    ),
-                    (
-                        "Number",
-                        self.draft().notification_badge_style
-                            == NotificationBadgeStyle::Count,
-                    ),
-                ],
+                NotificationBadgeStyle::ALL
+                    .into_iter()
+                    .map(|style| {
+                        (
+                            style.label(),
+                            self.draft().notification_badge_style == style,
+                        )
+                    })
+                    .collect(),
             ),
             SettingsControl::UpdateChannel => self.present_segments(
                 output,
                 bounds,
                 control,
                 "Update channel",
-                vec![
-                    (
-                        "Stable",
-                        self.draft().update_channel == UpdateChannel::Stable,
-                    ),
-                    ("Alpha", self.draft().update_channel == UpdateChannel::Alpha),
-                ],
+                UpdateChannel::ALL
+                    .into_iter()
+                    .map(|channel| {
+                        (channel.label(), self.draft().update_channel == channel)
+                    })
+                    .collect(),
             ),
             SettingsControl::InterfaceFont => {
                 self.present_font_field(output, bounds, control);

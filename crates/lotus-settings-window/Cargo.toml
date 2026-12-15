@@ -1,0 +1,21 @@
+[package]
+name = "lotus-settings-window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "lotus-settings"
+path = "src/main.rs"
+
+[dependencies]
+iced = { version = "=0.14.0", default-features = false }
+image.workspace = true
+lotus-framework-ui.workspace = true
+lotus-settings-protocol.workspace = true
+lotus-window-material.workspace = true
+
+[lints]
+workspace = true

@@ -1,16 +1,14 @@
-use semver::Version;
+use std::time::Duration;
+
+use lotus_framework_update::{Version, parse_tag};
 use serde::Deserialize;
-use ureq::Agent;
 
 const RELEASE_NOTES_API: &str = "https://broccol.ai/api/lotus/releases";
 const RELEASE_NOTES_LIMIT: u64 = 256 * 1024;
 const RELEASE_NOTES_MAX_BYTES: usize = 16 * 1024;
 
-pub(super) fn fetch(version: &str, github_body: &str) -> String {
-    let selected = Version::parse(version).ok();
-    let site_body = selected.and_then(|selected| {
-        request().and_then(|response| matching_body(response, &selected))
-    });
+pub(super) fn fetch(version: &Version, github_body: &str) -> String {
+    let site_body = request().and_then(|response| matching_body(response, version));
     site_body
         .as_deref()
         .and_then(|body| meaningful(body, version))
@@ -20,17 +18,8 @@ pub(super) fn fetch(version: &str, github_body: &str) -> String {
 }
 
 fn request() -> Option<ReleaseNotesResponse> {
-    let mut response = agent()
-        .get(RELEASE_NOTES_API)
-        .header("Accept", "application/json")
-        .header("User-Agent", concat!("Lotus/", env!("CARGO_PKG_VERSION")))
-        .call()
-        .ok()?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(RELEASE_NOTES_LIMIT)
-        .read_json()
+    super::client(Duration::from_secs(3))
+        .json(RELEASE_NOTES_API, RELEASE_NOTES_LIMIT)
         .ok()
 }
 
@@ -43,18 +32,14 @@ fn matching_body(response: ReleaseNotesResponse, selected: &Version) -> Option<S
             release
                 .version
                 .as_deref()
-                .and_then(normalized_version)
+                .and_then(|version| parse_tag(version).ok())
                 .as_ref()
                 == Some(selected)
         })?;
     latest.body
 }
 
-fn normalized_version(version: &str) -> Option<Version> {
-    Version::parse(version.trim().strip_prefix('v').unwrap_or(version.trim())).ok()
-}
-
-fn meaningful(body: &str, version: &str) -> Option<String> {
+fn meaningful(body: &str, version: &Version) -> Option<String> {
     let body = body.trim();
     if body.is_empty()
         || [
@@ -82,13 +67,6 @@ fn limit(body: String) -> String {
         .last()
         .map_or(0, |(index, character)| index + character.len_utf8());
     body[..end].to_owned()
-}
-
-fn agent() -> Agent {
-    Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(3)))
-        .build()
-        .into()
 }
 
 #[derive(Deserialize)]

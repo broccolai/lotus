@@ -105,6 +105,24 @@ pub fn foreground_window() -> Option<WindowId> {
     }
 }
 
+/// Return a dialog owner only while the requested process owns the foreground.
+pub fn foreground_owner(process_id: u32) -> Option<crate::WindowHandle> {
+    let window = unsafe { GetForegroundWindow() };
+    let mut actual_process = 0;
+    if window.0.is_null()
+        || unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                window,
+                Some(&raw mut actual_process),
+            )
+        } == 0
+        || actual_process != process_id
+    {
+        return None;
+    }
+    Some(crate::WindowHandle::from_raw(window))
+}
+
 pub fn execute_activation(
     decision: ActivationDecision<TrackedWindowKey>,
     item: &DockItem,

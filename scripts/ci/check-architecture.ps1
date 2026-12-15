@@ -21,7 +21,7 @@ finally {
 $allowedLotusDependencies = [ordered]@{
     'lotus-app' = @(
         'lotus-assets', 'lotus-core', 'lotus-dock', 'lotus-media', 'lotus-search', 'lotus-settings',
-        'lotus-switcher', 'lotus-ui', 'lotus-windows'
+        'lotus-settings-protocol', 'lotus-switcher', 'lotus-ui', 'lotus-windows'
     )
     'lotus-core' = @()
     'lotus-assets' = @('lotus-ui')
@@ -32,6 +32,9 @@ $allowedLotusDependencies = [ordered]@{
     'lotus-photo' = @('lotus-core', 'lotus-dock', 'lotus-search', 'lotus-switcher', 'lotus-ui', 'lotus-windows')
     'lotus-search' = @('lotus-core', 'lotus-ui')
     'lotus-settings' = @('lotus-core', 'lotus-ui')
+    'lotus-settings-protocol' = @('lotus-core')
+    'lotus-settings-window' = @('lotus-settings-protocol', 'lotus-window-material')
+    'lotus-window-material' = @()
     'lotus-shell-bridge' = @()
     'lotus-switcher' = @('lotus-core', 'lotus-ui')
     'lotus-ui' = @()
@@ -45,7 +48,7 @@ $allowedLotusDependencies = [ordered]@{
 
 $platformPackagePattern = '^(windows($|[-_])|minhook$|winresource$)'
 $platformPackageOwners = @(
-    'lotus-explorer-bridge', 'lotus-shell-bridge', 'lotus-windows'
+    'lotus-explorer-bridge', 'lotus-shell-bridge', 'lotus-window-material', 'lotus-windows'
 )
 $workspacePackageIds = @($metadata.workspace_members)
 $workspacePackages = @($metadata.packages | Where-Object { $workspacePackageIds -contains $_.id })

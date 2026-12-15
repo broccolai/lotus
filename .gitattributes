@@ -8,3 +8,6 @@
 *.exe binary
 *.dll binary
 *.zip binary
+
+# Preserve upstream license text in the verified framework snapshot.
+vendor/lotus-framework/crates/core/assets/fonts/InstrumentSans-OFL.txt whitespace=-blank-at-eol

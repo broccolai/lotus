@@ -97,8 +97,7 @@ pub struct CornerRadii {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum InterfaceFont {
     #[default]
-    Segoe,
-    Fraunces,
+    InstrumentSans,
     System(std::sync::Arc<str>),
 }
 
@@ -163,7 +162,7 @@ impl Theme {
             accent_soft: accent.with_alpha(0.22),
             accent_subtle: accent.with_alpha(0.12),
             on_accent: accent_background.contrasting_color(dark, white),
-            interface_font: InterfaceFont::Segoe,
+            interface_font: InterfaceFont::InstrumentSans,
             radii: CornerRadii {
                 window,
                 panel: window.clamp(8.0, 12.0),
