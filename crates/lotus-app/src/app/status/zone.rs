@@ -2,7 +2,6 @@ use std::time::Instant;
 
 use lotus_core::settings::{DockSettings, DockZone};
 use lotus_dock::scene::DockPresenter;
-use lotus_settings::appearance::theme_for;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
@@ -20,8 +19,9 @@ use crate::app::dock::{
     dock_anchor, metrics, popup_overlap, status_items, status_popup_center,
 };
 use crate::app::runtime::resize_surface;
-use crate::app::status::AuxiliaryZoneAction;
+use crate::app::status::ZoneAction;
 use crate::app::surface_render::frame_outcome;
+use crate::app::theme::theme_for;
 use crate::app::visuals::{
     DockHitTarget, DockIcon, DockScene, MediaItem, SystemStatusItem, surface_size,
 };
@@ -173,8 +173,7 @@ impl StatusZone {
         &mut self,
         event: StatusEvent,
         graphics: &mut DeviceState,
-    ) -> Result<Option<(AuxiliaryZoneAction, WindowHandle, Option<SignedPoint>)>, AppError>
-    {
+    ) -> Result<Option<(ZoneAction, WindowHandle, Option<SignedPoint>)>, AppError> {
         let (action, scene_changed) = match event {
             StatusEvent::Pointer(pointer) => match pointer {
                 PointerEvent::Moved { x, y } => {
@@ -314,10 +313,10 @@ fn build_scene(
     Ok(scene)
 }
 
-fn auxiliary_action(target: DockHitTarget) -> Option<AuxiliaryZoneAction> {
+fn auxiliary_action(target: DockHitTarget) -> Option<ZoneAction> {
     match target {
-        DockHitTarget::Media(target) => Some(AuxiliaryZoneAction::Media(target)),
-        DockHitTarget::SystemStatus(kind) => Some(AuxiliaryZoneAction::Status(kind)),
+        DockHitTarget::Media(target) => Some(ZoneAction::Media(target)),
+        DockHitTarget::SystemStatus(kind) => Some(ZoneAction::Status(kind)),
         DockHitTarget::Item(_) | DockHitTarget::Jirachi | DockHitTarget::ShowDesktop => {
             None
         }

@@ -74,7 +74,7 @@ impl<Asset: Clone> DockPopup<Asset> {
                 .enumerate()
                 .map(|(index, entry)| PopupEntry {
                     action: PopupAction::App {
-                        action: entry.action,
+                        action: entry.action.clone(),
                         identity: identity.clone(),
                     },
                     label: entry.label.to_owned(),

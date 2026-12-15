@@ -34,7 +34,6 @@ pub(super) struct MonitorDock {
 
 pub(super) struct ReplicaEventDrain {
     pub(super) actions: Vec<DockAction>,
-    pub(super) had_events: bool,
     pub(super) drained_events: usize,
     pub(super) topology_refresh_requested: bool,
 }
@@ -67,6 +66,18 @@ impl MonitorDock {
             last_auto_hide_interaction: Instant::now(),
             auto_hide_transition: AutoHideTransition::visible(),
         })
+    }
+
+    pub(super) fn reposition(
+        &self,
+        dock: &DockWindow,
+        settings: &DockSettings,
+    ) -> Result<(), AppError> {
+        let size = self.scene.desired_size();
+        let physical = NonZeroPhysicalSize::new(size.width(), size.height())
+            .ok_or(AppError::ZeroSizedSurface)?;
+        dock.place_secondary_dock_window(&self.window, physical, settings)?;
+        Ok(())
     }
 
     pub(super) fn handle(&self) -> lotus_windows::WindowHandle {
@@ -254,7 +265,6 @@ impl MonitorDock {
             }
         }
         Ok(ReplicaEventDrain {
-            had_events: !events.is_empty(),
             drained_events: events.len(),
             actions,
             topology_refresh_requested,

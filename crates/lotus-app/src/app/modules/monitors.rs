@@ -1,4 +1,3 @@
-use lotus_core::settings::DockSettings;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::DockWindow;
 use lotus_windows::window_tracker::WindowTracker;
@@ -15,6 +14,9 @@ impl ModuleHost {
         dock_model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        if self.lifecycle.is_setup() {
+            return Ok(());
+        }
         self.status
             .sync(dock, dock_model.settings(), dock_model.media(), graphics)
     }
@@ -97,9 +99,5 @@ impl ModuleHost {
         window: lotus_windows::WindowHandle,
     ) -> bool {
         self.monitors.owns_window(window)
-    }
-
-    pub(in crate::app) fn refresh_status(&mut self, settings: &DockSettings) {
-        self.status.refresh(settings);
     }
 }

@@ -11,7 +11,8 @@ use self::zone::StatusZone;
 use crate::app::AppError;
 use crate::app::visuals::{MediaItem, SystemStatusKind};
 
-pub(super) enum AuxiliaryZoneAction {
+#[derive(Clone, Copy)]
+pub(super) enum ZoneAction {
     Media(MediaHitTarget),
     Status(SystemStatusKind),
 }
@@ -132,8 +133,7 @@ impl StatusRuntime {
         settings: &DockSettings,
         media: Option<&MediaItem>,
         graphics: &mut DeviceState,
-    ) -> Result<Option<(AuxiliaryZoneAction, WindowHandle, Option<SignedPoint>)>, AppError>
-    {
+    ) -> Result<Option<(ZoneAction, WindowHandle, Option<SignedPoint>)>, AppError> {
         let Some(zone) = self.zones.get_mut(zone_index) else {
             return Ok(None);
         };

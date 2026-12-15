@@ -18,15 +18,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WH_KEYBOARD_LL, WM_TIMER,
 };
 
-use super::health::{self, HEARTBEAT_INTERVAL_MS};
 use super::mailbox::{self, CyclePush};
 use super::state::{
     HookDecision, InputSequence, KeyEvent, PressedKeys, SequenceEffect,
     is_physical_keyboard_key, transition_from_message,
 };
 use super::{
-    CapabilityReadiness, InputAction, InputConfig, InputError, NativeError, Shared, replay,
+    InputAction, InputConfig, InputError, InputReadiness, NativeError, Shared, health,
+    replay,
 };
+use crate::heartbeat::INPUT_HEARTBEAT_MS;
 use crate::messages::{ALT_TAB_FALLBACK_REPLAY, INPUT_RESYNC};
 use crate::responsiveness::{InputFailOpenReason, METRICS};
 
@@ -106,7 +107,7 @@ pub(super) fn input_thread(
             alt_delivery: None,
         });
     });
-    let watchdog = unsafe { SetTimer(None, 0, HEARTBEAT_INTERVAL_MS, None) };
+    let watchdog = unsafe { SetTimer(None, 0, INPUT_HEARTBEAT_MS, None) };
     if watchdog == 0 {
         let error = windows::core::Error::from_thread();
         HOOK_STATE.with(|slot| *slot.borrow_mut() = None);
@@ -277,12 +278,12 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
             return HookOutcome::Pass;
         }
 
-        let readiness = CapabilityReadiness(state.shared.readiness.load(Ordering::Acquire));
-        let (decision, win_disqualified) = state.sequence.transition(
-            event,
-            readiness.search_ready(),
-            readiness.switcher_ready(),
-        );
+        let readiness =
+            InputReadiness::from_bits(state.shared.readiness.load(Ordering::Acquire));
+        let (decision, win_disqualified) =
+            state
+                .sequence
+                .transition(event, readiness.search, readiness.switcher);
         if win_disqualified {
             METRICS.record_input_win_sequence_disqualified();
         }

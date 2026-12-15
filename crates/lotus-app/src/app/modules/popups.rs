@@ -1,86 +1,89 @@
-use lotus_core::window::{WindowId, WindowInfo};
+mod actions;
+
+use lotus_core::window::WindowInfo;
 use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::{DismissReason, PopupAlignment, SignedPoint};
 
 use super::ModuleHost;
 use crate::app::AppError;
-use crate::app::context_menu::{
-    AppMenuOptions, ContextMenuEventOutcome, PopupEvent, PopupOwner,
-};
+use crate::app::context_menu::{AppMenuOptions, ContextMenuEventOutcome, PopupOwner};
 use crate::app::dock::DockRuntime;
+use crate::app::settings_persistence::SettingsPersistence;
 
 impl ModuleHost {
     pub(in crate::app) fn context_menu_is_visible(&self) -> bool {
-        self.context_menu.diagnostic_surface_state().2
-    }
-    pub(in crate::app) fn switcher_owns_window(&self, window: WindowHandle) -> bool {
-        self.switcher.owns_window(window)
-    }
-
-    pub(in crate::app) fn record_switcher_foreground(
-        &mut self,
-        foreground: Option<WindowId>,
-        windows: &[WindowInfo],
-    ) {
-        self.switcher.record_foreground(foreground.and_then(|id| {
-            windows
-                .iter()
-                .find(|window| window.id == id)
-                .map(WindowInfo::key)
-        }));
-    }
-
-    pub(in crate::app) fn reconcile_switcher_windows(
-        &mut self,
-        windows: &[WindowInfo],
-        applications: std::sync::Arc<crate::app::applications::ApplicationView>,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
-        self.switcher
-            .reconcile_windows(windows, applications, graphics)
-    }
-
-    pub(in crate::app) fn drain_switcher_events_up_to(
-        &mut self,
-        graphics: &mut DeviceState,
-        limit: usize,
-    ) -> usize {
-        let events = self.switcher.drain_events_up_to(limit);
-        let drained = events.len();
-        for event in events {
-            if let Err(error) = self.switcher.handle_window_event(event, graphics) {
-                if error.defer_for_graphics_recovery(graphics) {
-                    continue;
-                }
-                lotus_windows::diagnostics::record_error("alt_tab.event", &error);
-                self.switcher.abandon();
-            }
-        }
-        drained
-    }
-
-    pub(in crate::app) fn has_pending_switcher_events(&self) -> bool {
-        self.switcher.has_pending_events()
+        self.context_menu.is_visible()
     }
 
     pub(in crate::app) fn drain_context_menu_events_up_to(
         &mut self,
+        owner: WindowHandle,
+        graphics: &mut DeviceState,
+        dock_model: &mut DockRuntime,
+        persistence: &SettingsPersistence,
         limit: usize,
-    ) -> Vec<PopupEvent> {
-        self.context_menu.drain_events_up_to(limit)
+    ) -> Result<usize, AppError> {
+        let events = self.context_menu.drain_events_up_to(limit);
+        let drained = events.drained_count();
+        for event in events {
+            let result = match self.context_menu.handle_event(event) {
+                Ok(ContextMenuEventOutcome::Dismissed {
+                    owner: PopupOwner::Search,
+                    reason,
+                }) => {
+                    self.dismiss_search_popup(reason);
+                    continue;
+                }
+                Ok(
+                    ContextMenuEventOutcome::None
+                    | ContextMenuEventOutcome::Dismissed { .. },
+                ) => continue,
+                Ok(ContextMenuEventOutcome::Invoked {
+                    closed_owner,
+                    action,
+                }) => {
+                    let result = self.execute_popup_action(
+                        action,
+                        owner,
+                        graphics,
+                        dock_model,
+                        persistence,
+                    );
+                    if closed_owner == Some(PopupOwner::Search) {
+                        self.launcher.resume_after_child_popup_if_visible(true);
+                    }
+                    result
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result
+                && !error.defer_for_graphics_recovery(graphics)
+            {
+                return Err(error);
+            }
+        }
+        Ok(drained)
     }
 
-    pub(in crate::app) fn handle_context_menu_event(
-        &mut self,
-        event: PopupEvent,
-    ) -> Result<ContextMenuEventOutcome, AppError> {
-        self.context_menu.handle_event(event)
+    fn dismiss_search_popup(&mut self, reason: DismissReason) {
+        match reason {
+            DismissReason::Deactivated | DismissReason::OutsideClick => {
+                self.hide_launcher();
+            }
+            DismissReason::Escape => {
+                self.launcher.resume_after_child_popup_if_visible(true);
+            }
+            DismissReason::OwnerActivated | DismissReason::Cancelled => {
+                self.launcher.resume_after_child_popup_if_visible(false);
+            }
+        }
     }
 
     pub(in crate::app) fn hide_context_menu(&mut self) {
-        let owner = self.context_menu.hide();
-        self.resume_popup_parent(owner, None);
+        if self.context_menu.hide() == Some(PopupOwner::Search) {
+            self.launcher.resume_after_child_popup_if_visible(false);
+        }
     }
 
     pub(in crate::app) fn open_context_menu(
@@ -107,7 +110,7 @@ impl ModuleHost {
             anchor,
             AppMenuOptions {
                 identity: item.id.clone(),
-                running_windows: item.windows.len(),
+                windows: item.windows.iter().map(WindowInfo::key).collect(),
                 pinned: item.is_pinned,
                 pin_eligible: item.is_pinned || item.pin_eligible,
                 shift_held,
@@ -116,7 +119,7 @@ impl ModuleHost {
         )
     }
 
-    pub(in crate::app) fn open_search_file_location_menu(
+    pub(super) fn open_search_file_location_menu(
         &mut self,
         anchor: SignedPoint,
         path: String,
@@ -140,20 +143,13 @@ impl ModuleHost {
         let foreground = lotus_windows::activation::foreground_window()
             .and_then(|id| dock_model.tracked_key_for_window_id(id));
         let entries = dock_model.picker_windows(source_index, foreground);
-        let identity = dock_model
-            .item(source_index)
-            .map(|item| item.id.clone())
-            .unwrap_or_default();
+        let Some(item) = dock_model.item(source_index) else {
+            return Ok(());
+        };
+        let identity = item.id.clone();
         let style = dock_model.settings().window_picker_style;
         self.context_menu
             .open_picker(anchor, identity, style, entries, graphics)
-    }
-
-    pub(in crate::app) fn open_power_menu(
-        &mut self,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
-        self.context_menu.open_power(graphics)
     }
 
     pub(in crate::app) fn reconcile_visible_window_picker(
@@ -183,34 +179,5 @@ impl ModuleHost {
         }
         let style = dock_model.settings().window_picker_style;
         self.context_menu.replace_picker(style, windows, graphics)
-    }
-
-    pub(in crate::app) fn complete_popup_action(&mut self, owner: Option<PopupOwner>) {
-        if owner == Some(PopupOwner::Search) {
-            self.launcher.resume_after_child_popup_if_visible(true);
-            self.launcher.focus_if_visible();
-        }
-    }
-
-    pub(in crate::app) fn resume_popup_parent(
-        &mut self,
-        owner: Option<PopupOwner>,
-        reason: Option<DismissReason>,
-    ) {
-        if matches!(owner, Some(PopupOwner::Search)) {
-            if matches!(
-                reason,
-                Some(DismissReason::Deactivated | DismissReason::OutsideClick)
-            ) {
-                self.hide_launcher();
-                return;
-            }
-            let restore_focus = reason == Some(DismissReason::Escape);
-            self.launcher
-                .resume_after_child_popup_if_visible(restore_focus);
-            if restore_focus {
-                self.launcher.focus_if_visible();
-            }
-        }
     }
 }

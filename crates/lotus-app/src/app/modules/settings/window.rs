@@ -1,6 +1,5 @@
 //! Owns the Iced Settings process and its private inherited pipes.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -10,11 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use lotus_core::dock::DockItem;
-use lotus_core::settings::{DockSettings, InterfaceFont};
-use lotus_settings::scene::SettingsApplicationRecord;
+use lotus_core::settings::DockSettings;
 use lotus_settings_protocol::{
-    self as preview, AppPage, AppRequest, MascotPick, MascotSelection, Reply, Request,
-    SettingsSnapshot, Setup, SetupMode,
+    self as protocol, AppPage, AppRequest, MascotPick, Reply, Request, SettingsSnapshot,
+    Setup, SetupMode,
 };
 use lotus_windows::icon_hydrator::{
     HydratedSettingsIcon, SettingsIconRequest, SettingsIconTarget,
@@ -22,19 +20,21 @@ use lotus_windows::icon_hydrator::{
 use lotus_windows::interaction::UiThreadWake;
 use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 
-use super::preview_apps::PreviewApps;
+use super::applications::SettingsApplicationRecord;
+use super::apps::AppDraft;
+use super::draft::{mascot_selection, settings_snapshot};
 
-pub(in crate::app) type PreviewReplies = SyncSender<Reply>;
+pub(in crate::app) type SettingsReplies = SyncSender<Reply>;
 type Inbox = Arc<Mutex<Option<Request>>>;
 
 #[derive(Clone, Copy)]
-pub(in crate::app) enum PreviewSetupStage {
+pub(super) enum SetupStage {
     Editing(SetupMode),
     AwaitingRestart,
 }
 
-impl PreviewSetupStage {
-    const fn required(self) -> bool {
+impl SetupStage {
+    pub(super) const fn required(self) -> bool {
         matches!(
             self,
             Self::Editing(SetupMode::Required) | Self::AwaitingRestart
@@ -42,74 +42,13 @@ impl PreviewSetupStage {
     }
 }
 
-pub(in crate::app) fn preview_settings(settings: &DockSettings) -> SettingsSnapshot {
-    SettingsSnapshot {
-        general: settings.general_options(),
-        mascot: settings
-            .mascot_image_path
-            .as_deref()
-            .map_or(MascotSelection::Default, mascot_selection),
-        appearance: settings.into(),
-        taskbar: settings.taskbar_options(),
-        status: settings.status_options(),
-        search: settings.search_options(),
-    }
-}
-
-fn mascot_selection(path: &str) -> MascotSelection {
-    let mut identity = DefaultHasher::new();
-    path.hash(&mut identity);
-    MascotSelection::Custom(identity.finish())
-}
-
-pub(in crate::app) fn merge_preview_settings(
-    settings: &DockSettings,
-    baseline: &SettingsSnapshot,
-    next: &SettingsSnapshot,
-    imported_mascot: Option<&str>,
-) -> Option<DockSettings> {
-    let mut candidate = settings.clone();
-    candidate.set_general_options(next.general);
-    candidate.set_taskbar_options(next.taskbar);
-    candidate.set_status_options(next.status);
-    candidate.set_search_options(next.search);
-    if next.mascot != baseline.mascot {
-        candidate.mascot_image_path = match next.mascot {
-            MascotSelection::Default => None,
-            selection @ MascotSelection::Custom(_) => {
-                let path =
-                    imported_mascot.filter(|path| mascot_selection(path) == selection)?;
-                Some(path.to_owned())
-            }
-        };
-    }
-    let appearance = &next.appearance;
-    let baseline = &baseline.appearance;
-    if appearance.background != baseline.background {
-        candidate.background_color = appearance.background.hex();
-    }
-    if appearance.accent != baseline.accent {
-        candidate.accent_color = appearance.accent.hex();
-    }
-    if appearance.foreground != baseline.foreground {
-        candidate.foreground_color = appearance.foreground.hex();
-    }
-    candidate.use_acrylic = appearance.acrylic;
-    candidate.background_opacity = appearance.opacity;
-    candidate.corner_radius = appearance.corner_radius;
-    if appearance.font != baseline.font {
-        candidate.interface_font = InterfaceFont::system(&appearance.font);
-    }
-    Some(candidate)
-}
-
 #[derive(Default)]
-pub(super) struct SettingsPreview {
+pub(super) struct SettingsWindow {
     generation: u64,
     session: Option<Session>,
 }
 
-impl SettingsPreview {
+impl SettingsWindow {
     pub(super) fn open(
         &mut self,
         settings: &DockSettings,
@@ -127,7 +66,7 @@ impl SettingsPreview {
         }
         self.close();
         let mut session = Session::start(
-            preview_settings(settings),
+            settings_snapshot(settings),
             updates_allowed,
             integration_allowed,
             setup,
@@ -144,10 +83,6 @@ impl SettingsPreview {
         self.session = None;
     }
 
-    pub(super) const fn has_session(&self) -> bool {
-        self.session.is_some()
-    }
-
     pub(super) fn foreground_owner(&self) -> Option<lotus_windows::WindowHandle> {
         lotus_windows::activation::foreground_owner(self.session.as_ref()?.child.id())
     }
@@ -157,19 +92,18 @@ impl SettingsPreview {
             session
                 .inbox
                 .lock()
-                .expect("Settings preview inbox poisoned")
+                .expect("Settings inbox poisoned")
                 .is_some()
         })
     }
 
-    pub(super) fn required_setup_disconnected(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| {
-            session.setup.is_some_and(PreviewSetupStage::required)
-                && session.disconnected.load(Ordering::Acquire)
-        })
+    pub(super) fn disconnected(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.disconnected.load(Ordering::Acquire))
     }
 
-    pub(super) fn setup_stage(&self) -> Option<PreviewSetupStage> {
+    pub(super) fn setup_stage(&self) -> Option<SetupStage> {
         self.session.as_ref()?.setup
     }
 
@@ -188,17 +122,13 @@ impl SettingsPreview {
         if started.is_err() {
             return false;
         }
-        session.setup = Some(PreviewSetupStage::Editing(SetupMode::Replay));
+        session.setup = Some(SetupStage::Editing(SetupMode::Replay));
         session.apps.saved(&applied.application_icon_overrides);
         session.imported_mascot = None;
         true
     }
 
-    pub(super) fn set_setup_stage(
-        &mut self,
-        generation: u64,
-        stage: Option<PreviewSetupStage>,
-    ) {
+    pub(super) fn set_setup_stage(&mut self, generation: u64, stage: Option<SetupStage>) {
         if self.generation == generation
             && let Some(session) = &mut self.session
         {
@@ -206,17 +136,17 @@ impl SettingsPreview {
         }
     }
 
-    pub(super) fn next(&self) -> Option<(u64, Request, PreviewReplies)> {
+    pub(super) fn next(&self) -> Option<(u64, Request, SettingsReplies)> {
         let session = self.session.as_ref()?;
         let request = session
             .inbox
             .lock()
-            .expect("Settings preview inbox poisoned")
+            .expect("Settings inbox poisoned")
             .take()?;
         Some((self.generation, request, session.replies.clone()))
     }
 
-    pub(super) fn update_target(&self) -> Option<(u64, &PreviewReplies)> {
+    pub(super) fn update_target(&self) -> Option<(u64, &SettingsReplies)> {
         Some((self.generation, &self.session.as_ref()?.replies))
     }
 
@@ -236,10 +166,7 @@ impl SettingsPreview {
             }
             Ok(None) => MascotPick::Canceled,
             Err(error) => {
-                lotus_windows::diagnostics::record_message(
-                    "settings.preview_mascot",
-                    &error,
-                );
+                lotus_windows::diagnostics::record_message("settings.mascot", &error);
                 MascotPick::Failed
             }
         }
@@ -275,9 +202,7 @@ impl SettingsPreview {
     }
 
     pub(super) fn thumbnail(&mut self, result: HydratedSettingsIcon) {
-        let SettingsIconTarget::Preview { session, row } = result.target else {
-            return;
-        };
+        let SettingsIconTarget { session, row } = result.target;
         if self.generation == session
             && let Some(session) = &mut self.session
         {
@@ -312,10 +237,10 @@ impl SettingsPreview {
 struct Session {
     child: Child,
     inbox: Inbox,
-    replies: PreviewReplies,
+    replies: SettingsReplies,
     imported_mascot: Option<String>,
-    apps: PreviewApps,
-    setup: Option<PreviewSetupStage>,
+    apps: AppDraft,
+    setup: Option<SetupStage>,
     disconnected: Arc<AtomicBool>,
 }
 
@@ -336,9 +261,9 @@ impl Session {
         integration_allowed: bool,
         setup: Option<Setup>,
     ) -> io::Result<Self> {
-        let executable = std::env::current_exe()?.with_file_name(preview::EXECUTABLE);
+        let executable = std::env::current_exe()?.with_file_name(protocol::EXECUTABLE);
         let child = Command::new(executable)
-            .arg(preview::ARGUMENT)
+            .arg(protocol::ARGUMENT)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -349,8 +274,8 @@ impl Session {
             inbox: Inbox::default(),
             replies,
             imported_mascot: None,
-            apps: PreviewApps::default(),
-            setup: setup.map(|setup| PreviewSetupStage::Editing(setup.mode)),
+            apps: AppDraft::default(),
+            setup: setup.map(|setup| SetupStage::Editing(setup.mode)),
             disconnected: Arc::new(AtomicBool::new(false)),
         };
         let reader = session
@@ -374,11 +299,11 @@ impl Session {
                     integration_allowed,
                     setup,
                 };
-                if preview::write(&mut writer, &opened).is_err() {
+                if protocol::write(&mut writer, &opened).is_err() {
                     return;
                 }
                 for reply in outbound {
-                    if preview::write(&mut writer, &reply).is_err() {
+                    if protocol::write(&mut writer, &reply).is_err() {
                         break;
                     }
                 }
@@ -390,9 +315,8 @@ impl Session {
             .name("lotus-settings-reader".into())
             .spawn(move || {
                 let mut reader = BufReader::new(reader);
-                while let Ok(Some(request)) = preview::read(&mut reader) {
-                    let mut pending =
-                        inbox.lock().expect("Settings preview inbox poisoned");
+                while let Ok(Some(request)) = protocol::read(&mut reader) {
+                    let mut pending = inbox.lock().expect("Settings inbox poisoned");
                     if pending.is_some() {
                         break;
                     }

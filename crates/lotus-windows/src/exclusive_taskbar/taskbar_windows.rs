@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub(super) use crate::platform::windows::taskbar::{is_taskbar_window, taskbar_windows};
 use crate::window_tracker::process_image_path;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct TaskbarWindowIdentity {
     hwnd: HWND,
     process_id: u32,
@@ -31,6 +31,10 @@ impl TaskbarWindowIdentity {
         })
     }
 
+    pub(super) const fn process_id(self) -> u32 {
+        self.process_id
+    }
+
     pub(super) fn hwnd(self) -> HWND {
         self.hwnd
     }
@@ -47,6 +51,12 @@ impl TaskbarWindowIdentity {
             && process_id == self.process_id
             && trusted_explorer(process_id)
     }
+}
+
+pub(crate) fn is_explorer_window(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+    thread != 0 && trusted_explorer(pid)
 }
 
 fn trusted_explorer(process_id: u32) -> bool {

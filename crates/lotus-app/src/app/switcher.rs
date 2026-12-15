@@ -1,14 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use lotus_core::application::{
-    ApplicationIdentity, ApplicationKey, ApplicationPresentationIcon,
-    ApplicationResolution, WindowApplicationAssignments,
-};
 use lotus_core::settings::DockSettings;
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
-use lotus_settings::appearance::theme_for;
 use lotus_switcher::model::{RecentOrder, ReconcileOutcome, SwitcherSession};
 use lotus_ui::frame::ScheduledSurface;
 use lotus_ui::geometry::NonZeroPhysicalSize;
@@ -21,10 +15,12 @@ use lotus_windows::interaction::PointerCursor;
 use lotus_windows::window::{SwitcherEvent, SwitcherPlacement, SwitcherWindow};
 
 use crate::app::applications::ApplicationView;
-use crate::app::visuals::{SwitcherHitTarget, SwitcherItem, SwitcherScene};
+use crate::app::theme::theme_for;
+use crate::app::visuals::{SwitcherHitTarget, SwitcherScene};
 use crate::app::{AppError, activation};
 
 mod assets;
+mod entries;
 mod surface;
 
 use self::assets::SwitcherAssets;
@@ -39,16 +35,10 @@ pub(super) struct SwitcherRuntime {
     scene: Option<SwitcherScene>,
     session: Option<SwitcherSession<WindowInfo>>,
     assets: SwitcherAssets,
-    name_overrides: BTreeMap<String, String>,
+    settings: DockSettings,
     applications: Arc<ApplicationView>,
     recent_windows: RecentOrder<TrackedWindowKey>,
     theme: Theme,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct SwitcherWindowEvent {
-    event: SwitcherEvent,
-    generation: usize,
 }
 
 impl SwitcherRuntime {
@@ -65,8 +55,8 @@ impl SwitcherRuntime {
             presentation_ready: false,
             scene: None,
             session: None,
-            assets: SwitcherAssets::new(icon_hydrator, settings),
-            name_overrides: BTreeMap::new(),
+            assets: SwitcherAssets::new(icon_hydrator),
+            settings: settings.clone(),
             applications,
             recent_windows: RecentOrder::default(),
             theme: theme.clone(),
@@ -78,13 +68,14 @@ impl SwitcherRuntime {
         direction: lotus_switcher::model::Direction,
         foreground: Option<lotus_core::window::WindowId>,
         windows: &[WindowInfo],
-        settings: &DockSettings,
         applications: Arc<ApplicationView>,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
         let windows = windows
             .iter()
-            .filter(|window| !executable_is_hidden(window, &settings.hidden_executables))
+            .filter(|window| {
+                !executable_is_hidden(window, &self.settings.hidden_executables)
+            })
             .cloned()
             .collect::<Vec<_>>();
         self.record_foreground(foreground.and_then(|id| {
@@ -100,12 +91,8 @@ impl SwitcherRuntime {
         if self.surface.is_none() && graphics.ready().is_none() {
             return Err(AppError::GraphicsUnavailable);
         }
-        self.name_overrides = settings.application_name_overrides.clone();
         self.applications = applications;
-        self.assets.settings = settings.clone();
-        self.theme = theme_for(settings);
         self.session = Some(session);
-        self.assets.next_generation();
         self.rebuild_scene(self.window.dpi())?;
         self.show_centered_for_scene(foreground, false)?;
         self.ensure_surface(graphics)?;
@@ -138,19 +125,14 @@ impl SwitcherRuntime {
         self.applications = applications;
         let live_windows = windows.iter().map(WindowInfo::key).collect::<BTreeSet<_>>();
         self.assets.retain_live_windows(&live_windows);
-        self.recent_windows
-            .retain(windows.iter().map(WindowInfo::key));
+        self.recent_windows.retain(&live_windows);
         let Some(session) = &mut self.session else {
             return Ok(());
         };
-        let latest = windows
-            .iter()
-            .filter(|window| {
-                !executable_is_hidden(window, &self.assets.settings.hidden_executables)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let outcome = session.reconcile(&latest, WindowInfo::key);
+        let visible = windows.iter().filter(|window| {
+            !executable_is_hidden(window, &self.settings.hidden_executables)
+        });
+        let outcome = session.reconcile(visible, WindowInfo::key);
         match outcome {
             ReconcileOutcome::Unchanged if !applications_changed => {}
             ReconcileOutcome::Empty { removed } => {
@@ -177,7 +159,6 @@ impl SwitcherRuntime {
     }
 
     fn refresh_scene(&mut self, graphics: &mut DeviceState) -> Result<(), AppError> {
-        self.assets.next_generation();
         let preserve_input = self.rebuild_scene(self.window.dpi())?;
         self.recenter_visible_window(preserve_input)?;
         self.ensure_surface(graphics)?;
@@ -296,36 +277,31 @@ impl SwitcherRuntime {
 
     pub(super) fn hide(&mut self) {
         self.window.hide();
+        self.assets.unbind();
         self.scene = None;
         self.session = None;
     }
 
     pub(super) fn abandon(&mut self) {
-        self.window.hide();
+        self.hide();
         self.surface = None;
         self.presentation_ready = false;
         self.assets.cancel();
-        self.scene = None;
-        self.session = None;
     }
 
-    pub(super) fn drain_events_up_to(&mut self, limit: usize) -> Vec<SwitcherWindowEvent> {
-        let generation = self.window.interaction_generation();
-        self.window
-            .drain_events_up_to(limit)
-            .map(|event| SwitcherWindowEvent { event, generation })
-            .collect()
+    pub(super) fn drain_events_up_to(
+        &self,
+        limit: usize,
+    ) -> lotus_windows::window::InteractionEvents<SwitcherEvent> {
+        self.window.drain_events_up_to(limit)
     }
 
     pub(super) fn handle_window_event(
         &mut self,
-        event: SwitcherWindowEvent,
+        event: SwitcherEvent,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        if event.generation != self.window.interaction_generation() {
-            return Ok(());
-        }
-        match event.event {
+        match event {
             SwitcherEvent::CloseRequested => self.hide(),
             SwitcherEvent::PointerMoved { x, y } => {
                 let Some(scene) = &mut self.scene else {
@@ -414,28 +390,10 @@ impl SwitcherRuntime {
         let Some(session) = &self.session else {
             return Ok(false);
         };
-        let pixel_size = sampled_icon_size(dpi);
-        let items = session
-            .items()
-            .iter()
-            .map(|window| {
-                let (presentation_icon, custom_image_path) = switcher_icon_sources(
-                    window,
-                    &self.assets.settings,
-                    &self.applications,
-                );
-                SwitcherItem {
-                    key: window.key(),
-                    title: switcher_title(window, &self.name_overrides, &self.applications),
-                    icon: self.assets.icon(
-                        window.key(),
-                        pixel_size,
-                        presentation_icon.as_ref(),
-                        custom_image_path.as_ref(),
-                    ),
-                }
-            })
-            .collect();
+        let sources = entries::EntrySources::new(&self.applications, &self.settings);
+        let items = self
+            .assets
+            .bind(session.items(), sampled_icon_size(dpi), &sources);
         let mut next = SwitcherScene::new(dpi, items, session.selected_index());
         let mut preserve_input = false;
         if let Some(scene) = &mut next {
@@ -458,21 +416,15 @@ impl SwitcherRuntime {
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
         self.theme = theme_for(settings);
-        self.name_overrides
-            .clone_from(&settings.application_name_overrides);
-        self.assets.apply_settings(settings);
+        self.settings.clone_from(settings);
+        self.assets.reset();
         lotus_windows::backdrop::apply_popup_settings(self.window.handle(), settings);
         if let Some(session) = &mut self.session {
-            let visible = session
-                .items()
-                .iter()
-                .filter(|window| {
-                    !executable_is_hidden(window, &settings.hidden_executables)
-                })
-                .cloned()
-                .collect::<Vec<_>>();
             if matches!(
-                session.reconcile(&visible, WindowInfo::key),
+                session.retain(|window| !executable_is_hidden(
+                    window,
+                    &settings.hidden_executables
+                )),
                 ReconcileOutcome::Empty { .. }
             ) {
                 self.hide();
@@ -497,28 +449,10 @@ impl SwitcherRuntime {
 
 impl SwitcherRuntime {
     fn request_visible_icons(&mut self) {
-        self.assets.request_visible(
-            self.session.as_ref(),
-            self.scene.as_ref(),
-            &self.applications,
-        );
+        if let Some(scene) = &self.scene {
+            self.assets.request_visible(scene);
+        }
     }
-}
-
-fn switcher_icon_sources(
-    window: &WindowInfo,
-    settings: &DockSettings,
-    applications: &ApplicationView,
-) -> (Option<ApplicationPresentationIcon>, Option<PathBuf>) {
-    let presentation_icon = applications
-        .assignments()
-        .presentation_by_window
-        .get(&window.key())
-        .map(|presentation| presentation.icon.clone());
-    let identity = window_override_identity(window, applications);
-    let custom_image_path =
-        crate::app::icon_override::application_icon_path_for_identity(settings, &identity);
-    (presentation_icon, custom_image_path)
 }
 
 fn sampled_icon_size(dpi: u32) -> u32 {
@@ -527,78 +461,12 @@ fn sampled_icon_size(dpi: u32) -> u32 {
         .saturating_mul(NATIVE_ICON_SAMPLE_SCALE)
 }
 
-fn switcher_title(
-    window: &WindowInfo,
-    overrides: &BTreeMap<String, String>,
-    applications: &ApplicationView,
-) -> String {
-    let key = window_application_key(window, applications.assignments());
-    if let Some(name) = overrides.iter().find_map(|(identifier, display_name)| {
-        applications
-            .catalog()
-            .key_for_external_identifier(identifier)
-            .is_some_and(|candidate| candidate == key)
-            .then_some(display_name.trim())
-            .filter(|display_name| !display_name.is_empty())
-    }) {
-        return name.to_owned();
-    }
-    applications
-        .assignments()
-        .presentation_by_window
-        .get(&window.key())
-        .map_or_else(
-            || "Application".to_owned(),
-            |presentation| presentation.display_name.clone(),
-        )
-}
-
 fn executable_is_hidden(window: &WindowInfo, hidden: &[String]) -> bool {
-    hidden.iter().any(|candidate| {
-        window
-            .application_identity()
-            .has_executable_alias(candidate)
-    })
-}
-
-fn window_application_key(
-    window: &WindowInfo,
-    assignments: &WindowApplicationAssignments,
-) -> ApplicationKey {
-    match assignments.by_window.get(&window.key()) {
-        Some(
-            ApplicationResolution::Resolved { key, .. }
-            | ApplicationResolution::Associated { key }
-            | ApplicationResolution::Unregistered { key, .. },
-        ) => key.clone(),
-        Some(ApplicationResolution::Ambiguous { .. }) | None => {
-            ApplicationKey::Ephemeral(window.key())
-        }
+    if hidden.is_empty() {
+        return false;
     }
-}
-
-fn window_override_identity(
-    window: &WindowInfo,
-    applications: &ApplicationView,
-) -> ApplicationIdentity {
-    let key = window_application_key(window, applications.assignments());
-    if let Some(application) = applications
-        .catalog()
-        .application_index_for_key(&key)
-        .and_then(|index| applications.catalog().application(index))
-    {
-        return application.application_identity();
-    }
-    let stable_id = match &key {
-        ApplicationKey::Registered(value)
-        | ApplicationKey::LaunchSignature(value)
-        | ApplicationKey::ExecutablePath(value) => Some(value.as_str()),
-        ApplicationKey::Ephemeral(_) => None,
-    };
-    ApplicationIdentity::from_path(
-        window.application_facts.reliable_id(),
-        stable_id,
-        Some(&window.executable_path),
-        std::iter::empty(),
-    )
+    let identity = window.application_identity();
+    hidden
+        .iter()
+        .any(|candidate| identity.has_executable_alias(candidate))
 }

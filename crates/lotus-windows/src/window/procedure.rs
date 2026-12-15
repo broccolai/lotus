@@ -22,8 +22,8 @@ use windows::core::w;
 
 pub(crate) use super::events::{
     ContextMenuEvent, CursorMove, DismissReason, DismissRequest, DockContextRequest,
-    DockEvent, PointerEvent, SearchEdit, SearchEvent, SelectionDirection, SettingsEvent,
-    SettingsKey, SignedPoint, StatusEvent, SwitcherEvent,
+    DockEvent, PointerEvent, SearchEdit, SearchEvent, SelectionDirection, SignedPoint,
+    StatusEvent, SwitcherEvent,
 };
 use crate::NativeError;
 use crate::platform::windows::interaction::{PointerCursor, WindowTimer, request_exit};
@@ -51,14 +51,13 @@ pub(super) enum WindowKind {
     DockReplica,
     Status,
     Search,
-    Settings,
     ContextMenu,
     Switcher,
 }
 
 pub struct WindowState {
     pending: EventQueue,
-    interaction_generation: Cell<usize>,
+    interaction_generation: Rc<Cell<usize>>,
     corner_radius: Cell<u32>,
     pub(super) tracking_mouse_leave: Cell<bool>,
     pub(super) left_button_pressed: Cell<bool>,
@@ -66,14 +65,40 @@ pub struct WindowState {
     pub(super) mascot_animation_deadline: Cell<Option<std::time::Instant>>,
     pub(super) text_input: RefCell<Utf16TextInput>,
     pub(super) pointer_cursor: Cell<PointerCursor>,
-    pub(super) settings_layout_dpi: Cell<u32>,
+}
+
+/// A detached drain releases the queue borrow before any handler calls Windows.
+/// Opening a new interaction can invalidate the rest of an already drained batch.
+pub struct InteractionEvents<E> {
+    events: std::collections::VecDeque<E>,
+    drained: usize,
+    generation: usize,
+    current: std::rc::Weak<Cell<usize>>,
+}
+
+impl<E> InteractionEvents<E> {
+    /// Charge the drain budget for every removed event, even if later invalidated.
+    pub fn drained_count(&self) -> usize {
+        self.drained
+    }
+}
+
+impl<E> Iterator for InteractionEvents<E> {
+    type Item = E;
+
+    fn next(&mut self) -> Option<E> {
+        if self.current.upgrade()?.get() != self.generation {
+            return None;
+        }
+        self.events.pop_front()
+    }
 }
 
 impl WindowState {
     fn with_pending(pending: EventQueue) -> Self {
         Self {
             pending,
-            interaction_generation: Cell::new(0),
+            interaction_generation: Rc::new(Cell::new(0)),
             corner_radius: Cell::new(0),
             tracking_mouse_leave: Cell::new(false),
             left_button_pressed: Cell::new(false),
@@ -81,7 +106,6 @@ impl WindowState {
             mascot_animation_deadline: Cell::new(None),
             text_input: RefCell::default(),
             pointer_cursor: Cell::new(PointerCursor::Arrow),
-            settings_layout_dpi: Cell::new(0),
         }
     }
     pub fn search() -> Self {
@@ -92,9 +116,6 @@ impl WindowState {
     }
     pub fn dock_replica() -> Self {
         Self::with_pending(EventQueue::dock_replica())
-    }
-    pub fn settings() -> Self {
-        Self::with_pending(EventQueue::settings())
     }
     pub fn context_menu() -> Self {
         Self::with_pending(EventQueue::context_menu())
@@ -132,21 +153,6 @@ impl WindowState {
                     self.push_event(SearchEvent::PointerReleased { x, y });
                 }
                 PointerEvent::LeftButtonPressed { .. } | PointerEvent::Cancelled => {}
-            },
-            WindowKind::Settings => match event {
-                PointerEvent::Moved { x, y } => {
-                    self.push_event(SettingsEvent::PointerMoved { x, y });
-                }
-                PointerEvent::Left => self.push_event(SettingsEvent::PointerLeft),
-                PointerEvent::LeftButtonPressed { x, y } => {
-                    self.push_event(SettingsEvent::PointerPressed { x, y });
-                }
-                PointerEvent::LeftButtonReleased { x, y } => {
-                    self.push_event(SettingsEvent::PointerReleased { x, y });
-                }
-                PointerEvent::Cancelled => {
-                    self.push_event(SettingsEvent::PointerCancelled);
-                }
             },
             WindowKind::ContextMenu => match event {
                 PointerEvent::Moved { x, y } => {
@@ -208,8 +214,17 @@ impl WindowState {
         request.generation == self.interaction_generation.get()
     }
 
-    pub(super) fn interaction_generation(&self) -> usize {
-        self.interaction_generation.get()
+    pub(super) fn drain_interaction<E: QueuedEvent>(
+        &self,
+        limit: usize,
+    ) -> InteractionEvents<E> {
+        let events = self.pending.drain_up_to(limit);
+        InteractionEvents {
+            drained: events.len(),
+            events,
+            generation: self.interaction_generation.get(),
+            current: Rc::downgrade(&self.interaction_generation),
+        }
     }
 
     fn dismiss(&self, reason: DismissReason) {
@@ -229,14 +244,6 @@ impl WindowState {
     fn kind(&self) -> WindowKind {
         self.pending.kind()
     }
-    pub fn set_pointer_cursor(&self, cursor: PointerCursor) {
-        self.pointer_cursor.set(cursor);
-        let _ = cursor.apply();
-    }
-    pub fn set_settings_layout_dpi(&self, dpi: u32) {
-        self.settings_layout_dpi.set(dpi);
-    }
-
     pub fn set_animation_active(&self, hwnd: HWND, active: bool) -> Result<()> {
         if self.animation_active.get() == active {
             return Ok(());
@@ -365,9 +372,6 @@ pub(super) fn push_resize_event(hwnd: HWND, width: u32, height: u32) {
         }
         WindowKind::Status => state.push_event(StatusEvent::Resized { width, height }),
         WindowKind::Search => state.push_event(SearchEvent::Resized { width, height }),
-        WindowKind::Settings => {
-            state.push_event(SettingsEvent::Resized { width, height });
-        }
         WindowKind::ContextMenu => {
             state.push_event(ContextMenuEvent::Resized { width, height });
         }
@@ -383,7 +387,6 @@ pub(super) fn push_dpi_event(hwnd: HWND, dpi: u32) {
         }
         WindowKind::Status => state.push_event(StatusEvent::DpiChanged { dpi }),
         WindowKind::Search => state.push_event(SearchEvent::DpiChanged { dpi }),
-        WindowKind::Settings => state.push_event(SettingsEvent::DpiChanged { dpi }),
         WindowKind::ContextMenu => {
             state.push_event(ContextMenuEvent::DpiChanged { dpi });
         }
@@ -397,7 +400,6 @@ pub(super) fn push_render_event(hwnd: HWND) {
         }
         WindowKind::Status => state.push_event(StatusEvent::RenderRequested),
         WindowKind::Search => state.push_event(SearchEvent::RenderRequested),
-        WindowKind::Settings => state.push_event(SettingsEvent::RenderRequested),
         WindowKind::ContextMenu => {
             state.push_event(ContextMenuEvent::RenderRequested);
         }
@@ -410,10 +412,7 @@ pub(super) fn push_context_request(hwnd: HWND, request: DockContextRequest) {
             state.push_event(DockEvent::ContextMenuRequested(request));
         }
         WindowKind::Search => state.push_search_context_request(request),
-        WindowKind::Status
-        | WindowKind::Settings
-        | WindowKind::ContextMenu
-        | WindowKind::Switcher => {}
+        WindowKind::Status | WindowKind::ContextMenu | WindowKind::Switcher => {}
     });
 }
 pub(super) fn push_event<E: QueuedEvent>(hwnd: HWND, event: E) {
@@ -426,9 +425,6 @@ pub(super) fn window_kind(hwnd: HWND) -> Option<WindowKind> {
 }
 pub(super) fn is_search_window(hwnd: HWND) -> bool {
     window_kind(hwnd) == Some(WindowKind::Search)
-}
-pub(super) fn is_settings_window(hwnd: HWND) -> bool {
-    window_kind(hwnd) == Some(WindowKind::Settings)
 }
 pub(super) fn is_context_menu_window(hwnd: HWND) -> bool {
     window_kind(hwnd) == Some(WindowKind::ContextMenu)

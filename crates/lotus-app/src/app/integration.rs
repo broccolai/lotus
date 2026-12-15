@@ -11,10 +11,10 @@ use lotus_windows::system_lifecycle::{
 use lotus_windows::window::DockWindow;
 use lotus_windows::window_tracker::WindowTracker;
 
-use super::DockRuntime;
 use super::modules::ModuleHost;
 use super::primary_dock::PrimaryDock;
 use super::runtime::apply_fullscreen_visibility;
+use super::{DockRuntime, Session};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum IntegrationRecoverySource {
@@ -75,13 +75,12 @@ impl IntegrationRecovery {
     pub(super) fn new(
         settings: &lotus_core::settings::DockSettings,
         dock: &DockWindow,
-        shell_effects_allowed: bool,
-        integration_enabled: bool,
+        session: Session,
     ) -> Self {
         Self {
-            shell: ShellIntegration::new(settings, dock, integration_enabled),
+            shell: ShellIntegration::new(settings, dock, session.integrates_shell()),
             lifecycle: SystemLifecycleObserver::register(dock.handle()),
-            shell_effects_allowed,
+            shell_effects_allowed: session.integrates_shell(),
             last_maintenance: None,
         }
     }
@@ -147,6 +146,11 @@ impl IntegrationRecovery {
             event.diagnostic_name(),
         );
         match event {
+            // AppBar changes also broadcast SPI_SETWORKAREA. Rebuilding the
+            // registrations here would recursively change the work area.
+            SystemLifecycleEvent::WorkAreaChanged if self.shell.has_reservations() => {
+                Some(IntegrationRecoverySource::AppBarPositionChanged)
+            }
             SystemLifecycleEvent::DisplayChanged
             | SystemLifecycleEvent::DpiChanged
             | SystemLifecycleEvent::WorkAreaChanged => {

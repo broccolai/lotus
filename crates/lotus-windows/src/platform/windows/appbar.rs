@@ -1,23 +1,13 @@
-use std::mem::size_of;
+mod reservation;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use lotus_core::fullscreen::ScreenRect;
 use lotus_core::settings::DockSettings;
+use reservation::AppBars;
 use thiserror::Error;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Shell::{
-    ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_FULLSCREENAPP,
-    ABN_POSCHANGED, APPBARDATA, DefSubclassProc, RemoveWindowSubclass, SHAppBarMessage,
-    SetWindowSubclass,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, PostMessageW, PostThreadMessageW,
-    RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WINDOW_EX_STYLE,
-    WM_NULL, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    PostMessageW, PostThreadMessageW, RegisterWindowMessageW, WM_NULL,
 };
 use windows::core::w;
 
@@ -28,8 +18,8 @@ use crate::exclusive_taskbar::{
 use crate::explorer_bridge::ExplorerBridgeLease;
 use crate::messages::FULLSCREEN_NOTIFICATION as FULLSCREEN_NOTIFICATION_MESSAGE;
 use crate::taskbar_state::{TaskbarStateError, TaskbarStateGuard};
-use crate::window::{AppBarLayout, DockWindow};
-const RESERVATION_SUBCLASS_ID: usize = 0x4C4F_5455;
+use crate::window::DockWindow;
+
 const TASKBAR_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 static TASKBAR_CREATED_MESSAGE: AtomicU32 = AtomicU32::new(0);
 static RECOVERY_QUEUED: AtomicBool = AtomicBool::new(false);
@@ -132,6 +122,12 @@ impl ShellIntegration {
             health: ShellIntegrationHealth::Disabled,
         };
         if enabled {
+            if let Err(error) = TaskbarStateGuard::recover_abandoned() {
+                crate::diagnostics::record_error(
+                    "shell_integration.startup_recovery",
+                    &error,
+                );
+            }
             integration.recover(settings, dock, ShellRecoverySource::Startup);
         }
         integration
@@ -139,6 +135,12 @@ impl ShellIntegration {
 
     pub const fn health(&self) -> ShellIntegrationHealth {
         self.health
+    }
+
+    pub fn has_reservations(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.appbar.is_some())
     }
 
     pub const fn requires_maintenance(&self) -> bool {
@@ -208,7 +210,7 @@ impl ShellIntegration {
                 match active
                     .taskbar
                     .as_mut()
-                    .map_or(Ok(false), |taskbar| taskbar.reassert(dock))
+                    .map_or(Ok(false), |taskbar| taskbar.refresh(dock))
                 {
                     Ok(true) => {
                         active.accept_taskbar_health();
@@ -395,8 +397,20 @@ impl ShellIntegration {
         if let Some(active) = self.active.as_mut() {
             active.revoke_takeover();
         }
+        let guardian_lost = self
+            .active
+            .as_mut()
+            .is_some_and(ActiveShellIntegration::guardian_lost);
         drop(self.active.take());
-        crate::exclusive_taskbar::restore_verified_taskbars();
+        if guardian_lost {
+            crate::exclusive_taskbar::restore_verified_taskbars();
+            if let Err(error) = TaskbarStateGuard::recover_abandoned() {
+                crate::diagnostics::record_error(
+                    "shell_integration.guardian_recovery",
+                    &error,
+                );
+            }
+        }
         dock.clear_appbar_ownership();
         if let Err(error) = dock.refresh_placement(settings) {
             crate::diagnostics::record_error(
@@ -473,7 +487,7 @@ fn queue_recovery(hwnd: HWND, source: u32) {
 }
 
 struct ActiveShellIntegration {
-    appbar: Option<AppBarController>,
+    appbar: Option<AppBars>,
     taskbar: Option<TaskbarOwnership>,
     taskbar_needs_refresh: bool,
     taskbar_refresh_started: Option<std::time::Instant>,
@@ -567,18 +581,26 @@ impl ActiveShellIntegration {
             && let Some(appbar) = self.appbar.as_ref()
         {
             appbar.refresh_position(dock, settings)?;
-            let healthy = self
-                .taskbar
-                .as_mut()
-                .map_or(Ok(false), |taskbar| taskbar.reassert(dock))?;
-            if healthy {
-                self.accept_taskbar_health();
-            } else {
+            // Geometry notifications do not imply an Explorer restart. Avoid
+            // reconfiguring the bridge or asking the guardian to re-hide windows.
+            let healthy = self.is_healthy();
+            if !healthy {
                 self.require_taskbar_refresh();
             }
             return Ok(healthy);
         }
-        if let Some(appbar) = self.appbar.as_mut() {
+        if source == ShellRecoverySource::TaskbarCreated {
+            // Auto-hidden docks have no AppBar, but still need new Explorer hooks.
+            self.require_taskbar_refresh();
+        }
+        if !settings.auto_hide_dock
+            && source != ShellRecoverySource::TaskbarCreated
+            && let Some(bars) = self.appbar.as_ref()
+            && bars.matches_displays(settings)?
+        {
+            bars.refresh_position(dock, settings)?;
+            self.require_taskbar_refresh();
+        } else if let Some(appbar) = self.appbar.as_mut() {
             appbar.release_for_recovery(source)?;
             drop(self.appbar.take());
             dock.clear_appbar_ownership();
@@ -601,8 +623,8 @@ impl ActiveShellIntegration {
         if settings.auto_hide_dock {
             dock.clear_appbar_ownership();
             dock.refresh_placement(settings)?;
-        } else {
-            self.appbar = Some(AppBarController::register(dock, settings)?);
+        } else if self.appbar.is_none() {
+            self.appbar = Some(AppBars::register(dock, settings)?);
         }
         Ok(ownership_healthy)
     }
@@ -695,31 +717,6 @@ impl TaskbarOwnership {
             }
         }
     }
-
-    fn reassert(&mut self, dock: &DockWindow) -> Result<bool, ShellIntegrationError> {
-        match self {
-            Self::Autohide { guard } => {
-                guard.ensure_autohide()?;
-                Ok(true)
-            }
-            Self::Exclusive { bridge, guard } => {
-                guard.reassert_hidden()?;
-                let configured = if bridge
-                    .as_ref()
-                    .is_none_or(ExplorerBridgeLease::should_replace)
-                {
-                    drop(bridge.take());
-                    *bridge = ExplorerBridgeLease::attach(dock.hwnd());
-                    bridge.as_ref().is_some_and(ExplorerBridgeLease::is_usable)
-                } else {
-                    bridge
-                        .as_ref()
-                        .is_some_and(|bridge| bridge.reassert() && bridge.is_usable())
-                };
-                Ok(configured && guard.is_alive()?)
-            }
-        }
-    }
 }
 
 const fn health_name(health: ShellIntegrationHealth) -> &'static str {
@@ -729,298 +726,4 @@ const fn health_name(health: ShellIntegrationHealth) -> &'static str {
         ShellIntegrationHealth::Healthy => "healthy",
         ShellIntegrationHealth::Degraded => "degraded",
     }
-}
-
-struct AppBarController {
-    reservation: ReservationWindow,
-    registered: bool,
-}
-
-impl AppBarController {
-    fn register(
-        dock: &DockWindow,
-        settings: &DockSettings,
-    ) -> Result<Self, ShellIntegrationError> {
-        dock.clear_appbar_ownership();
-        dock.refresh_placement(settings)?;
-
-        let callback_message =
-            unsafe { RegisterWindowMessageW(w!("Lotus.AppBar.Callback")) };
-        if callback_message == 0 {
-            return Err(ShellIntegrationError::CallbackRegistration);
-        }
-
-        let mut controller = Self {
-            reservation: ReservationWindow::create(callback_message)?,
-            registered: false,
-        };
-        let mut data = appbar_data(controller.reservation.hwnd());
-        data.uCallbackMessage = callback_message;
-        if unsafe { SHAppBarMessage(ABM_NEW, &raw mut data) } == 0 {
-            return Err(ShellIntegrationError::AppBarRejected("ABM_NEW"));
-        }
-        controller.registered = true;
-
-        let layout = requested_layout(dock, settings)?;
-        let negotiated = controller.reserve(layout)?;
-        dock.apply_appbar_layout(negotiated, settings)?;
-        Ok(controller)
-    }
-
-    fn reserve(&self, layout: AppBarLayout) -> Result<AppBarLayout, ShellIntegrationError> {
-        let mut data = appbar_data(self.reservation.hwnd());
-        data.uEdge = ABE_BOTTOM;
-        data.rc = to_rect(layout.reserved_rect());
-        unsafe { SHAppBarMessage(ABM_QUERYPOS, &raw mut data) };
-        let queried = layout.with_shell_bounds(to_screen_rect(data.rc))?;
-        data.rc = to_rect(queried.reserved_rect());
-        self.reservation.ignore_next_position_change();
-        if unsafe { SHAppBarMessage(ABM_SETPOS, &raw mut data) } == 0 {
-            self.reservation.cancel_ignored_position_change();
-            return Err(ShellIntegrationError::AppBarRejected("ABM_SETPOS"));
-        }
-        let negotiated = queried.with_shell_bounds(to_screen_rect(data.rc))?;
-        self.reservation.move_to(negotiated.reserved_rect())?;
-        Ok(negotiated)
-    }
-
-    fn refresh_position(
-        &self,
-        dock: &DockWindow,
-        settings: &DockSettings,
-    ) -> Result<(), ShellIntegrationError> {
-        let layout = requested_layout(dock, settings)?;
-        let negotiated = self.reserve(layout)?;
-        dock.apply_appbar_layout(negotiated, settings)?;
-        Ok(())
-    }
-
-    fn release_for_recovery(
-        &mut self,
-        source: ShellRecoverySource,
-    ) -> Result<(), ShellIntegrationError> {
-        if source == ShellRecoverySource::TaskbarCreated {
-            self.registered = false;
-            return Ok(());
-        }
-        self.remove()
-    }
-
-    fn remove(&mut self) -> Result<(), ShellIntegrationError> {
-        if !self.registered {
-            return Ok(());
-        }
-        let mut data = appbar_data(self.reservation.hwnd());
-        if unsafe { SHAppBarMessage(ABM_REMOVE, &raw mut data) } == 0 {
-            return Err(ShellIntegrationError::AppBarRejected("ABM_REMOVE"));
-        }
-        self.registered = false;
-        Ok(())
-    }
-}
-
-struct ReservationCallback {
-    message: u32,
-    thread_id: u32,
-    ignore_position_change: AtomicBool,
-}
-
-struct ReservationWindow {
-    hwnd: HWND,
-    callback: Box<ReservationCallback>,
-}
-
-impl ReservationWindow {
-    fn create(callback_message: u32) -> Result<Self, windows::core::Error> {
-        let extended_style = WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
-        let hwnd = unsafe {
-            CreateWindowExW(
-                extended_style,
-                w!("STATIC"),
-                w!("Lotus AppBar Reservation"),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                None,
-                None,
-                None,
-                None,
-            )?
-        };
-        let thread_id = unsafe { GetCurrentThreadId() };
-        let callback = Box::new(ReservationCallback {
-            message: callback_message,
-            thread_id,
-            ignore_position_change: AtomicBool::new(false),
-        });
-        let callback_pointer = std::ptr::from_ref(callback.as_ref()).addr();
-        if !unsafe {
-            SetWindowSubclass(
-                hwnd,
-                Some(reservation_subclass_proc),
-                RESERVATION_SUBCLASS_ID,
-                callback_pointer,
-            )
-        }
-        .as_bool()
-        {
-            let _ = unsafe { DestroyWindow(hwnd) };
-            return Err(windows::core::Error::from_thread());
-        }
-        Ok(Self { hwnd, callback })
-    }
-
-    const fn hwnd(&self) -> HWND {
-        self.hwnd
-    }
-
-    fn ignore_next_position_change(&self) {
-        self.callback
-            .ignore_position_change
-            .store(true, Ordering::Release);
-    }
-
-    fn cancel_ignored_position_change(&self) {
-        self.callback
-            .ignore_position_change
-            .store(false, Ordering::Release);
-    }
-
-    fn move_to(&self, rect: ScreenRect) -> Result<(), windows::core::Error> {
-        unsafe {
-            SetWindowPos(
-                self.hwnd,
-                None,
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            )?;
-        }
-        Ok(())
-    }
-}
-
-impl Drop for ReservationWindow {
-    fn drop(&mut self) {
-        let _ = unsafe {
-            RemoveWindowSubclass(
-                self.hwnd,
-                Some(reservation_subclass_proc),
-                RESERVATION_SUBCLASS_ID,
-            )
-        };
-        let _ = unsafe { DestroyWindow(self.hwnd) };
-    }
-}
-
-unsafe extern "system" fn reservation_subclass_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    _subclass_id: usize,
-    callback_pointer: usize,
-) -> LRESULT {
-    let callback =
-        std::ptr::with_exposed_provenance::<ReservationCallback>(callback_pointer);
-    let callback = unsafe { &*callback };
-    if message != callback.message {
-        return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-    }
-    if wparam.0 == usize::try_from(ABN_FULLSCREENAPP).unwrap_or(2) {
-        let fullscreen = usize::from(lparam.0 != 0);
-        let _ = unsafe {
-            PostThreadMessageW(
-                callback.thread_id,
-                FULLSCREEN_NOTIFICATION_MESSAGE,
-                WPARAM(fullscreen),
-                LPARAM(0),
-            )
-        };
-        return LRESULT(0);
-    }
-    if wparam.0 == usize::try_from(ABN_POSCHANGED).unwrap_or(1) {
-        if callback
-            .ignore_position_change
-            .swap(false, Ordering::AcqRel)
-        {
-            return LRESULT(0);
-        }
-        queue_appbar_position_recovery(hwnd);
-        return LRESULT(0);
-    }
-    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
-}
-
-impl Drop for AppBarController {
-    fn drop(&mut self) {
-        let _ = self.remove();
-    }
-}
-
-fn requested_layout(
-    dock: &DockWindow,
-    settings: &DockSettings,
-) -> Result<AppBarLayout, ShellIntegrationError> {
-    let (width, height) = dock.client_size()?;
-    let monitor = monitor_rect(dock.hwnd())?;
-    AppBarLayout::new(monitor, width, height, settings.bottom_offset, dock.dpi())
-        .map_err(Into::into)
-}
-
-fn monitor_rect(hwnd: HWND) -> Result<ScreenRect, windows::core::Error> {
-    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) };
-    let mut info = MONITORINFO {
-        cbSize: monitor_info_size(),
-        ..MONITORINFO::default()
-    };
-    unsafe { GetMonitorInfoW(monitor, &raw mut info).ok()? };
-    Ok(to_screen_rect(info.rcMonitor))
-}
-
-fn appbar_data(hwnd: HWND) -> APPBARDATA {
-    APPBARDATA {
-        cbSize: appbar_data_size(),
-        hWnd: hwnd,
-        lParam: LPARAM(0),
-        ..APPBARDATA::default()
-    }
-}
-
-const fn to_rect(rect: ScreenRect) -> RECT {
-    RECT {
-        left: rect.left,
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-    }
-}
-
-const fn to_screen_rect(rect: RECT) -> ScreenRect {
-    ScreenRect {
-        left: rect.left,
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-    }
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "APPBARDATA is a fixed Win32 ABI structure"
-)]
-const fn appbar_data_size() -> u32 {
-    size_of::<APPBARDATA>() as u32
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "MONITORINFO is a fixed Win32 ABI structure"
-)]
-const fn monitor_info_size() -> u32 {
-    size_of::<MONITORINFO>() as u32
 }

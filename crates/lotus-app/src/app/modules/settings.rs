@@ -1,119 +1,158 @@
-use lotus_core::dock::DockItem;
-use lotus_core::settings::{ApplicationIconOverride, DockSettings, UpdateChannel};
-use lotus_settings::scene::{SettingsApplicationRecord, SettingsSubmission};
-use lotus_settings_protocol::{AppPage, AppRequest, UpdateAction};
+mod applications;
+mod apps;
+mod draft;
+mod pickers;
+mod setup;
+mod updates;
+mod window;
+
+use applications::SettingsApplicationRecord;
+use draft::settings_snapshot;
+use lotus_core::settings::DockSettings;
+use lotus_settings_protocol::{
+    Reply, Request, Setup, SetupMode, SetupOutcome, SupportAction,
+};
 use lotus_windows::WindowHandle;
-use lotus_windows::graphics::DeviceState;
+use lotus_windows::icon_hydrator::{HydratedSettingsIcon, SettingsIconClient};
 use lotus_windows::startup::StartupMode;
-use lotus_windows::window::SettingsEvent;
+use updates::SettingsUpdates;
+pub(in crate::app) use window::SettingsReplies;
+use window::{SettingsWindow, SetupStage};
 
 use super::ModuleHost;
-use crate::app::AppError;
-use crate::app::dock::DockRuntime;
-use crate::app::settings::{
-    ApplicationIconOutcome, ApplicationPreviewRefresh, ColorOutcome, ColorTarget,
-    PreviewReplies, PreviewSetupStage, SettingsCommand, application_records,
-};
+use crate::app::settings_persistence::SettingsPersistence;
+use crate::app::{AppError, DockRuntime};
+
+/// Only actions that need desktop integration or process restart leave this module.
+pub(in crate::app) enum SettingsEvent {
+    Handled,
+    Support(SupportAction, SettingsReplies),
+    RestartSetup(SettingsReplies),
+}
+
+pub(super) struct SettingsRuntime {
+    dock: WindowHandle,
+    icon_hydrator: SettingsIconClient,
+    updates: SettingsUpdates,
+    integration_allowed: bool,
+    window: SettingsWindow,
+}
+
+impl SettingsRuntime {
+    pub(super) fn new(
+        dock: WindowHandle,
+        updates_allowed: bool,
+        integration_allowed: bool,
+        icon_hydrator: SettingsIconClient,
+    ) -> Self {
+        Self {
+            dock,
+            icon_hydrator,
+            updates: SettingsUpdates::new(updates_allowed),
+            integration_allowed,
+            window: SettingsWindow::default(),
+        }
+    }
+
+    fn open_onboarding(&mut self, applied: &DockSettings) -> Result<(), AppError> {
+        if self.open_at(
+            applied,
+            None,
+            Some(Setup {
+                mode: SetupMode::Required,
+                options: applied.setup_options(),
+            }),
+        ) {
+            Ok(())
+        } else {
+            Err(AppError::SettingsUnavailable)
+        }
+    }
+
+    fn open(&mut self, applied: &DockSettings, focus: Option<&SettingsApplicationRecord>) {
+        if !self.open_at(applied, focus, None) {
+            lotus_windows::dialog::show_error(
+                self.dock,
+                "Lotus Settings",
+                &AppError::SettingsUnavailable.to_string(),
+            );
+        }
+    }
+
+    fn open_at(
+        &mut self,
+        applied: &DockSettings,
+        focus: Option<&SettingsApplicationRecord>,
+        setup: Option<Setup>,
+    ) -> bool {
+        match self.window.open(
+            applied,
+            self.updates.allowed(),
+            self.integration_allowed,
+            focus,
+            setup,
+        ) {
+            Ok(open) => open,
+            Err(error) => {
+                lotus_windows::diagnostics::record_error("settings.open_failed", &error);
+                false
+            }
+        }
+    }
+
+    fn handle_disconnect(&mut self) -> bool {
+        if !self.window.disconnected() {
+            return false;
+        }
+        let required = self.window.setup_stage().is_some_and(SetupStage::required);
+        self.icon_hydrator.request_settings(Vec::new());
+        self.window.close();
+        self.updates.discard_offer();
+        if required {
+            // The dock is hidden until setup finishes. Don't leave an invisible process.
+            lotus_windows::dialog::show_error(
+                self.dock,
+                "Lotus setup",
+                "Setup closed unexpectedly. Open Lotus again to continue.",
+            );
+            lotus_windows::interaction::request_exit(0);
+        }
+        required
+    }
+
+    pub(super) fn drain_hydrated_application_icons(
+        &mut self,
+        results: impl IntoIterator<Item = HydratedSettingsIcon>,
+    ) {
+        for result in results {
+            self.window.thumbnail(result);
+        }
+        self.window.flush_thumbnails();
+    }
+}
 
 impl ModuleHost {
-    pub(in crate::app) fn open_settings(
-        &mut self,
-        dock_model: &DockRuntime,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
-        if self.settings.open_preview(dock_model.settings()) {
-            return Ok(());
-        }
-        self.open_native_settings(dock_model, graphics)
-    }
-
-    pub(in crate::app) fn open_native_settings(
-        &mut self,
-        dock_model: &DockRuntime,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
-        self.settings.close_preview();
-        self.settings.open(dock_model.settings(), graphics)?;
-        self.refresh_open_application_manager(dock_model.items());
-        Ok(())
-    }
-
-    pub(in crate::app) fn settings_preview_request(
-        &self,
-    ) -> Option<(u64, lotus_settings_protocol::Request, PreviewReplies)> {
-        self.settings.preview_request()
-    }
-
-    pub(in crate::app) fn pick_preview_mascot(
-        &mut self,
-        directory: &std::path::Path,
-    ) -> lotus_settings_protocol::MascotPick {
-        self.settings.pick_preview_mascot(directory)
-    }
-
-    pub(in crate::app) fn preview_imported_mascot(&self) -> Option<&str> {
-        self.settings.preview_imported_mascot()
-    }
-
-    pub(in crate::app) fn preview_app_request(
-        &mut self,
-        request: AppRequest,
-        dock_model: &DockRuntime,
-        directory: &std::path::Path,
-    ) -> AppPage {
-        let catalog = self.applications.snapshot();
-        self.settings.preview_app_request(
-            request,
-            dock_model.settings(),
-            &catalog,
-            dock_model.items(),
-            directory,
-        )
-    }
-
-    pub(in crate::app) fn merge_preview_app_icons(&self, candidate: &mut DockSettings) {
-        self.settings.merge_preview_app_icons(candidate);
-    }
-
-    pub(in crate::app) fn preview_app_icons_saved(
-        &mut self,
-        generation: u64,
-        applied: &DockSettings,
-    ) {
-        self.settings.preview_app_icons_saved(generation, applied);
-    }
-
-    pub(in crate::app) fn open_settings_without_refresh(
-        &mut self,
-        applied: &DockSettings,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
-        if self.settings.open_preview(applied) {
-            return Ok(());
-        }
-        self.settings.open(applied, graphics)
+    pub(in crate::app) fn open_settings(&mut self, dock_model: &DockRuntime) {
+        self.settings.open(dock_model.settings(), None);
     }
 
     pub(in crate::app) fn open_onboarding(
         &mut self,
         applied: &DockSettings,
-        required: bool,
-        graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        self.settings.open_onboarding(applied, required, graphics)
+        self.settings.open_onboarding(applied)
     }
 
     pub(in crate::app) fn open_application_icon_manager(
         &mut self,
-        dock_model: &mut DockRuntime,
+        dock_model: &DockRuntime,
         source_index: usize,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
+    ) {
         let Some(item) = dock_model.item(source_index) else {
-            return Ok(());
+            return;
         };
         let application_catalog = self.applications.snapshot();
-        let mut record = application_catalog
+        let record = application_catalog
             .application_index_for_key(&item.application_key)
             .and_then(|index| application_catalog.applications.get(index))
             .map_or_else(
@@ -125,295 +164,113 @@ impl ModuleHost {
                     )
                 },
             );
-        if self
-            .settings
-            .open_preview_for_app(dock_model.settings(), &record)
-        {
-            return Ok(());
-        }
-        record.icon = dock_model.application_icon_preview(source_index);
-        let identity = record.id.clone();
-        let mut applications = application_records(
-            &application_catalog,
-            dock_model.items(),
-            dock_model.settings(),
-        );
-        if let Some(application) = applications
-            .iter_mut()
-            .find(|application| application.id.eq_ignore_ascii_case(&identity))
-        {
-            application.icon = record.icon;
-        } else {
-            applications.push(record);
-        }
 
-        self.settings.close_preview();
-        self.settings.open(dock_model.settings(), graphics)?;
-        self.settings.set_applications(applications);
-        self.settings.open_application_manager(&identity);
-        self.hydrate_application_previews(dock_model.items());
-        self.settings.invalidate();
-        Ok(())
+        self.settings.open(dock_model.settings(), Some(&record));
     }
 
-    pub(in crate::app) fn hide_settings(&mut self) {
-        self.settings.hide();
+    pub(in crate::app) fn handle_settings_disconnect(&mut self) -> bool {
+        self.settings.handle_disconnect()
+    }
+
+    pub(in crate::app) fn drain_update_results(&mut self) {
+        self.settings.updates.drain_results(&self.settings.window);
     }
 
     pub(in crate::app) fn settings_owner(&self) -> WindowHandle {
-        self.settings.owner()
+        self.settings_foreground_owner()
+            .unwrap_or(self.settings.dock)
     }
 
-    pub(in crate::app) fn preview_foreground_owner(&self) -> Option<WindowHandle> {
-        self.settings.preview_foreground_owner()
+    pub(in crate::app) fn settings_foreground_owner(&self) -> Option<WindowHandle> {
+        self.settings.window.foreground_owner()
     }
 
-    pub(in crate::app) fn begin_preview_setup(&mut self, settings: &DockSettings) -> bool {
-        self.settings.begin_preview_setup(settings)
+    pub(in crate::app) fn begin_setup_replay(&mut self, applied: &DockSettings) -> bool {
+        self.settings.window.begin_setup_replay(applied)
     }
 
-    pub(in crate::app) fn preview_setup_stage(&self) -> Option<PreviewSetupStage> {
-        self.settings.preview_setup_stage()
-    }
-
-    pub(in crate::app) fn set_preview_setup_stage(
+    pub(in crate::app) fn setup_saved(
         &mut self,
         generation: u64,
-        stage: Option<PreviewSetupStage>,
-    ) {
-        self.settings.set_preview_setup_stage(generation, stage);
-    }
-
-    pub(in crate::app) fn recover_preview_setup(
-        &mut self,
-        settings: &DockSettings,
-        graphics: &mut DeviceState,
-    ) -> Result<bool, AppError> {
-        self.settings.recover_preview_setup(settings, graphics)
-    }
-
-    pub(in crate::app) fn settings_owns_window(&self, window: WindowHandle) -> bool {
-        self.settings.owner() == window
-    }
-
-    pub(in crate::app) fn settings_on_apps_page(&self) -> bool {
-        self.settings.page_is_apps()
-    }
-
-    pub(in crate::app) fn application_catalog_is_empty(&self) -> bool {
-        self.settings.applications_are_empty()
-    }
-
-    pub(in crate::app) fn reset_application_icon_override(&mut self, id: &str) {
-        self.settings.reset_application_icon_override(id);
-    }
-
-    pub(in crate::app) fn merge_application_icon_overrides(
-        &self,
-        current: &DockSettings,
-    ) -> Vec<ApplicationIconOverride> {
-        self.settings.merged_application_icon_overrides(current)
-    }
-
-    pub(in crate::app) fn settings_submission(&self) -> SettingsSubmission {
-        self.settings.submission()
-    }
-
-    pub(in crate::app) fn complete_settings_save(
-        &mut self,
-        submitted: Option<&SettingsSubmission>,
-        applied: DockSettings,
-        requires_restart: bool,
-    ) -> bool {
+        mode: SetupMode,
+        replies: SettingsReplies,
+        applied: &DockSettings,
+    ) -> SettingsEvent {
         self.settings
-            .complete_save(submitted, applied, requires_restart)
+            .window
+            .finish_setup(generation, mode, replies, applied)
     }
 
-    pub(in crate::app) fn apply_material_to_settings_window(
+    pub(in crate::app) fn settings_applied(
         &mut self,
+        generation: u64,
+        replies: &SettingsReplies,
         applied: &DockSettings,
     ) {
-        self.settings.apply_material(applied);
-    }
-
-    pub(in crate::app) fn onboarding_required_for_close(&self) -> bool {
-        self.settings.onboarding_active()
-    }
-
-    pub(in crate::app) fn end_onboarding(&mut self) {
-        self.settings.end_onboarding();
-    }
-
-    pub(in crate::app) fn clear_icon_caches(&mut self) {
-        self.settings.clear_icon_caches();
-    }
-
-    pub(in crate::app) fn choose_settings_color(
-        &mut self,
-        target: ColorTarget,
-    ) -> ColorOutcome {
-        self.settings.choose_color(target)
-    }
-
-    pub(in crate::app) fn open_settings_font_picker(&mut self) {
-        self.settings.open_font_picker();
-    }
-
-    pub(in crate::app) fn choose_settings_mascot_image(
-        &mut self,
-        settings_directory: &std::path::Path,
-    ) {
-        let _ = self.settings.choose_mascot_image(settings_directory);
-    }
-
-    pub(in crate::app) fn choose_settings_application_icon(
-        &mut self,
-        id: &str,
-        settings_directory: &std::path::Path,
-    ) -> ApplicationIconOutcome {
-        self.settings
-            .choose_application_icon(id, settings_directory)
-    }
-
-    pub(in crate::app) fn start_update_check(
-        &mut self,
-    ) -> Result<bool, lotus_windows::update::UpdateStartError> {
-        self.settings.start_update_check()
-    }
-
-    pub(in crate::app) fn drain_update_results(
-        &mut self,
-    ) -> Vec<lotus_windows::update::UpdateResult> {
-        self.settings.drain_update_results()
-    }
-
-    pub(in crate::app) fn settings_preview_update(
-        &mut self,
-        action: UpdateAction,
-        channel: UpdateChannel,
-        mode: StartupMode,
-    ) {
-        self.settings.preview_update(action, channel, mode);
-    }
-
-    pub(in crate::app) fn start_update_download(
-        &mut self,
-        release: lotus_windows::update::Release,
-    ) -> Result<bool, lotus_windows::update::UpdateStartError> {
-        self.settings.start_update_download(release)
-    }
-
-    pub(in crate::app) fn offer_update(
-        &mut self,
-        release: lotus_windows::update::Release,
-        installed: bool,
-    ) -> bool {
-        self.settings.offer_update(release, installed)
-    }
-
-    pub(in crate::app) fn take_update_offer(
-        &mut self,
-    ) -> Option<lotus_windows::update::Release> {
-        self.settings.take_update_offer()
-    }
-
-    pub(in crate::app) fn pending_update_page_url(&self) -> Option<&str> {
-        self.settings.pending_update_page_url()
-    }
-
-    pub(in crate::app) fn cancel_update_offer(&mut self) {
-        self.settings.cancel_update_offer();
-    }
-
-    pub(in crate::app) fn reset_update_activity(&mut self) {
-        self.settings
-            .set_update_activity(lotus_settings::scene::SettingsUpdateActivity::Idle);
-        self.settings.invalidate();
-    }
-
-    pub(in crate::app) fn invalidate_settings(&mut self) {
-        self.settings.invalidate();
-    }
-
-    pub(in crate::app) fn drain_settings_events_up_to(
-        &mut self,
-        limit: usize,
-    ) -> Vec<SettingsEvent> {
-        self.settings.drain_events_up_to(limit)
-    }
-
-    pub(in crate::app) fn handle_settings_event(
-        &mut self,
-        event: SettingsEvent,
-        graphics: &mut DeviceState,
-        dock_items: &[DockItem],
-    ) -> Result<Option<SettingsCommand>, AppError> {
-        let interaction = self.settings.handle_event(event, graphics)?;
-        match interaction.previews {
-            ApplicationPreviewRefresh::None => {}
-            ApplicationPreviewRefresh::Reload => {
-                self.refresh_application_records(dock_items);
-                self.settings.invalidate();
-            }
-            ApplicationPreviewRefresh::Hydrate => {
-                let application_catalog = self.applications.snapshot();
-                self.settings
-                    .hydrate_application_previews(&application_catalog, dock_items);
-                self.settings.invalidate();
-            }
-        }
-        Ok(interaction.command)
-    }
-
-    pub(in crate::app) fn paste_settings_query(
-        &mut self,
-        clipboard: &str,
-        dock_items: &[DockItem],
-    ) {
-        if self.settings.paste_query(clipboard) && self.settings.page_is_apps() {
-            let application_catalog = self.applications.snapshot();
-            self.settings
-                .hydrate_application_previews(&application_catalog, dock_items);
-        }
+        self.settings.window.app_icons_saved(generation, applied);
+        let _ = replies.try_send(Reply::Applied(settings_snapshot(applied)));
     }
 
     pub(in crate::app) fn has_pending_settings_events(&self) -> bool {
-        self.settings.has_pending_events()
+        self.settings.window.pending()
     }
 
-    pub(in crate::app) fn refresh_application_manager(&mut self, dock_items: &[DockItem]) {
-        self.refresh_application_records(dock_items);
-        self.settings.invalidate();
-    }
-
-    pub(in crate::app) fn refresh_open_application_manager(
+    pub(in crate::app) fn dispatch_settings_request(
         &mut self,
-        dock_items: &[DockItem],
-    ) {
-        let visible_on_apps_page =
-            self.settings.is_visible() && self.settings.page_is_apps();
-
-        if !visible_on_apps_page {
-            return;
+        dock: &DockRuntime,
+        persistence: &SettingsPersistence,
+        mode: StartupMode,
+    ) -> Option<SettingsEvent> {
+        let window = &mut self.settings.window;
+        let (generation, request, replies) = window.next()?;
+        if window.setup_stage().is_some() && !matches!(request, Request::Setup(_)) {
+            let _ = replies.try_send(Reply::Setup(SetupOutcome::Failed));
+            return Some(SettingsEvent::Handled);
         }
-
-        self.refresh_application_records(dock_items);
-        self.settings.invalidate();
-    }
-
-    pub(in crate::app) fn hydrate_application_previews(&mut self, dock_items: &[DockItem]) {
-        let application_catalog = self.applications.snapshot();
-        self.settings
-            .hydrate_application_previews(&application_catalog, dock_items);
-    }
-
-    fn refresh_application_records(&mut self, dock_items: &[DockItem]) {
-        let settings = self.settings.draft().clone();
-        let application_catalog = self.applications.snapshot();
-        let applications = application_records(&application_catalog, dock_items, &settings);
-
-        self.settings.set_applications(applications);
-        self.settings
-            .hydrate_application_previews(&application_catalog, dock_items);
+        let reply = match request {
+            Request::Apply(change) => {
+                window.apply(generation, &change, &replies, dock, persistence)
+            }
+            Request::ChooseMascot => Some(Reply::MascotPicked(
+                window.pick_mascot(persistence.directory()),
+            )),
+            Request::Apps(request) => {
+                let catalog = self.applications.snapshot();
+                let (page, icons) = window.app_request(
+                    request,
+                    dock.settings(),
+                    &catalog,
+                    dock.items(),
+                    persistence.directory(),
+                );
+                self.settings.icon_hydrator.request_settings(icons);
+                Some(Reply::Apps(page))
+            }
+            Request::Update(action) => {
+                self.settings.updates.handle_action(
+                    window,
+                    action,
+                    dock.settings().update_channel,
+                    mode,
+                );
+                None
+            }
+            Request::Support(action) => {
+                return Some(SettingsEvent::Support(action, replies));
+            }
+            Request::Setup(action) => {
+                return Some(window.handle_setup(
+                    generation,
+                    action,
+                    replies,
+                    dock,
+                    persistence,
+                ));
+            }
+        };
+        if let Some(reply) = reply {
+            let _ = replies.try_send(reply);
+        }
+        Some(SettingsEvent::Handled)
     }
 }

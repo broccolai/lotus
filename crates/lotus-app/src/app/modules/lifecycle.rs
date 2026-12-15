@@ -1,18 +1,14 @@
 mod input;
 
-use std::time::Instant;
-
+use input::InputRuntime;
 use lotus_core::module::{ModuleId, ModuleSet};
 use lotus_core::search::SearchUsage;
 use lotus_core::settings::DockSettings;
-use lotus_settings::appearance::theme_for;
 use lotus_windows::graphics::DeviceState;
-use lotus_windows::input::{InputConfig, InputController};
-use lotus_windows::update::is_installed;
 use lotus_windows::window::DockWindow;
 
 use super::ModuleHost;
-use crate::app::AppError;
+use super::settings::SettingsRuntime;
 use crate::app::applications::ApplicationServices;
 use crate::app::context_menu::ContextMenuRuntime;
 use crate::app::dock::DockRuntime;
@@ -20,9 +16,10 @@ use crate::app::launcher::LauncherRuntime;
 use crate::app::media::MediaRuntime;
 use crate::app::monitors::MonitorDocks;
 use crate::app::search_usage::SearchUsageStore;
-use crate::app::settings::SettingsRuntime;
 use crate::app::status::StatusRuntime;
 use crate::app::switcher::SwitcherRuntime;
+use crate::app::theme::theme_for;
+use crate::app::{AppError, Session};
 
 pub(in crate::app) struct ModuleHostServices {
     pub(in crate::app) usage: SearchUsage,
@@ -35,10 +32,10 @@ impl ModuleHost {
         dock: &DockWindow,
         dock_model: &mut DockRuntime,
         services: ModuleHostServices,
-        modules_active: bool,
-        shell_effects_allowed: bool,
+        session: Session,
         updates_allowed: bool,
     ) -> Result<Self, AppError> {
+        let shell_effects_allowed = session.integrates_shell();
         let mut search_window = dock.create_search_window()?;
         search_window.set_outside_click_allowed(shell_effects_allowed);
         dock_model.attach_icon_hydrator(services.applications.dock_icon_client());
@@ -55,13 +52,11 @@ impl ModuleHost {
             services.applications.launcher_icon_client(),
         );
         let settings = SettingsRuntime::new(
-            dock.create_settings_window()?,
-            dock_model.settings().clone(),
-            updates_allowed && is_installed().unwrap_or(false),
+            dock.handle(),
             updates_allowed,
             shell_effects_allowed,
             services.applications.settings_icon_client(),
-        )?;
+        );
         let context_menu_window = dock.create_context_menu_window()?;
         lotus_windows::backdrop::apply_context_menu_settings(
             context_menu_window.handle(),
@@ -89,7 +84,7 @@ impl ModuleHost {
         )?;
 
         let mut host = Self {
-            lifecycle: ModuleLifecycle::new(),
+            lifecycle: ModuleLifecycle::new(session),
             applications: services.applications,
             launcher,
             settings,
@@ -99,12 +94,7 @@ impl ModuleHost {
             monitors: MonitorDocks::new(shell_effects_allowed),
             switcher,
         };
-        host.reconcile(
-            dock,
-            dock_model.settings(),
-            modules_active,
-            shell_effects_allowed,
-        )?;
+        host.reconcile(dock, dock_model.settings())?;
         Ok(host)
     }
 
@@ -112,16 +102,14 @@ impl ModuleHost {
         &mut self,
         dock: &DockWindow,
         settings: &DockSettings,
-        active: bool,
-        shell_effects_allowed: bool,
     ) -> Result<(), AppError> {
-        let transition = self.lifecycle.transition(settings, active);
+        let transition = self.lifecycle.transition(settings);
 
         if transition.disabled(ModuleId::Search) {
             self.hide_launcher();
         }
         if transition.disabled(ModuleId::AltTab) {
-            self.switcher.abandon();
+            self.abandon_switcher();
         }
         if transition.disabled(ModuleId::Status) {
             self.status.set_visible(false);
@@ -133,9 +121,11 @@ impl ModuleHost {
         )?;
         if self
             .lifecycle
-            .reconcile_input(settings, transition.next, shell_effects_allowed)
+            .input
+            .configure(self.lifecycle.session, settings, transition.next)
+            && transition.enabled(ModuleId::AltTab)
         {
-            self.switcher.abandon();
+            self.switcher.hide();
         }
         self.lifecycle.enabled = transition.next;
         Ok(())
@@ -155,13 +145,9 @@ impl ModuleHost {
 }
 
 pub(super) struct ModuleLifecycle {
+    session: Session,
     enabled: ModuleSet,
-    input_config: Option<InputConfig>,
-    input: Option<InputController>,
-    input_unavailable: bool,
-    next_input_start: Instant,
-    search_presentation_ready: bool,
-    switcher_presentation_ready: bool,
+    pub(super) input: InputRuntime,
 }
 
 struct LifecycleTransition {
@@ -180,23 +166,19 @@ impl LifecycleTransition {
 }
 
 impl ModuleLifecycle {
-    fn new() -> Self {
+    fn new(session: Session) -> Self {
         Self {
+            session,
             enabled: ModuleSet::default(),
-            input_config: None,
-            input: None,
-            input_unavailable: false,
-            next_input_start: Instant::now(),
-            search_presentation_ready: false,
-            switcher_presentation_ready: false,
+            input: InputRuntime::default(),
         }
     }
 
-    fn transition(&self, settings: &DockSettings, active: bool) -> LifecycleTransition {
-        let next = if active {
-            ModuleSet::from_settings(settings)
-        } else {
+    fn transition(&self, settings: &DockSettings) -> LifecycleTransition {
+        let next = if self.is_setup() {
             ModuleSet::default()
+        } else {
+            ModuleSet::from_settings(settings)
         };
 
         LifecycleTransition {
@@ -205,64 +187,11 @@ impl ModuleLifecycle {
         }
     }
 
+    pub(super) const fn is_setup(&self) -> bool {
+        matches!(self.session, Session::Setup)
+    }
+
     pub(super) const fn is_enabled(&self, module: ModuleId) -> bool {
         self.enabled.contains(module)
-    }
-
-    pub(super) const fn input_enabled(&self) -> bool {
-        self.input_config.is_some() || self.input.is_some()
-    }
-
-    pub(super) fn input_healthy(&self) -> bool {
-        !self.input_unavailable
-            && self.input.as_ref().is_none_or(InputController::is_healthy)
-    }
-
-    pub(super) fn input_controller(&self) -> Option<&InputController> {
-        self.input.as_ref()
-    }
-
-    pub(super) fn set_search_presentation_ready(&mut self, ready: bool) {
-        self.search_presentation_ready = ready;
-        self.publish_input_readiness();
-    }
-
-    pub(super) fn set_switcher_presentation_ready(&mut self, ready: bool) {
-        self.switcher_presentation_ready = ready;
-        self.publish_input_readiness();
-    }
-
-    pub(super) fn mark_presentations_unavailable(&mut self) {
-        self.search_presentation_ready = false;
-        self.switcher_presentation_ready = false;
-        self.publish_input_readiness();
-    }
-
-    pub(super) fn runtime_capabilities_ready(&self) -> bool {
-        !self.input_unavailable
-            && self.input.as_ref().is_none_or(InputController::is_healthy)
-            && self.input_config.is_none_or(|config| {
-                (!config.windows_key_search || self.search_presentation_ready)
-                    && (!config.custom_alt_tab || self.switcher_presentation_ready)
-            })
-    }
-
-    pub(super) fn search_takeover_requested(&self) -> bool {
-        self.input_config
-            .is_some_and(|config| config.windows_key_search)
-    }
-
-    pub(super) fn switcher_takeover_requested(&self) -> bool {
-        self.input_config
-            .is_some_and(|config| config.custom_alt_tab)
-    }
-
-    fn publish_input_readiness(&self) {
-        if let Some(input) = &self.input {
-            input.set_capability_readiness(
-                self.search_presentation_ready,
-                self.switcher_presentation_ready,
-            );
-        }
     }
 }

@@ -22,6 +22,28 @@ pub struct ScreenArea {
     pub bottom: i32,
 }
 
+impl From<ScreenArea> for lotus_core::fullscreen::ScreenRect {
+    fn from(area: ScreenArea) -> Self {
+        Self {
+            left: area.left,
+            top: area.top,
+            right: area.right,
+            bottom: area.bottom,
+        }
+    }
+}
+
+impl From<lotus_core::fullscreen::ScreenRect> for ScreenArea {
+    fn from(rect: lotus_core::fullscreen::ScreenRect) -> Self {
+        Self {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        }
+    }
+}
+
 impl From<RECT> for ScreenArea {
     fn from(rectangle: RECT) -> Self {
         Self {
@@ -40,20 +62,6 @@ impl ScreenArea {
 
     pub const fn height(self) -> i32 {
         self.bottom.saturating_sub(self.top)
-    }
-
-    /// Keep at least one pixel on each axis of a nonempty work area.
-    pub fn inset(self, amount: i32) -> Self {
-        let horizontal = amount.max(0).min(self.width().saturating_sub(1).max(0) / 2);
-        let vertical = amount
-            .max(0)
-            .min(self.height().saturating_sub(1).max(0) / 2);
-        Self {
-            left: self.left.saturating_add(horizontal),
-            top: self.top.saturating_add(vertical),
-            right: self.right.saturating_sub(horizontal),
-            bottom: self.bottom.saturating_sub(vertical),
-        }
     }
 
     pub const fn centered_origin(self, width: i32, height: i32) -> (i32, i32) {
@@ -75,41 +83,6 @@ impl ScreenArea {
         let maximum_x = self.right.saturating_sub(width).max(self.left);
         let maximum_y = self.bottom.saturating_sub(height).max(self.top);
         (x.clamp(self.left, maximum_x), y.clamp(self.top, maximum_y))
-    }
-}
-
-pub fn fit_aspect_ratio(
-    width: i32,
-    height: i32,
-    maximum_width: i32,
-    maximum_height: i32,
-) -> (i32, i32) {
-    let width = width.max(1);
-    let height = height.max(1);
-    let maximum_width = maximum_width.max(1);
-    let maximum_height = maximum_height.max(1);
-    if width <= maximum_width && height <= maximum_height {
-        return (width, height);
-    }
-
-    let width_limited = i64::from(maximum_width) * i64::from(height)
-        <= i64::from(maximum_height) * i64::from(width);
-    if width_limited {
-        let height = i64::from(height) * i64::from(maximum_width) / i64::from(width);
-        (
-            maximum_width,
-            i32::try_from(height)
-                .unwrap_or(maximum_height)
-                .clamp(1, maximum_height),
-        )
-    } else {
-        let width = i64::from(width) * i64::from(maximum_height) / i64::from(height);
-        (
-            i32::try_from(width)
-                .unwrap_or(maximum_width)
-                .clamp(1, maximum_width),
-            maximum_height,
-        )
     }
 }
 

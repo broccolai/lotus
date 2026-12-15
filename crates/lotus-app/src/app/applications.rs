@@ -1,11 +1,13 @@
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
 use lotus_core::application::WindowApplicationAssignments;
 use lotus_core::dock::DockItem;
-use lotus_core::search::SearchCatalog;
+use lotus_core::search::{SearchCatalog, compose_catalog};
 use lotus_core::settings::DockSettings;
 use lotus_core::window::WindowInfo;
+use lotus_search::controller::CatalogRevision;
 use lotus_windows::icon_hydrator::{
     DockIconClient, HydratedDockIcon, HydratedLauncherIcon, HydratedSettingsIcon,
     HydratedSwitcherIcon, IconHydrationResult, IconHydrator, LauncherIconClient,
@@ -64,9 +66,45 @@ pub(super) struct ApplicationServices {
     view: Arc<ApplicationView>,
 }
 
-pub(super) struct PreparedLauncherCatalog {
-    pub(super) generation: Option<u64>,
-    pub(super) catalog: SearchCatalog,
+/// The installed entries and their generation must come from the same snapshot.
+pub(super) struct LauncherCatalog<'a> {
+    snapshot: Arc<ApplicationCatalogSnapshot>,
+    items: &'a [DockItem],
+    hidden: &'a [String],
+}
+
+impl LauncherCatalog<'_> {
+    pub(super) fn revision(&self) -> CatalogRevision {
+        CatalogRevision {
+            generation: self.snapshot.generation,
+            projection: self.projection(),
+        }
+    }
+
+    pub(super) fn compose(self) -> SearchCatalog {
+        compose_catalog(
+            self.items,
+            &self.snapshot.applications,
+            &self.snapshot.launchers,
+            self.hidden,
+        )
+    }
+
+    fn projection(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for item in self.items {
+            item.application_key.hash(&mut hasher);
+            item.display_name.hash(&mut hasher);
+            item.launch_target.hash(&mut hasher);
+            item.arguments.hash(&mut hasher);
+            item.executable_path.hash(&mut hasher);
+            item.icon_source.hash(&mut hasher);
+            item.app_user_model_id.hash(&mut hasher);
+            item.is_pinned.hash(&mut hasher);
+        }
+        self.hidden.hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 pub(super) struct HydratedIconBatch {
@@ -127,21 +165,14 @@ impl ApplicationServices {
         let _ = self.catalog.refresh_if_stale(Duration::from_mins(5));
     }
 
-    pub(super) fn prepare_launcher_catalog(
+    pub(super) fn launcher_catalog<'a>(
         &self,
-        dock_items: &[DockItem],
-        hidden_executables: &[String],
-    ) -> PreparedLauncherCatalog {
-        if let Some(ready) = self.catalog.ready_catalog(dock_items, hidden_executables) {
-            return PreparedLauncherCatalog {
-                generation: Some(ready.generation),
-                catalog: ready.catalog,
-            };
-        }
-
-        PreparedLauncherCatalog {
-            generation: None,
-            catalog: self.catalog.catalog(dock_items, hidden_executables),
+        dock: &'a crate::app::DockRuntime,
+    ) -> LauncherCatalog<'a> {
+        LauncherCatalog {
+            snapshot: self.catalog.snapshot(),
+            items: dock.items(),
+            hidden: &dock.settings().hidden_executables,
         }
     }
 
@@ -186,15 +217,6 @@ impl ApplicationServices {
             self.binding_revision,
         ));
         self.view()
-    }
-
-    pub(super) fn launcher_catalog_refresh_pending(
-        &self,
-        launcher_generation: Option<u64>,
-    ) -> bool {
-        self.catalog
-            .ready_generation()
-            .is_some_and(|generation| launcher_generation != Some(generation))
     }
 
     pub(super) fn drain_hydrated_icons(&self) -> HydratedIconBatch {

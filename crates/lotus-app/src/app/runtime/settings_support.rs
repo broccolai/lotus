@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use lotus_settings_protocol::{Reply, SupportAction, SupportOutcome};
-use lotus_windows::dialog::{confirm_reset_settings, show_error, show_information};
 use lotus_windows::interaction::request_exit;
 use lotus_windows::{WindowHandle, startup as startup_registration};
 
@@ -10,10 +9,8 @@ use super::settings_events::SettingsEventContext;
 use crate::app::integration::{
     IntegrationRecoveryContext, IntegrationRecoveryOutcome, IntegrationRecoverySource,
 };
-use crate::app::settings::PreviewReplies;
-use crate::app::settings_persistence::{
-    PersistenceOutcome, PersistenceRequestError, SettingsResetOrigin,
-};
+use crate::app::modules::settings::SettingsReplies;
+use crate::app::settings_persistence::PersistenceRequestError;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExportKind {
@@ -22,37 +19,11 @@ pub(super) enum ExportKind {
 }
 
 impl ExportKind {
-    const fn title(self) -> &'static str {
-        match self {
-            Self::Settings => "Lotus Settings",
-            Self::Diagnostics => "Lotus diagnostics",
-        }
-    }
-
     const fn name(self) -> &'static str {
         match self {
             Self::Settings => "settings",
             Self::Diagnostics => "diagnostics",
         }
-    }
-}
-
-pub(super) fn export_from_native(kind: ExportKind, context: &SettingsEventContext<'_>) {
-    let owner = context.auxiliary.settings_owner();
-    match export_file(kind, owner, context) {
-        Ok(Some(destination)) => {
-            let message = match kind {
-                ExportKind::Settings => "Settings exported successfully.",
-                ExportKind::Diagnostics => "Debug snapshot saved.",
-            };
-            show_information(
-                owner,
-                kind.title(),
-                &format!("{message}\n\n{}", destination.display()),
-            );
-        }
-        Ok(None) => {}
-        Err(error) => show_error(owner, kind.title(), &error),
     }
 }
 
@@ -127,27 +98,27 @@ pub(super) fn restart_integration(
     )
 }
 
-pub(super) fn run_preview_support(
+pub(super) fn run_support(
     action: SupportAction,
-    replies: &PreviewReplies,
+    replies: &SettingsReplies,
     context: &mut SettingsEventContext<'_>,
 ) {
-    if let Some(outcome) = preview_support(action, replies, context) {
+    if let Some(outcome) = support(action, replies, context) {
         let _ = replies.try_send(Reply::Support(outcome));
     }
 }
 
-fn preview_support(
+fn support(
     action: SupportAction,
-    replies: &PreviewReplies,
+    replies: &SettingsReplies,
     context: &mut SettingsEventContext<'_>,
 ) -> Option<SupportOutcome> {
-    let Some(owner) = context.auxiliary.preview_foreground_owner() else {
+    let Some(owner) = context.auxiliary.settings_foreground_owner() else {
         return Some(SupportOutcome::BringToFront);
     };
     if context.settings_persistence.restart_required() {
         return Some(if action == SupportAction::FinishReset {
-            finish_preview_reset(context)
+            finish_reset(context)
         } else {
             SupportOutcome::RestartRequired
         });
@@ -173,67 +144,38 @@ fn preview_support(
         SupportAction::OpenSetup => {
             if context
                 .auxiliary
-                .begin_preview_setup(context.dock_model.settings())
+                .begin_setup_replay(context.dock_model.settings())
             {
                 return None;
             }
             SupportOutcome::Failed
         }
-        SupportAction::Reset => match context
-            .settings_persistence
-            .request_reset(SettingsResetOrigin::Preview(replies.clone()))
-        {
-            Ok(()) => return None,
-            Err(PersistenceRequestError::Busy) => SupportOutcome::Busy,
-            Err(PersistenceRequestError::Unavailable) => SupportOutcome::Failed,
-            Err(PersistenceRequestError::RestartRequired) => {
-                SupportOutcome::RestartRequired
+        SupportAction::Reset => {
+            match context.settings_persistence.request_reset(replies.clone()) {
+                Ok(()) => return None,
+                Err(PersistenceRequestError::Busy) => SupportOutcome::Busy,
+                Err(PersistenceRequestError::Unavailable) => SupportOutcome::Failed,
+                Err(PersistenceRequestError::RestartRequired) => {
+                    SupportOutcome::RestartRequired
+                }
             }
-        },
+        }
         SupportAction::FinishReset => SupportOutcome::Unavailable,
     })
 }
 
-pub(super) fn reset_lotus(context: &mut SettingsEventContext<'_>) {
-    let owner = context.auxiliary.settings_owner();
-    if !confirm_reset_settings(owner) {
-        return;
-    }
-    if let Err(error) = context
-        .settings_persistence
-        .request_reset(SettingsResetOrigin::Native)
-    {
-        lotus_windows::diagnostics::record_message(
-            "settings.reset_request_rejected",
-            error.message(),
-        );
-        show_error(owner, "Reset Lotus safely", error.message());
-    }
-}
-
 pub(super) fn complete_reset_lotus(
-    origin: SettingsResetOrigin,
-    outcome: PersistenceOutcome,
+    replies: &SettingsReplies,
+    outcome: Result<Box<lotus_core::settings::SettingsReset>, String>,
     context: &SettingsEventContext<'_>,
 ) {
-    let owner = context.auxiliary.settings_owner();
     let reset = match outcome {
-        PersistenceOutcome::Reset(reset) => *reset,
-        PersistenceOutcome::Failed(error) => {
+        Ok(reset) => *reset,
+        Err(error) => {
             lotus_windows::diagnostics::record_message("settings.reset_failed", &error);
-            match origin {
-                SettingsResetOrigin::Native => show_error(
-                    owner,
-                    "Reset Lotus safely",
-                    &format!("Lotus could not reset your settings.\n\n{error}"),
-                ),
-                SettingsResetOrigin::Preview(replies) => {
-                    let _ = replies.try_send(Reply::Support(SupportOutcome::Failed));
-                }
-            }
+            let _ = replies.try_send(Reply::Support(SupportOutcome::Failed));
             return;
         }
-        PersistenceOutcome::Saved => return,
     };
     lotus_windows::diagnostics::record_diagnostic(
         "settings.reset_persisted",
@@ -246,45 +188,12 @@ pub(super) fn complete_reset_lotus(
             "settings.reset_startup_sync_failed",
             &error,
         );
-        if matches!(origin, SettingsResetOrigin::Native) {
-            show_error(
-                owner,
-                "Reset Lotus safely",
-                &format!(
-                    "Lotus reset its settings, but could not update Windows startup. The reset will still take effect after restart.\n\nBackup: {}\n\n{error}",
-                    reset.backup_path.display(),
-                ),
-            );
-        }
     }
-    match origin {
-        SettingsResetOrigin::Preview(replies) => {
-            let outcome = finish_preview_reset(context);
-            let _ = replies.try_send(Reply::Support(outcome));
-        }
-        SettingsResetOrigin::Native => {
-            match restart_current_process(context.startup_mode) {
-                Ok(()) => request_exit(0),
-                Err(error) => {
-                    lotus_windows::diagnostics::record_error(
-                        "settings.reset_restart_failed",
-                        &error,
-                    );
-                    show_error(
-                        owner,
-                        "Reset Lotus safely",
-                        &format!(
-                            "Lotus reset its settings and kept a backup, but could not restart. The reset will take effect the next time Lotus starts.\n\nBackup: {}\n\n{error}",
-                            reset.backup_path.display(),
-                        ),
-                    );
-                }
-            }
-        }
-    }
+    let outcome = finish_reset(context);
+    let _ = replies.try_send(Reply::Support(outcome));
 }
 
-fn finish_preview_reset(context: &SettingsEventContext<'_>) -> SupportOutcome {
+fn finish_reset(context: &SettingsEventContext<'_>) -> SupportOutcome {
     match restart_current_process(context.startup_mode) {
         Ok(()) => {
             request_exit(0);

@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 
 use super::{
     ContextMenuEvent, DockContextRequest, DockEvent, PointerEvent, SearchEvent,
-    SettingsEvent, StatusEvent, SwitcherEvent, WindowKind,
+    StatusEvent, SwitcherEvent, WindowKind,
 };
 
 pub(in crate::window) trait QueuedEvent: Copy + private::Sealed {
@@ -28,10 +28,6 @@ impl EventQueue {
 
     pub(super) fn search() -> Self {
         Self::new(PendingEvents::Search(VecDeque::new()))
-    }
-
-    pub(super) fn settings() -> Self {
-        Self::new(PendingEvents::Settings(VecDeque::new()))
     }
 
     pub(super) fn context_menu() -> Self {
@@ -114,7 +110,6 @@ pub(in crate::window) enum PendingEvents {
     DockReplica(VecDeque<DockEvent>),
     Status(VecDeque<StatusEvent>),
     Search(VecDeque<SearchEvent>),
-    Settings(VecDeque<SettingsEvent>),
     ContextMenu(VecDeque<ContextMenuEvent>),
     Switcher(VecDeque<SwitcherEvent>),
 }
@@ -125,7 +120,6 @@ impl PendingEvents {
             Self::Dock(events) | Self::DockReplica(events) => events.is_empty(),
             Self::Status(events) => events.is_empty(),
             Self::Search(events) => events.is_empty(),
-            Self::Settings(events) => events.is_empty(),
             Self::ContextMenu(events) => events.is_empty(),
             Self::Switcher(events) => events.is_empty(),
         }
@@ -136,7 +130,6 @@ impl PendingEvents {
             Self::Dock(events) | Self::DockReplica(events) => events.clear(),
             Self::Status(events) => events.clear(),
             Self::Search(events) => events.clear(),
-            Self::Settings(events) => events.clear(),
             Self::ContextMenu(events) => events.clear(),
             Self::Switcher(events) => events.clear(),
         }
@@ -148,7 +141,6 @@ impl PendingEvents {
             Self::DockReplica(_) => WindowKind::DockReplica,
             Self::Status(_) => WindowKind::Status,
             Self::Search(_) => WindowKind::Search,
-            Self::Settings(_) => WindowKind::Settings,
             Self::ContextMenu(_) => WindowKind::ContextMenu,
             Self::Switcher(_) => WindowKind::Switcher,
         }
@@ -223,25 +215,6 @@ impl QueuedEvent for SearchEvent {
     }
 }
 
-impl QueuedEvent for SettingsEvent {
-    fn events(queue: &mut PendingEvents) -> &mut VecDeque<Self> {
-        let PendingEvents::Settings(events) = queue else {
-            unreachable!("settings events require a settings window queue");
-        };
-        events
-    }
-
-    fn supersedes(self, previous: Self) -> bool {
-        matches!(
-            (previous, self),
-            (Self::PointerMoved { .. }, Self::PointerMoved { .. })
-                | (Self::Resized { .. }, Self::Resized { .. })
-                | (Self::DpiChanged { .. }, Self::DpiChanged { .. })
-                | (Self::RenderRequested, Self::RenderRequested)
-        )
-    }
-}
-
 impl QueuedEvent for ContextMenuEvent {
     fn events(queue: &mut PendingEvents) -> &mut VecDeque<Self> {
         let PendingEvents::ContextMenu(events) = queue else {
@@ -281,16 +254,13 @@ impl QueuedEvent for SwitcherEvent {
 }
 
 mod private {
-    use super::{
-        ContextMenuEvent, DockEvent, SearchEvent, SettingsEvent, StatusEvent, SwitcherEvent,
-    };
+    use super::{ContextMenuEvent, DockEvent, SearchEvent, StatusEvent, SwitcherEvent};
 
     pub(in crate::window) trait Sealed {}
 
     impl Sealed for DockEvent {}
     impl Sealed for StatusEvent {}
     impl Sealed for SearchEvent {}
-    impl Sealed for SettingsEvent {}
     impl Sealed for ContextMenuEvent {}
     impl Sealed for SwitcherEvent {}
 }

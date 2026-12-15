@@ -13,8 +13,9 @@ use crate::app::modules::ModuleHost;
 use crate::app::monitors::DockAction;
 use crate::app::primary_dock::PrimaryDock;
 use crate::app::settings_persistence::{SettingsPersistence, SettingsSaveReason};
+use crate::app::status::ZoneAction;
 use crate::app::system_actions::{SystemAction, execute_system_action};
-use crate::app::visuals::{DockHitTarget, SystemStatusKind};
+use crate::app::visuals::DockHitTarget;
 use crate::app::{AppError, DockRuntime};
 
 pub(super) fn handle_window_event(
@@ -123,11 +124,17 @@ fn handle_dock_pointer(
     };
     match intent {
         DockInteractionIntent::Reorder(request) => {
-            if let Some(settings) = dock_model.prepare_reorder(&request) {
+            if let Some(reorder) = dock_model.prepare_reorder(&request) {
                 match settings_persistence
-                    .request_save(SettingsSaveReason::Reorder, settings)
+                    .request_save(SettingsSaveReason::Reorder, reorder.settings().clone())
                 {
-                    Ok(()) => primary_dock.invalidate(),
+                    Ok(()) => {
+                        dock_model.preview_reorder(reorder);
+                        if let PointerEvent::LeftButtonReleased { x, y } = event {
+                            dock_model.pointer_moved(x, y);
+                        }
+                        primary_dock.invalidate();
+                    }
                     Err(error) => {
                         show_error(
                             primary_dock.window().handle(),
@@ -199,15 +206,6 @@ fn activate_dock_item(
     };
 
     auxiliary.open_window_picker(anchor, source_index, dock_model, graphics)
-}
-
-pub(super) fn activate_system_status(
-    kind: SystemStatusKind,
-    owner: WindowHandle,
-    anchor: Option<SignedPoint>,
-) -> bool {
-    execute_system_action(SystemAction::ActivateStatus { kind, anchor }, owner)
-        .advanced_color_changed
 }
 
 fn handle_context_menu(
@@ -297,19 +295,27 @@ pub(super) fn execute_dock_action(
             DockHitTarget::Jirachi => {
                 auxiliary.toggle_launcher(dock, dock_model, graphics)?;
             }
+
             DockHitTarget::Media(target) => {
-                auxiliary.dismiss_popups_for_activation();
-                auxiliary.activate_media(target, dock_model, owner);
+                auxiliary.hide_launcher();
+                auxiliary.activate_zone(
+                    ZoneAction::Media(target),
+                    owner,
+                    anchor,
+                    dock_model,
+                );
             }
             DockHitTarget::SystemStatus(kind) => {
-                auxiliary.dismiss_popups_for_activation();
-                if activate_system_status(kind, owner, anchor) {
-                    dock_model.advanced_color_changed();
-                    auxiliary.refresh_status(dock_model.settings());
-                }
+                auxiliary.hide_launcher();
+                auxiliary.activate_zone(
+                    ZoneAction::Status(kind),
+                    owner,
+                    anchor,
+                    dock_model,
+                );
             }
             DockHitTarget::ShowDesktop => {
-                auxiliary.dismiss_popups_for_activation();
+                auxiliary.hide_launcher();
                 execute_system_action(SystemAction::ShowDesktop, owner);
             }
         },

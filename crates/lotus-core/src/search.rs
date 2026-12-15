@@ -120,6 +120,7 @@ impl ApplicationEntry {
 #[derive(Clone, Debug, Default)]
 pub struct SearchCatalog {
     entries: Vec<CatalogEntry>,
+    default_order: Vec<usize>,
 }
 
 impl SearchCatalog {
@@ -147,71 +148,67 @@ impl SearchCatalog {
                 sort_name: entry.name.to_lowercase(),
                 entry,
                 ordinal,
+                usage: usage::UsageRank::default(),
             });
         }
 
-        Self { entries: catalog }
-    }
-
-    pub fn search(&self, query: &str, limit: usize) -> Vec<&ApplicationEntry> {
-        self.search_with_usage(query, limit, &SearchUsage::default())
+        let default_order = catalog
+            .iter()
+            .filter(|entry| !entry.entry.hidden_until_search)
+            .map(|entry| entry.ordinal)
+            .collect();
+        Self {
+            entries: catalog,
+            default_order,
+        }
     }
 
     pub fn entries_for_management(&self) -> impl Iterator<Item = &ApplicationEntry> {
         self.entries.iter().map(|candidate| &candidate.entry)
     }
 
-    pub fn search_with_usage(
-        &self,
-        query: &str,
-        limit: usize,
-        usage: &SearchUsage,
-    ) -> Vec<&ApplicationEntry> {
+    pub(crate) fn update_usage(&mut self, usage: &SearchUsage) {
+        for candidate in &mut self.entries {
+            candidate.usage = usage.rank(&candidate.entry);
+        }
+        self.default_order
+            .sort_unstable_by_key(|&index| (Reverse(self.entries[index].usage), index));
+    }
+
+    pub(crate) fn entry(&self, ordinal: usize) -> &ApplicationEntry {
+        &self.entries[ordinal].entry
+    }
+
+    /// Ordinals refer only to this immutable ordering. Ranking never moves entries.
+    pub(crate) fn ranked_indices(&self, query: &str) -> Vec<usize> {
         let normalized_query = normalize(query);
+        if normalized_query.is_empty() {
+            return self.default_order.clone();
+        }
         let query_tokens = query_tokens(&normalized_query);
         let mut ranked = self
             .entries
             .iter()
             .filter_map(|candidate| {
-                if normalized_query.is_empty() && candidate.entry.hidden_until_search {
-                    return None;
-                }
-                score(&candidate.normalized_name_chars, &query_tokens).map(|score| {
-                    let usage = usage.rank(&candidate.entry);
-                    (candidate, score, usage)
-                })
+                score(&candidate.normalized_name_chars, &query_tokens)
+                    .map(|score| (candidate, score))
             })
             .collect::<Vec<_>>();
 
-        ranked.sort_by(
-            |(left, left_score, left_usage), (right, right_score, right_usage)| {
-                Reverse(left_score.quality)
-                    .cmp(&Reverse(right_score.quality))
-                    .then_with(|| Reverse(left_usage).cmp(&Reverse(right_usage)))
-                    .then_with(|| {
-                        if normalized_query.is_empty() {
-                            std::cmp::Ordering::Equal
-                        } else {
-                            Reverse(left.entry.source).cmp(&Reverse(right.entry.source))
-                        }
-                    })
-                    .then_with(|| left_score.penalty.cmp(&right_score.penalty))
-                    .then_with(|| {
-                        if normalized_query.is_empty() {
-                            left.ordinal.cmp(&right.ordinal)
-                        } else {
-                            left.sort_name.cmp(&right.sort_name)
-                        }
-                    })
-                    .then_with(|| left.entry.name.cmp(&right.entry.name))
-                    .then_with(|| left.entry.launch_target.cmp(&right.entry.launch_target))
-            },
-        );
+        ranked.sort_by(|(left, left_score), (right, right_score)| {
+            Reverse(left_score.quality)
+                .cmp(&Reverse(right_score.quality))
+                .then_with(|| Reverse(left.usage).cmp(&Reverse(right.usage)))
+                .then_with(|| Reverse(left.entry.source).cmp(&Reverse(right.entry.source)))
+                .then_with(|| left_score.penalty.cmp(&right_score.penalty))
+                .then_with(|| left.sort_name.cmp(&right.sort_name))
+                .then_with(|| left.entry.name.cmp(&right.entry.name))
+                .then_with(|| left.entry.launch_target.cmp(&right.entry.launch_target))
+        });
 
         ranked
             .into_iter()
-            .take(limit)
-            .map(|(candidate, _, _)| &candidate.entry)
+            .map(|(candidate, _)| candidate.ordinal)
             .collect()
     }
 
@@ -230,6 +227,7 @@ struct CatalogEntry {
     normalized_name_chars: Vec<char>,
     sort_name: String,
     ordinal: usize,
+    usage: usage::UsageRank,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -239,13 +237,6 @@ struct MatchScore {
 }
 
 fn score(candidate: &[char], query_tokens: &[Vec<char>]) -> Option<MatchScore> {
-    if query_tokens.is_empty() {
-        return Some(MatchScore {
-            quality: 0,
-            penalty: 0,
-        });
-    }
-
     let mut quality = 0;
     let mut penalty = 0;
     for token in query_tokens {
@@ -280,14 +271,22 @@ fn score_token(candidate: &[char], token: &[char]) -> Option<MatchScore> {
         });
     }
 
-    if let Some(index) = find_slice(candidate, token, true) {
-        return Some(MatchScore {
-            quality: 1_000,
-            penalty: as_score_index(index),
-        });
+    // A later word prefix outranks an earlier substring. Remember the first
+    // substring while looking for a word boundary instead of scanning twice.
+    let mut substring = None;
+    for (index, window) in candidate.windows(token.len()).enumerate() {
+        if window != token {
+            continue;
+        }
+        if index > 0 && candidate[index - 1] == ' ' {
+            return Some(MatchScore {
+                quality: 1_000,
+                penalty: as_score_index(index - 1),
+            });
+        }
+        substring.get_or_insert(index);
     }
-
-    if let Some(index) = find_slice(candidate, token, false) {
+    if let Some(index) = substring {
         return Some(MatchScore {
             quality: 800,
             penalty: as_score_index(index),
@@ -308,31 +307,6 @@ fn score_token(candidate: &[char], token: &[char]) -> Option<MatchScore> {
         quality: 500,
         penalty: as_score_index(gap_penalty),
     })
-}
-
-fn find_slice(
-    candidate: &[char],
-    token: &[char],
-    require_word_start: bool,
-) -> Option<usize> {
-    if token.is_empty() || token.len() > candidate.len() {
-        return None;
-    }
-
-    candidate
-        .windows(token.len())
-        .enumerate()
-        .find_map(|(index, window)| {
-            if window != token {
-                return None;
-            }
-
-            if require_word_start {
-                (index > 0 && candidate[index - 1] == ' ').then_some(index - 1)
-            } else {
-                Some(index)
-            }
-        })
 }
 
 fn as_score_index(index: usize) -> i32 {

@@ -67,6 +67,9 @@ impl SearchUsage {
     }
 
     pub(super) fn rank(&self, entry: &ApplicationEntry) -> UsageRank {
+        if self.entries.is_empty() {
+            return UsageRank::default();
+        }
         let target = normalize_target(&entry.launch_target);
         let arguments = normalized_arguments(entry.arguments.as_deref());
         self.entries

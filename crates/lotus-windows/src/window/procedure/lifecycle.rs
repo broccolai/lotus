@@ -7,28 +7,18 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetClientRect, GetWindowRect, HTCAPTION, HTCLIENT, MA_NOACTIVATE,
-    MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_CONTEXTMENU,
-    WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_NCCREATE,
-    WM_NCDESTROY, WM_NCHITTEST, WM_SETCURSOR, WM_SIZE,
+    DestroyWindow, GetWindowRect, HTCLIENT, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_MOUSEACTIVATE,
+    WM_NCCREATE, WM_NCDESTROY, WM_SETCURSOR, WM_SIZE,
 };
 
 use super::{
-    DismissReason, DockContextRequest, SettingsEvent, SignedPoint, SwitcherEvent,
-    WindowKind, clear_window_state, initialize_window_state, is_dock_context_window,
-    is_dock_window, is_search_window, is_settings_window, low_word, push_context_request,
-    push_dpi_event, push_event, push_resize_event, request_dismiss, window_kind,
-    with_window_state,
+    DismissReason, DockContextRequest, SignedPoint, SwitcherEvent, WindowKind,
+    clear_window_state, initialize_window_state, is_dock_context_window, is_dock_window,
+    is_search_window, low_word, push_context_request, push_dpi_event, push_event,
+    push_resize_event, request_dismiss, window_kind, with_window_state,
 };
-use crate::platform::windows::display::{nearest_display, nearest_display_to_point};
 use crate::platform::windows::interaction::{key_is_pressed, request_exit};
-use crate::window::settings::fit_size_within;
-
-const SETTINGS_MIN_WIDTH_DIPS: u32 = 780;
-const SETTINGS_MIN_HEIGHT_DIPS: u32 = 540;
-const SETTINGS_SIDEBAR_WIDTH_DIPS: u32 = 209;
-const SETTINGS_DRAG_REGION_HEIGHT_DIPS: u32 = 18;
-const SETTINGS_WORK_AREA_MARGIN_DIPS: u32 = 16;
 
 pub(super) fn dispatch(
     hwnd: HWND,
@@ -54,15 +44,9 @@ pub(super) fn dispatch(
         {
             Some(LRESULT(1))
         }
-        WM_NCHITTEST if is_settings_window(hwnd) => {
-            Some(settings_header_hit_test(hwnd, lparam))
-        }
         WM_CONTEXTMENU if is_dock_context_window(hwnd) || is_search_window(hwnd) => {
             push_context_request(hwnd, context_request(hwnd, lparam));
             Some(LRESULT(0))
-        }
-        WM_GETMINMAXINFO if is_settings_window(hwnd) => {
-            Some(apply_settings_minimum_size(hwnd, lparam))
         }
         WM_SIZE => {
             apply_configured_region(hwnd);
@@ -106,9 +90,6 @@ fn apply_pointer_cursor(hwnd: HWND) -> bool {
 fn dispatch_close_message(hwnd: HWND) -> LRESULT {
     match window_kind(hwnd) {
         Some(WindowKind::Search) => request_dismiss(hwnd, DismissReason::Cancelled),
-        Some(WindowKind::Settings) => {
-            push_event(hwnd, SettingsEvent::CloseRequested);
-        }
         Some(WindowKind::ContextMenu) => {
             request_dismiss(hwnd, DismissReason::Cancelled);
         }
@@ -122,68 +103,8 @@ fn dispatch_close_message(hwnd: HWND) -> LRESULT {
     LRESULT(0)
 }
 
-fn apply_settings_minimum_size(hwnd: HWND, lparam: LPARAM) -> LRESULT {
-    let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-    let dpi = DpiScale::from_system(unsafe { GetDpiForWindow(hwnd) });
-    let Ok(display) = nearest_display(hwnd) else {
-        return LRESULT(0);
-    };
-    let margin = dpi.physical_i32(SETTINGS_WORK_AREA_MARGIN_DIPS);
-    let available = display.work_area.inset(margin);
-    let maximum_width = available.width().max(1);
-    let maximum_height = available.height().max(1);
-    let minimum = fit_size_within(
-        dpi.physical_i32(SETTINGS_MIN_WIDTH_DIPS),
-        dpi.physical_i32(SETTINGS_MIN_HEIGHT_DIPS),
-        maximum_width,
-        maximum_height,
-    );
-    limits.ptMinTrackSize.x = minimum.0;
-    limits.ptMinTrackSize.y = minimum.1;
-    limits.ptMaxTrackSize.x = maximum_width;
-    limits.ptMaxTrackSize.y = maximum_height;
-    LRESULT(0)
-}
-
-fn settings_header_hit_test(hwnd: HWND, lparam: LPARAM) -> LRESULT {
-    let screen = signed_point_from_lparam(lparam);
-    let mut client = POINT {
-        x: screen.x,
-        y: screen.y,
-    };
-    let mut bounds = RECT::default();
-    let converted = unsafe { ScreenToClient(hwnd, &raw mut client) }.as_bool();
-    let bounds_read = unsafe { GetClientRect(hwnd, &raw mut bounds) }.is_ok();
-    if !converted || !bounds_read {
-        return LRESULT(isize::try_from(HTCLIENT).unwrap_or_default());
-    }
-    let mut layout_dpi = 0;
-    with_window_state(hwnd, |state| layout_dpi = state.settings_layout_dpi.get());
-    let dpi = DpiScale::from_system(if layout_dpi == 0 {
-        unsafe { GetDpiForWindow(hwnd) }
-    } else {
-        layout_dpi
-    });
-    let draggable = client.x >= 0
-        && client.x
-            < dpi
-                .physical_i32(SETTINGS_SIDEBAR_WIDTH_DIPS)
-                .min(bounds.right)
-        && client.y >= 0
-        && client.y < dpi.physical_i32(SETTINGS_DRAG_REGION_HEIGHT_DIPS);
-    LRESULT(
-        isize::try_from(if draggable {
-            HTCAPTION
-        } else {
-            HTCLIENT
-        })
-        .unwrap_or_default(),
-    )
-}
-
 fn apply_dpi_change(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let suggested = unsafe { &*(lparam.0 as *const RECT) };
-    let bounds = settings_dpi_bounds(hwnd, suggested, wparam);
+    let bounds = unsafe { &*(lparam.0 as *const RECT) };
     let _ = unsafe {
         SetWindowPos(
             hwnd,
@@ -198,38 +119,6 @@ fn apply_dpi_change(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     apply_configured_region(hwnd);
     push_dpi_event(hwnd, u32::try_from(wparam.0 & 0xFFFF).unwrap_or_default());
     LRESULT(0)
-}
-
-fn settings_dpi_bounds(hwnd: HWND, suggested: &RECT, wparam: WPARAM) -> RECT {
-    if !is_settings_window(hwnd) {
-        return *suggested;
-    }
-    let center_x = suggested
-        .left
-        .saturating_add(suggested.right.saturating_sub(suggested.left) / 2);
-    let center_y = suggested
-        .top
-        .saturating_add(suggested.bottom.saturating_sub(suggested.top) / 2);
-    let Ok(display) = nearest_display_to_point(center_x, center_y) else {
-        return *suggested;
-    };
-    let dpi = DpiScale::from_system(u32::try_from(wparam.0 & 0xFFFF).unwrap_or_default());
-    let margin = dpi.physical_i32(SETTINGS_WORK_AREA_MARGIN_DIPS);
-    let available = display.work_area.inset(margin);
-    let (width, height) = fit_size_within(
-        suggested.right.saturating_sub(suggested.left),
-        suggested.bottom.saturating_sub(suggested.top),
-        available.width().max(1),
-        available.height().max(1),
-    );
-    let (left, top) =
-        available.clamp_origin_for_size(suggested.left, suggested.top, width, height);
-    RECT {
-        left,
-        top,
-        right: left.saturating_add(width),
-        bottom: top.saturating_add(height),
-    }
 }
 
 fn apply_configured_region(hwnd: HWND) {

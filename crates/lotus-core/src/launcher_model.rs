@@ -31,7 +31,7 @@ pub enum QueryEdit {
 pub struct LauncherModel {
     catalog: SearchCatalog,
     query: String,
-    results: Vec<ApplicationEntry>,
+    results: Vec<usize>,
     selected: Option<usize>,
     result_limit: usize,
     visible_start: usize,
@@ -64,6 +64,7 @@ impl LauncherModel {
 
     pub fn reset(&mut self, catalog: SearchCatalog) {
         self.catalog = catalog;
+        self.catalog.update_usage(&self.usage);
         self.reset_query();
     }
 
@@ -78,12 +79,12 @@ impl LauncherModel {
     pub fn replace_catalog(&mut self, catalog: SearchCatalog) {
         let selected = self.selected_entry().map(application_identity);
         self.catalog = catalog;
+        self.catalog.update_usage(&self.usage);
         self.refresh_results();
         if let Some(identity) = selected
-            && let Some(index) = self
-                .results
-                .iter()
-                .position(|entry| application_identity(entry) == identity)
+            && let Some(index) = self.results.iter().position(|&ordinal| {
+                application_identity(self.catalog.entry(ordinal)) == identity
+            })
         {
             self.selected = Some(index);
             self.ensure_selected_visible();
@@ -119,12 +120,14 @@ impl LauncherModel {
         })
     }
 
-    pub fn results(&self) -> &[ApplicationEntry] {
+    pub fn results(&self) -> impl ExactSizeIterator<Item = &ApplicationEntry> + Clone {
         let end = self
             .visible_start
             .saturating_add(self.result_limit)
             .min(self.results.len());
-        &self.results[self.visible_start.min(end)..end]
+        self.results[self.visible_start.min(end)..end]
+            .iter()
+            .map(|&ordinal| self.catalog.entry(ordinal))
     }
 
     pub fn selected_index(&self) -> Option<usize> {
@@ -142,13 +145,18 @@ impl LauncherModel {
     }
 
     pub fn selected_entry(&self) -> Option<&ApplicationEntry> {
-        self.selected.and_then(|index| self.results.get(index))
+        self.selected
+            .and_then(|index| self.results.get(index))
+            .map(|&ordinal| self.catalog.entry(ordinal))
     }
 
     pub fn record_launch(&mut self, entry: &ApplicationEntry) -> bool {
         let changed = self.usage.record_launch(entry);
-        if changed && self.query.is_empty() {
-            self.refresh_results();
+        if changed {
+            self.catalog.update_usage(&self.usage);
+            if self.query.is_empty() {
+                self.refresh_results();
+            }
         }
         changed
     }
@@ -215,12 +223,7 @@ impl LauncherModel {
     }
 
     fn refresh_results(&mut self) {
-        self.results = self
-            .catalog
-            .search_with_usage(&self.query, usize::MAX, &self.usage)
-            .into_iter()
-            .cloned()
-            .collect();
+        self.results = self.catalog.ranked_indices(&self.query);
         self.visible_start = 0;
         self.selected = (self.result_limit != 0 && !self.results.is_empty()).then_some(0);
     }

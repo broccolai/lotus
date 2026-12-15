@@ -1,13 +1,12 @@
 use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::os::windows::io::AsRawHandle;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_SYNCHRONIZE,
-    SYNCHRONIZATION_ACCESS_RIGHTS, SetEvent, WaitForSingleObject,
+    SYNCHRONIZATION_ACCESS_RIGHTS, SetEvent, WaitForMultipleObjects,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -17,22 +16,18 @@ use crate::exclusive_taskbar::ExclusiveTaskbarError;
 use crate::taskbar_state::TaskbarStateGuard;
 
 pub(super) const GUARDIAN_ARGUMENT: &str = "--lotus-taskbar-guardian";
-pub(super) const READY_FILE: &str = "ready";
-pub(super) const REFRESH_FILE: &str = "refresh";
 pub(super) const START_TIMEOUT: Duration = Duration::from_secs(5);
-const POLL_INTERVAL_MILLISECONDS: u32 = 100;
+const HEALTH_CHECK_MS: u32 = 500;
 const UI_PROGRESS_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) fn spawn(
     parent_process_id: u32,
-    control_directory: &Path,
     cancellation_event: &str,
     progress_event: &str,
 ) -> Result<Child, std::io::Error> {
     Command::new(std::env::current_exe()?)
         .arg(GUARDIAN_ARGUMENT)
         .arg(parent_process_id.to_string())
-        .arg(control_directory)
         .arg(cancellation_event)
         .arg(progress_event)
         .spawn()
@@ -40,7 +35,7 @@ pub(super) fn spawn(
 
 pub(super) fn request<I, S>(
     arguments: I,
-) -> Result<Option<(u32, PathBuf, String, String)>, ExclusiveTaskbarError>
+) -> Result<Option<(u32, String, String)>, ExclusiveTaskbarError>
 where
     I: IntoIterator<Item = S>,
     S: Into<OsString>,
@@ -57,10 +52,6 @@ where
         .and_then(|value| value.to_str().and_then(|value| value.parse::<u32>().ok()))
         .filter(|value| *value != 0)
         .ok_or(ExclusiveTaskbarError::InvalidGuardianArguments)?;
-    let directory = arguments
-        .next()
-        .map(PathBuf::from)
-        .ok_or(ExclusiveTaskbarError::InvalidGuardianArguments)?;
     let cancellation_event = arguments
         .next()
         .and_then(|value| value.into_string().ok())
@@ -75,195 +66,152 @@ where
         return Err(ExclusiveTaskbarError::InvalidGuardianArguments);
     }
 
-    Ok(Some((
-        process_id,
-        directory,
-        cancellation_event,
-        progress_event,
-    )))
+    Ok(Some((process_id, cancellation_event, progress_event)))
 }
 
 pub(super) fn run(
     parent_process_id: u32,
-    control_directory: &Path,
     cancellation_event: &str,
     progress_event: &str,
 ) -> Result<(), ExclusiveTaskbarError> {
     let parent = ProcessHandle::open(parent_process_id)?;
-    let cancellation = CancellationEvent::open(cancellation_event)?;
-    let progress = ProgressEvent::open(progress_event)?;
-    fs::write(control_directory.join(READY_FILE), [])?;
+    let cancellation = Signal::open(cancellation_event)?;
+    let progress = Signal::open(progress_event)?;
+    let refresh = Signal::open(&format!("{progress_event}.Refresh"))?;
+    let ready = Signal::open(&format!("{progress_event}.Ready"))?;
+    ready.signal()?;
+    let handles = [
+        parent.0,
+        cancellation.handle,
+        progress.handle,
+        refresh.handle,
+    ];
 
-    let mut taskbar_state = None;
-    let mut event_observer = None;
-    let mut last_ui_progress = None;
-
+    let mut takeover: Option<Takeover> = None;
     loop {
-        if cancellation.is_signalled()? {
-            break;
+        // Parent death and cancellation take priority over a queued heartbeat.
+        // All handles remain owned by this stack frame for the whole wait.
+        let timeout = takeover
+            .as_ref()
+            .map_or(HEALTH_CHECK_MS, Takeover::timeout_ms);
+        let wake = unsafe { WaitForMultipleObjects(&handles, false, timeout) };
+        if wake == WAIT_OBJECT_0 || wake.0 == WAIT_OBJECT_0.0 + 1 {
+            return Ok(());
         }
-        if progress.was_reported()? {
-            last_ui_progress = Some(Instant::now());
-            if event_observer.is_none() {
-                taskbar_state = Some(TaskbarStateGuard::enable_autohide()?);
-                event_observer = Some(TaskbarEventObserver::start()?);
+        if wake.0 == WAIT_OBJECT_0.0 + 2 {
+            if let Some(active) = takeover.as_mut() {
+                active.last_progress = Instant::now();
+            } else {
+                takeover = Some(Takeover::start()?);
             }
+        } else if wake.0 == WAIT_OBJECT_0.0 + 3 {
+            if let Some(active) = takeover.as_mut() {
+                active.observer.reassert_hidden();
+                active.state.ensure_autohide()?;
+            }
+        } else if wake != WAIT_TIMEOUT {
+            return Err(ExclusiveTaskbarError::ParentWait);
         }
-        if event_observer.as_ref().is_some_and(|_| {
-            last_ui_progress
-                .is_none_or(|progress| progress.elapsed() >= UI_PROGRESS_TIMEOUT)
-        }) {
-            let observer_stopped = event_observer
-                .as_mut()
-                .is_none_or(TaskbarEventObserver::shutdown);
-            event_observer = None;
-            restore_verified_taskbars();
-            let restored = taskbar_state
-                .as_mut()
-                .is_none_or(|state| state.restore().is_ok());
-            taskbar_state = None;
-            last_ui_progress = None;
-            crate::diagnostics::record_state(
-                "exclusive_taskbar.guardian_lease_expired",
-                &[
-                    ("observer_stopped", u64::from(observer_stopped)),
-                    ("taskbar_state_restored", u64::from(restored)),
-                ],
-            );
-            if !observer_stopped {
-                // A detached observer still owns its visibility transaction. End
-                // this guardian before another observer can hide the same windows.
+        if let Some(active) = takeover.as_ref() {
+            if active.observer.is_finished() {
                 return Err(ExclusiveTaskbarError::EventObserverStopped);
             }
-        }
-        // SAFETY: `parent` owns a live synchronization handle. The bounded wait keeps the
-        // guardian responsive to its independent cancellation event and taskbar recreation.
-        match unsafe { WaitForSingleObject(parent.0, POLL_INTERVAL_MILLISECONDS) } {
-            WAIT_OBJECT_0 => break,
-            WAIT_TIMEOUT => {
-                let refresh = control_directory.join(REFRESH_FILE);
-                if refresh.exists() {
-                    let _ = fs::remove_file(refresh);
-                    if let Some(observer) = event_observer.as_ref() {
-                        observer.reassert_hidden();
-                    }
-                }
-                if event_observer
-                    .as_ref()
-                    .is_some_and(TaskbarEventObserver::is_finished)
+            if active.last_progress.elapsed() >= UI_PROGRESS_TIMEOUT {
+                // Never allow a replacement observer while a detached one may still hide windows.
+                if let Some(mut expired) = takeover.take()
+                    && !expired.restore()
                 {
                     return Err(ExclusiveTaskbarError::EventObserverStopped);
                 }
             }
-            _ => return Err(ExclusiveTaskbarError::ParentWait),
         }
     }
-
-    let observer_stopped = event_observer
-        .as_mut()
-        .is_none_or(TaskbarEventObserver::shutdown);
-    restore_verified_taskbars();
-    let restored = taskbar_state.is_none_or(|mut state| state.restore().is_ok());
-    crate::diagnostics::record_state(
-        "exclusive_taskbar.guardian_shutdown",
-        &[
-            ("observer_stopped", u64::from(observer_stopped)),
-            ("taskbar_restored", u64::from(restored)),
-        ],
-    );
-    cleanup_control_directory(control_directory);
-    Ok(())
 }
 
-pub(super) struct ProgressEvent {
-    handle: HANDLE,
-    name: String,
+/// The observer and the auto-hide journal have one lifetime. All exits,
+/// including failed waits and Explorer errors, unwind in the same order.
+struct Takeover {
+    observer: TaskbarEventObserver,
+    state: TaskbarStateGuard,
+    last_progress: Instant,
+    stopped: bool,
 }
 
-impl ProgressEvent {
-    pub(super) fn create() -> Result<Self, ExclusiveTaskbarError> {
-        let name = format!(
-            "Local\\Lotus.TaskbarProgress.{}.{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |duration| duration.as_nanos())
-        );
-        let wide = HSTRING::from(&name);
-        let handle = unsafe { CreateEventW(None, false, false, PCWSTR(wide.as_ptr())) }
-            .map_err(|error| ExclusiveTaskbarError::ParentProcess(error.into()))?;
-        Ok(Self { handle, name })
-    }
-
-    fn open(name: &str) -> Result<Self, ExclusiveTaskbarError> {
-        let wide = HSTRING::from(name);
-        let handle = unsafe {
-            OpenEventW(
-                EVENT_MODIFY_STATE | SYNCHRONIZATION_ACCESS_RIGHTS(PROCESS_SYNCHRONIZE.0),
-                false,
-                PCWSTR(wide.as_ptr()),
-            )
-        }
-        .map_err(|error| ExclusiveTaskbarError::ParentProcess(error.into()))?;
+impl Takeover {
+    fn start() -> Result<Self, ExclusiveTaskbarError> {
+        let last_progress = Instant::now();
+        let state = TaskbarStateGuard::enable_autohide()?;
+        let observer = TaskbarEventObserver::start()?;
         Ok(Self {
-            handle,
-            name: name.to_owned(),
+            observer,
+            state,
+            last_progress,
+            stopped: false,
         })
     }
 
-    pub(super) fn name(&self) -> &str {
-        &self.name
+    fn timeout_ms(&self) -> u32 {
+        u32::try_from(
+            UI_PROGRESS_TIMEOUT
+                .saturating_sub(self.last_progress.elapsed())
+                .as_millis(),
+        )
+        .unwrap_or(HEALTH_CHECK_MS)
+        .clamp(1, HEALTH_CHECK_MS)
     }
 
-    pub(super) fn report(&self) {
-        let _ = unsafe { SetEvent(self.handle) };
-    }
-
-    fn was_reported(&self) -> Result<bool, ExclusiveTaskbarError> {
-        match unsafe { WaitForSingleObject(self.handle, 0) } {
-            WAIT_OBJECT_0 => Ok(true),
-            WAIT_TIMEOUT => Ok(false),
-            _ => Err(ExclusiveTaskbarError::ParentWait),
-        }
+    fn restore(&mut self) -> bool {
+        self.stopped = true;
+        let joined = self.observer.shutdown();
+        restore_verified_taskbars();
+        let restored = self.state.restore().is_ok();
+        crate::diagnostics::record_state(
+            "exclusive_taskbar.guardian_restore",
+            &[
+                ("observer_stopped", u64::from(joined)),
+                ("taskbar_restored", u64::from(restored)),
+            ],
+        );
+        joined
     }
 }
 
-impl Drop for ProgressEvent {
+impl Drop for Takeover {
     fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.handle) };
+        if !self.stopped {
+            self.restore();
+        }
     }
 }
 
-pub(super) fn control_directory() -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    std::env::temp_dir().join(format!("lotus-taskbar-{}-{nonce}", std::process::id()))
-}
-
-pub(super) fn cleanup_control_directory(directory: &Path) {
-    let _ = fs::remove_file(directory.join(READY_FILE));
-    let _ = fs::remove_file(directory.join(REFRESH_FILE));
-    let _ = fs::remove_dir(directory);
-}
-
-pub(super) struct CancellationEvent {
+pub(super) struct Signal {
     handle: HANDLE,
     name: String,
 }
 
-impl CancellationEvent {
-    pub(super) fn create() -> Result<Self, ExclusiveTaskbarError> {
+impl Signal {
+    pub(super) fn create(
+        role: &str,
+        manual_reset: bool,
+    ) -> Result<Self, ExclusiveTaskbarError> {
         let name = format!(
-            "Local\\Lotus.TaskbarGuardian.{}.{}",
+            "Local\\Lotus.Taskbar{role}.{}.{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_nanos())
         );
+        Self::named(name, manual_reset)
+    }
+
+    pub(super) fn named(
+        name: String,
+        manual_reset: bool,
+    ) -> Result<Self, ExclusiveTaskbarError> {
         let wide = HSTRING::from(&name);
-        let handle = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }
-            .map_err(|error| ExclusiveTaskbarError::ParentProcess(error.into()))?;
+        let handle =
+            unsafe { CreateEventW(None, manual_reset, false, PCWSTR(wide.as_ptr())) }
+                .map_err(|error| ExclusiveTaskbarError::ParentProcess(error.into()))?;
         Ok(Self { handle, name })
     }
 
@@ -287,20 +235,29 @@ impl CancellationEvent {
         &self.name
     }
 
-    pub(super) fn signal(&self) {
-        let _ = unsafe { SetEvent(self.handle) };
+    pub(super) fn signal(&self) -> Result<(), ExclusiveTaskbarError> {
+        unsafe { SetEvent(self.handle) }
+            .map_err(|error| ExclusiveTaskbarError::ParentProcess(error.into()))
     }
 
-    fn is_signalled(&self) -> Result<bool, ExclusiveTaskbarError> {
-        match unsafe { WaitForSingleObject(self.handle, 0) } {
-            WAIT_OBJECT_0 => Ok(true),
-            WAIT_TIMEOUT => Ok(false),
-            _ => Err(ExclusiveTaskbarError::ParentWait),
+    pub(super) fn wait_ready(&self, child: &Child) -> Result<(), ExclusiveTaskbarError> {
+        let handles = [HANDLE(child.as_raw_handle()), self.handle];
+        let timeout = u32::try_from(START_TIMEOUT.as_millis()).unwrap_or(5000);
+        // Both owners remain alive through the wait. Prefer exit over a stale ready signal.
+        let result = unsafe { WaitForMultipleObjects(&handles, false, timeout) };
+        if result == WAIT_OBJECT_0 {
+            Err(ExclusiveTaskbarError::GuardianStopped)
+        } else if result.0 == WAIT_OBJECT_0.0 + 1 {
+            Ok(())
+        } else if result == WAIT_TIMEOUT {
+            Err(ExclusiveTaskbarError::GuardianTimedOut)
+        } else {
+            Err(ExclusiveTaskbarError::ParentWait)
         }
     }
 }
 
-impl Drop for CancellationEvent {
+impl Drop for Signal {
     fn drop(&mut self) {
         let _ = unsafe { CloseHandle(self.handle) };
     }

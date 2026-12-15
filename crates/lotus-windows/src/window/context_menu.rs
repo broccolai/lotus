@@ -133,10 +133,10 @@ impl ContextMenuWindow {
     }
 
     pub fn drain_events_up_to(
-        &mut self,
+        &self,
         limit: usize,
-    ) -> impl Iterator<Item = ContextMenuEvent> + '_ {
-        self.window.state().drain_events_up_to(limit).into_iter()
+    ) -> super::InteractionEvents<ContextMenuEvent> {
+        self.window.state().drain_interaction(limit)
     }
 
     pub fn has_pending_events(&self) -> bool {
@@ -145,10 +145,6 @@ impl ContextMenuWindow {
 
     pub fn accepts_dismiss(&self, request: DismissRequest) -> bool {
         self.window.state().accepts_dismiss(request)
-    }
-
-    pub fn interaction_generation(&self) -> usize {
-        self.window.state().interaction_generation()
     }
 }
 

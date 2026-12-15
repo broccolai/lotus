@@ -4,8 +4,8 @@ use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
-    IsWindowVisible,
+    EnumWindows, FindWindowW, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -29,13 +29,29 @@ fn window_rect(window: HWND) -> Option<RECT> {
     Some(rect)
 }
 
+pub(super) fn tray_has_focus() -> bool {
+    // Win+B routes keyboard focus to the notification area. Never follow it
+    // with Enter while another application still owns the foreground.
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_invalid() {
+        return false;
+    }
+    let root = unsafe { GetAncestor(foreground, GA_ROOT) };
+    crate::platform::windows::taskbar::is_taskbar_window(root)
+        && crate::exclusive_taskbar::is_explorer_window(root)
+}
+
 pub(super) fn find_overflow() -> Option<HWND> {
     [
         w!("TopLevelWindowForOverflowXamlIsland"),
         w!("NotifyIconOverflowWindow"),
     ]
     .into_iter()
-    .find_map(|class_name| unsafe { FindWindowW(class_name, PCWSTR::null()) }.ok())
+    .filter_map(|class_name| unsafe { FindWindowW(class_name, PCWSTR::null()) }.ok())
+    .find(|&window| {
+        unsafe { IsWindowVisible(window) }.as_bool()
+            && crate::exclusive_taskbar::is_explorer_window(window)
+    })
 }
 
 pub(super) fn find_shell_panel() -> Option<HWND> {
@@ -80,7 +96,7 @@ unsafe extern "system" fn find_shell_bridge_window_callback(
 }
 
 unsafe extern "system" fn find_shell_panel_window(window: HWND, state: LPARAM) -> BOOL {
-    if !unsafe { IsWindowVisible(window) }.as_bool() {
+    if !unsafe { IsWindowVisible(window) }.as_bool() || !shell_panel_class(window) {
         return BOOL(1);
     }
     let Some(rect) = window_rect(window) else {
@@ -100,7 +116,7 @@ unsafe extern "system" fn find_shell_panel_window(window: HWND, state: LPARAM) -
             name.eq_ignore_ascii_case("ShellHost.exe")
                 || name.eq_ignore_ascii_case("ShellExperienceHost.exe")
         });
-    if !shell_host || !shell_panel_class(window) {
+    if !shell_host {
         return BOOL(1);
     }
     unsafe { *(state.0 as *mut Option<HWND>) = Some(window) };

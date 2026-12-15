@@ -1,9 +1,7 @@
 use std::ffi::c_void;
 use std::mem::{size_of, size_of_val};
-use std::sync::OnceLock;
 
 use lotus_core::settings::DockSettings;
-use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_NONE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
@@ -11,7 +9,6 @@ use windows::Win32::Graphics::Dwm::{
     DWMWCP_ROUNDSMALL, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::core::{BOOL, s, w};
 
@@ -21,13 +18,6 @@ const WINDOW_COMPOSITION_ATTRIBUTE_ACCENT_POLICY: i32 = 19;
 const ACCENT_DISABLED: i32 = 0;
 const ACCENT_ENABLE_ACRYLIC_BLUR_BEHIND: i32 = 4;
 const DEFAULT_ACRYLIC_TINT: u32 = 0x8F1A_1411;
-const WINDOWS_11_22H2_BUILD: u32 = 22_621;
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum SettingsMaterial {
-    Acrylic,
-    Opaque,
-}
 
 #[repr(C)]
 struct AccentPolicy {
@@ -87,57 +77,6 @@ pub fn apply_popup_settings(window: WindowHandle, settings: &DockSettings) {
 pub fn apply_context_menu_settings(window: WindowHandle, settings: &DockSettings) {
     let hwnd = window.raw();
     apply_unified_material(hwnd, DWMWCP_ROUNDSMALL, settings);
-}
-
-pub(crate) fn apply_settings_window(hwnd: HWND) {
-    let dark_mode = 1_i32;
-    let corner = DWMWCP_ROUND;
-    let backdrop = DWMSBT_NONE;
-    let border_color = DWMWA_COLOR_NONE;
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&raw const dark_mode).cast::<c_void>(),
-            size_u32::<i32>(),
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const corner).cast::<c_void>(),
-            value_size_u32(&corner),
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&raw const backdrop).cast::<c_void>(),
-            value_size_u32(&backdrop),
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            (&raw const border_color).cast::<c_void>(),
-            value_size_u32(&border_color),
-        );
-    }
-}
-
-pub(crate) fn apply_settings_material(hwnd: HWND, settings: &DockSettings) {
-    apply_window_backdrop(hwnd, DWMWCP_ROUND, DWMSBT_NONE, Some(DWMWA_COLOR_NONE));
-    if settings_uses_translucent_material(settings) {
-        let _ = apply_explicit_acrylic(hwnd, acrylic_tint(settings));
-    } else {
-        let _ = disable_explicit_acrylic(hwnd);
-    }
-}
-
-pub fn settings_uses_translucent_material(settings: &DockSettings) -> bool {
-    settings.use_acrylic && settings_material() == SettingsMaterial::Acrylic
-}
-
-pub(crate) fn settings_material() -> SettingsMaterial {
-    static MATERIAL: OnceLock<SettingsMaterial> = OnceLock::new();
-    *MATERIAL.get_or_init(detect_settings_material)
 }
 
 fn apply_common(
@@ -203,19 +142,6 @@ fn apply_window_backdrop(
             );
         }
         let _ = DwmExtendFrameIntoClientArea(hwnd, &raw const margins);
-    }
-}
-
-fn detect_settings_material() -> SettingsMaterial {
-    let mut version = OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_u32::<OSVERSIONINFOW>(),
-        ..OSVERSIONINFOW::default()
-    };
-    let status = unsafe { RtlGetVersion(&raw mut version) };
-    if status.is_ok() && version.dwBuildNumber >= WINDOWS_11_22H2_BUILD {
-        SettingsMaterial::Acrylic
-    } else {
-        SettingsMaterial::Opaque
     }
 }
 

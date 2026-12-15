@@ -175,18 +175,6 @@ impl DockRuntime {
             .collect()
     }
 
-    pub(in crate::app) fn application_icon_preview(
-        &mut self,
-        source_index: usize,
-    ) -> Option<lotus_ui::icon::RasterIcon> {
-        let item = self.model.items().get(source_index)?;
-        let size = self
-            .scene
-            .icon_size_pixels()
-            .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
-        self.assets.preview_icon(item, size)
-    }
-
     pub(in crate::app) fn record_window_activation(
         &mut self,
         source_index: usize,

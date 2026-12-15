@@ -1,16 +1,11 @@
 mod debug_snapshot;
 mod dock_events;
 mod message_loop;
-mod popup_events;
 mod presentation;
 pub(super) use presentation::AutoHideTransition;
-mod search_events;
-mod settings_actions;
 mod settings_commit;
 mod settings_events;
-mod settings_setup;
 mod settings_support;
-mod update_events;
 mod window_events;
 mod work;
 

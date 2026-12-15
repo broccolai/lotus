@@ -13,7 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::Error;
 
-use super::taskbar_windows::{is_taskbar_window, restore_verified_taskbars};
+use super::taskbar_windows::{
+    TaskbarWindowIdentity, is_taskbar_window, restore_verified_taskbars, taskbar_windows,
+};
 use super::visibility_transaction::TaskbarVisibilityTransaction;
 use crate::exclusive_taskbar::ExclusiveTaskbarError;
 use crate::messages::TASKBAR_EVENT as TASKBAR_EVENT_MESSAGE;
@@ -121,14 +123,14 @@ fn taskbar_event_loop(ready: &mpsc::SyncSender<Result<(), Error>>, state: &Obser
     let thread_id = unsafe { GetCurrentThreadId() };
     state.thread_id.store(thread_id, Ordering::Release);
 
-    let hooks = install_hooks();
-    let hooks = match hooks {
-        Ok(hooks) => hooks,
+    let mut hooks = ExplorerHooks::default();
+    match hooks.rebind() {
+        Ok(()) => (),
         Err(error) => {
             let _ = ready.send(Err(error));
             return;
         }
-    };
+    }
 
     let mut windows = TaskbarVisibilityTransaction::start();
     if state.stop.load(Ordering::Acquire) {
@@ -154,6 +156,13 @@ fn taskbar_event_loop(ready: &mpsc::SyncSender<Result<(), Error>>, state: &Obser
         }
         if message.message == TASKBAR_EVENT_MESSAGE {
             if message.wParam.0 == 0 {
+                if let Err(error) = hooks.rebind() {
+                    crate::diagnostics::record_error(
+                        "exclusive_taskbar.observer_rebind",
+                        &error,
+                    );
+                    break;
+                }
                 windows.hide_existing();
             } else {
                 let hwnd = HWND(std::ptr::with_exposed_provenance_mut(message.wParam.0));
@@ -165,15 +174,40 @@ fn taskbar_event_loop(ready: &mpsc::SyncSender<Result<(), Error>>, state: &Obser
     drop(hooks);
 }
 
-fn install_hooks() -> Result<Vec<OwnedWinEventHook>, Error> {
-    [
-        EVENT_OBJECT_CREATE,
-        EVENT_OBJECT_SHOW,
-        EVENT_OBJECT_LOCATIONCHANGE,
-    ]
-    .into_iter()
-    .map(OwnedWinEventHook::install)
-    .collect()
+#[derive(Default)]
+struct ExplorerHooks {
+    processes: Vec<u32>,
+    registrations: Vec<OwnedWinEventHook>,
+}
+
+impl ExplorerHooks {
+    fn rebind(&mut self) -> Result<(), Error> {
+        let mut processes: Vec<_> = taskbar_windows()
+            .into_iter()
+            .filter_map(TaskbarWindowIdentity::capture)
+            .map(TaskbarWindowIdentity::process_id)
+            .collect();
+        processes.sort_unstable();
+        processes.dedup();
+        // TaskbarCreated and lease refreshes retry discovery. PID zero would
+        // subscribe to every process on the desktop during an Explorer restart.
+        if processes == self.processes {
+            return Ok(());
+        }
+        let mut registrations = Vec::new();
+        for &pid in &processes {
+            for event in [
+                EVENT_OBJECT_CREATE,
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_LOCATIONCHANGE,
+            ] {
+                registrations.push(OwnedWinEventHook::install(event, pid)?);
+            }
+        }
+        self.registrations = registrations;
+        self.processes = processes;
+        Ok(())
+    }
 }
 
 fn post_quit(thread_id: u32) {
@@ -186,7 +220,7 @@ fn post_quit(thread_id: u32) {
 struct OwnedWinEventHook(HWINEVENTHOOK);
 
 impl OwnedWinEventHook {
-    fn install(event: u32) -> Result<Self, Error> {
+    fn install(event: u32, process_id: u32) -> Result<Self, Error> {
         // SAFETY: The static callback contains no borrowed state. Out-of-context delivery keeps
         // Lotus code outside Explorer, and this process owns a pumping message queue.
         let hook = unsafe {
@@ -195,7 +229,7 @@ impl OwnedWinEventHook {
                 event,
                 None,
                 Some(taskbar_event_callback),
-                0,
+                process_id,
                 0,
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             )

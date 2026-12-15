@@ -157,18 +157,14 @@ impl ContextMenuSurface {
     }
 
     pub(super) fn drain_events_up_to(
-        &mut self,
+        &self,
         limit: usize,
-    ) -> impl Iterator<Item = ContextMenuEvent> + '_ {
+    ) -> lotus_windows::window::InteractionEvents<ContextMenuEvent> {
         self.window.drain_events_up_to(limit)
     }
 
     pub(super) fn has_pending_events(&self) -> bool {
         self.window.has_pending_events()
-    }
-
-    pub(super) fn interaction_generation(&self) -> usize {
-        self.window.interaction_generation()
     }
 
     pub(super) fn accepts_dismiss(&self, request: DismissRequest) -> bool {

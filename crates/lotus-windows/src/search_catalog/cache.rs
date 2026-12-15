@@ -6,11 +6,7 @@ use lotus_core::application::{
     ApplicationKey, LaunchSpec, RegisteredApplication, application_provider_keys,
     is_reliable_registered_id, normalized_executable_name, normalized_path,
 };
-use lotus_core::dock::DockItem;
-use lotus_core::search::{
-    ApplicationEntry, InstalledCatalog, InstalledCatalogCandidate, SearchCatalog,
-    compose_catalog,
-};
+use lotus_core::search::{ApplicationEntry, InstalledCatalog, InstalledCatalogCandidate};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
@@ -36,11 +32,6 @@ pub struct SearchCatalogCache {
     owner_thread: u32,
 }
 
-pub struct ReadySearchCatalog {
-    pub generation: u64,
-    pub catalog: SearchCatalog,
-}
-
 #[derive(Debug)]
 struct CacheState {
     snapshot: Arc<ApplicationCatalogSnapshot>,
@@ -48,7 +39,6 @@ struct CacheState {
     active_refresh: Option<u64>,
     next_refresh: u64,
     next_generation: u64,
-    generation: u64,
 }
 
 impl Default for CacheState {
@@ -59,7 +49,6 @@ impl Default for CacheState {
             active_refresh: None,
             next_refresh: 0,
             next_generation: 0,
-            generation: 0,
         }
     }
 }
@@ -75,47 +64,8 @@ impl SearchCatalogCache {
         Self::with_discovery(discover_start_menu_entries)
     }
 
-    pub fn catalog(
-        &self,
-        dock_items: &[DockItem],
-        hidden_executables: &[String],
-    ) -> SearchCatalog {
-        let snapshot = self.snapshot();
-        compose_catalog(
-            dock_items,
-            &snapshot.applications,
-            &snapshot.launchers,
-            hidden_executables,
-        )
-    }
-
     pub fn snapshot(&self) -> Arc<ApplicationCatalogSnapshot> {
         lock(&self.state).snapshot.clone()
-    }
-
-    pub fn ready_catalog(
-        &self,
-        dock_items: &[DockItem],
-        hidden_executables: &[String],
-    ) -> Option<ReadySearchCatalog> {
-        let (generation, snapshot) = {
-            let state = lock(&self.state);
-            (state.generation, state.snapshot.clone())
-        };
-        (generation != 0).then(|| ReadySearchCatalog {
-            generation,
-            catalog: compose_catalog(
-                dock_items,
-                &snapshot.applications,
-                &snapshot.launchers,
-                hidden_executables,
-            ),
-        })
-    }
-
-    pub fn ready_generation(&self) -> Option<u64> {
-        let generation = lock(&self.state).generation;
-        (generation != 0).then_some(generation)
     }
 
     pub fn refresh_if_stale(&self, maximum_age: Duration) -> io::Result<RefreshStatus> {
@@ -158,7 +108,7 @@ impl SearchCatalogCache {
                     catalog.launchers,
                 ));
                 let lock_wait_started = Instant::now();
-                let (generation, replaced, lock_wait, lock_hold) = {
+                let (replaced, lock_wait, lock_hold) = {
                     let mut state = lock(&state);
                     let lock_wait = lock_wait_started.elapsed();
                     let lock_hold_started = Instant::now();
@@ -166,9 +116,8 @@ impl SearchCatalogCache {
                         return;
                     }
                     state.refreshed_at = Some(Instant::now());
-                    state.generation = generation;
                     let replaced = std::mem::replace(&mut state.snapshot, snapshot);
-                    (generation, replaced, lock_wait, lock_hold_started.elapsed())
+                    (replaced, lock_wait, lock_hold_started.elapsed())
                 };
                 drop(replaced);
                 METRICS.record_application_catalog_lock(lock_wait, lock_hold);

@@ -14,7 +14,9 @@ use super::auto_hide::RestingPlacement;
 use super::procedure::{DockEvent, StatusEvent, WindowClass, WindowState};
 use crate::NativeError;
 use crate::platform::windows::backdrop;
-use crate::platform::windows::display::{Display, primary_display, secondary_displays};
+use crate::platform::windows::display::{
+    Display, ScreenArea, primary_display, secondary_displays,
+};
 use crate::platform::windows::native_window::{
     Activation, NativeWindow, WindowCreation, WindowHandle, WindowLayer, WindowPlacement,
 };
@@ -165,40 +167,27 @@ impl StatusWindow {
         Ok(())
     }
 
-    pub fn place_replica(
+    pub(super) fn place_replica(
         &self,
         source_gap: i32,
         source_dpi: u32,
         size: NonZeroPhysicalSize,
         settings: &DockSettings,
+        reserved: Option<ScreenArea>,
     ) -> Result<()> {
         let display = self.display.map_or_else(primary_display, Ok)?;
         let target_dpi = DpiScale::from_system(self.dpi());
-        let edge_gap = scale_physical_gap(source_gap, source_dpi, target_dpi.dpi());
         let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
         let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
         let inset = target_dpi.physical_i32(settings.screen_edge_inset);
-        let x = match settings.dock_zone {
-            DockZone::Left => display.bounds.left.saturating_add(inset),
-            DockZone::Center => display.bounds.left.saturating_add(
-                display
-                    .bounds
-                    .right
-                    .saturating_sub(display.bounds.left)
-                    .saturating_sub(width)
-                    / 2,
-            ),
-            DockZone::Right => display
-                .bounds
-                .right
-                .saturating_sub(inset)
-                .saturating_sub(width),
+        let area = reserved.unwrap_or(display.bounds);
+        let edge_gap = if reserved.is_some() {
+            super::dock::centered_bottom_offset(area.height().saturating_sub(height))
+        } else {
+            scale_physical_gap(source_gap, source_dpi, target_dpi.dpi())
         };
-        let y = display
-            .bounds
-            .bottom
-            .saturating_sub(edge_gap)
-            .saturating_sub(height);
+        let x = super::dock::zone_x(area, width, settings.dock_zone, inset);
+        let y = area.bottom.saturating_sub(edge_gap).saturating_sub(height);
 
         self.window
             .state()
@@ -343,6 +332,10 @@ impl StatusWindow {
 pub struct DockReplicaWindow(StatusWindow);
 
 impl DockReplicaWindow {
+    pub(super) fn display_bounds(&self) -> Option<ScreenArea> {
+        self.0.display.map(|display| display.bounds)
+    }
+
     pub fn handle(&self) -> WindowHandle {
         self.0.handle()
     }
@@ -355,14 +348,16 @@ impl DockReplicaWindow {
     ) -> Result<super::SignedPoint> {
         self.0.client_to_screen(point)
     }
-    pub fn place_replica(
+    pub(super) fn place_replica(
         &self,
         source_gap: i32,
         source_dpi: u32,
         size: NonZeroPhysicalSize,
         settings: &DockSettings,
+        reserved: Option<ScreenArea>,
     ) -> Result<()> {
-        self.0.place_replica(source_gap, source_dpi, size, settings)
+        self.0
+            .place_replica(source_gap, source_dpi, size, settings, reserved)
     }
     pub fn set_visible(&self, visible: bool) {
         self.0.set_visible(visible);

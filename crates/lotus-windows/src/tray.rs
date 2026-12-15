@@ -21,7 +21,7 @@ use crate::responsiveness::{FlyoutPhaseMetrics, METRICS};
 use crate::shell_bridge::ShellBridgeLease;
 
 const VK_B: VIRTUAL_KEY = VIRTUAL_KEY(b'B' as u16);
-const FOCUS_SETTLE_TIME: Duration = Duration::from_millis(60);
+const TRAY_FOCUS_TIMEOUT: Duration = Duration::from_millis(240);
 const WORKER_ERROR_INTERVAL_MILLISECONDS: u64 = 1_000;
 
 static LAST_WORKER_ERROR_MILLISECONDS: AtomicU64 = AtomicU64::new(0);
@@ -235,19 +235,36 @@ fn process_overflow(
     anchor: (i32, i32),
 ) -> PlacementOutcome {
     let settle_started = Instant::now();
-    std::thread::sleep(FOCUS_SETTLE_TIME);
+    loop {
+        if !state.is_current(epoch) || settle_started.elapsed() >= TRAY_FOCUS_TIMEOUT {
+            return PlacementOutcome::cancelled(settle_started.elapsed());
+        }
+        if discovery::find_overflow().is_some() {
+            break;
+        }
+        if discovery::tray_has_focus() {
+            let result = state
+                .with_current(epoch, || {
+                    discovery::tray_has_focus().then(|| {
+                        input::send(&[
+                            input::key(VK_RETURN, KEYBD_EVENT_FLAGS::default()),
+                            input::key(VK_RETURN, KEYEVENTF_KEYUP),
+                        ])
+                    })
+                })
+                .flatten();
+            match result {
+                Some(Ok(())) => break,
+                Some(Err(error)) => {
+                    log_worker_error(&error);
+                    return PlacementOutcome::cancelled(settle_started.elapsed());
+                }
+                None => return PlacementOutcome::cancelled(settle_started.elapsed()),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(12));
+    }
     let settled = settle_started.elapsed();
-    if !state.is_current(epoch) {
-        return PlacementOutcome::cancelled(settled);
-    }
-    if let Some(Err(error)) = state.with_current(epoch, || {
-        input::send(&[
-            input::key(VK_RETURN, KEYBD_EVENT_FLAGS::default()),
-            input::key(VK_RETURN, KEYEVENTF_KEYUP),
-        ])
-    }) {
-        log_worker_error(&error);
-    }
     let mut outcome = placement::place_flyout(
         placement::PlacementRequest {
             screen_x,

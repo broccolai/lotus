@@ -1,5 +1,7 @@
 use std::mem::size_of;
 
+mod recovery;
+use recovery::RecoveryFile;
 use thiserror::Error;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::UI::Shell::{
@@ -25,8 +27,10 @@ impl TaskbarState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Error)]
 pub enum TaskbarStateError {
+    #[error("cannot secure or read the taskbar recovery record: {0}")]
+    Recovery(#[from] std::io::Error),
     #[error("the Windows taskbar window could not be found")]
     MissingTaskbar,
     #[error("taskbar state value {0} does not fit the native state domain")]
@@ -41,34 +45,20 @@ pub struct TaskbarStateGuard {
     journal: StateJournal<ShellTaskbarState>,
 }
 
-/// Parent-owned baseline used only to recover if the out-of-process guardian disappears.
-#[derive(Clone, Copy)]
-pub struct TaskbarStateSnapshot(TaskbarState);
-
-impl TaskbarStateSnapshot {
-    pub fn capture() -> Result<Self, TaskbarStateError> {
-        let mut backend = ShellTaskbarState;
-        backend.state().map(Self)
-    }
-
-    /// Restores a non-autohide baseline only while the guardian's autohide state remains active.
-    /// A user who already used autohide is never forced out of it by this fallback.
-    pub fn restore_exclusive_fallback(self) -> Result<bool, TaskbarStateError> {
-        if self.0.has_autohide() {
-            return Ok(false);
-        }
-        let mut backend = ShellTaskbarState;
-        if !backend.state()?.has_autohide() {
-            return Ok(false);
-        }
-        backend.set_state(self.0)?;
-        Ok(true)
-    }
-}
-
 impl TaskbarStateGuard {
     pub fn enable_autohide() -> Result<Self, TaskbarStateError> {
-        StateJournal::enable(ShellTaskbarState).map(|journal| Self { journal })
+        let recovery = RecoveryFile::open()?;
+        StateJournal::enable(ShellTaskbarState, recovery).map(|journal| Self { journal })
+    }
+
+    pub(crate) fn recover_abandoned() -> Result<(), TaskbarStateError> {
+        let mut recovery = RecoveryFile::open()?;
+        if let Some(original) = recovery.read()? {
+            crate::exclusive_taskbar::restore_verified_taskbars();
+            restore_baseline(&mut ShellTaskbarState, original)?;
+            recovery.clear()?;
+        }
+        Ok(())
     }
 
     pub fn ensure_autohide(&mut self) -> Result<bool, TaskbarStateError> {
@@ -92,17 +82,28 @@ trait TaskbarStateApi {
 struct StateJournal<B: TaskbarStateApi> {
     backend: B,
     original: TaskbarState,
-    modified: bool,
+    recovery: RecoveryFile,
     restored: bool,
 }
 
 impl<B: TaskbarStateApi> StateJournal<B> {
-    fn enable(mut backend: B) -> Result<Self, TaskbarStateError> {
-        let original = backend.state()?;
+    fn enable(
+        mut backend: B,
+        mut recovery: RecoveryFile,
+    ) -> Result<Self, TaskbarStateError> {
+        let current = backend.state()?;
+        // An unlocked pending record outlived its owner. Carry its baseline
+        // through a restart without toggling the shell off and back on.
+        let original = if let Some(original) = recovery.read()? {
+            original
+        } else {
+            recovery.begin(current)?;
+            current
+        };
         let mut journal = Self {
             backend,
             original,
-            modified: false,
+            recovery,
             restored: false,
         };
         let _ = journal.ensure_autohide()?;
@@ -118,7 +119,6 @@ impl<B: TaskbarStateApi> StateJournal<B> {
             return Ok(false);
         }
         self.backend.set_state(current.with_autohide())?;
-        self.modified = true;
         Ok(true)
     }
 
@@ -126,12 +126,31 @@ impl<B: TaskbarStateApi> StateJournal<B> {
         if self.restored {
             return Ok(false);
         }
-        if self.modified {
-            self.backend.set_state(self.original)?;
-        }
+        let changed = restore_baseline(&mut self.backend, self.original)?;
+        self.recovery.clear()?;
         self.restored = true;
-        Ok(self.modified)
+        Ok(changed)
     }
+}
+
+fn restore_baseline(
+    backend: &mut impl TaskbarStateApi,
+    original: TaskbarState,
+) -> Result<bool, TaskbarStateError> {
+    let current = backend.state()?;
+    // Lotus only turns auto-hide on. Preserve unrelated flags and any manual
+    // switch back to a visible taskbar, including during crash recovery.
+    if original.has_autohide() || !current.has_autohide() {
+        return Ok(false);
+    }
+    let requested = TaskbarState(current.bits() & !ABS_AUTOHIDE);
+    backend.set_state(requested)?;
+    if backend.state()?.has_autohide() {
+        return Err(TaskbarStateError::SetRejected {
+            requested: requested.bits(),
+        });
+    }
+    Ok(true)
 }
 
 impl<B: TaskbarStateApi> Drop for StateJournal<B> {

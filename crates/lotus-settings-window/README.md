@@ -21,8 +21,8 @@ Lotus reopens Settings. Support provides settings backup, debug snapshot
 export, Windows integration recovery and reset. Reset uses the dock's settings
 worker to write a backup before restoring defaults. **Run setup…** replays the
 same Iced wizard used on first run. First-run setup saves the choices and
-restarts Lotus before starting its Windows modules. The native wizard is the
-first-run fallback if the Iced window cannot start or its connection closes.
+restarts Lotus before starting its Windows modules. If setup closes before saving,
+Lotus exits and offers setup again at the next launch.
 
 Build both executables together on Windows from the Lotus repository root.
 
@@ -34,5 +34,4 @@ cargo build --locked -p lotus-app -p lotus-settings-window --target-dir $run
 
 Test mode saves changes in the preview settings directory. The usual
 single-instance check applies. The installer and portable ZIP place
-`lotus-settings.exe` beside `lotus.exe`. A standalone copy of the dock opens the
-native Settings fallback.
+`lotus-settings.exe` beside `lotus.exe`. Both executables are required for setup.

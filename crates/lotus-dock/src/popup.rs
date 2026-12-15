@@ -56,13 +56,15 @@ pub enum SystemAction {
     QuitLotus,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AppMenuAction {
     Open,
     CustomizeIcon,
-    TogglePin,
-    Close,
-    ForceClose,
+    SetPinned(bool),
+    Close {
+        windows: std::sync::Arc<[TrackedWindowKey]>,
+        force: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,13 +162,21 @@ enum PopupKind<Asset> {
     FileLocation(String),
     App {
         identity: String,
-        running_windows: usize,
         entries: Vec<AppEntry>,
     },
     Picker {
         style: WindowPickerStyle,
         entries: Vec<PickerWindow<Asset>>,
     },
+}
+
+fn close_label(count: usize, force: bool) -> &'static str {
+    match (force, count) {
+        (false, 1) => "Close window",
+        (false, _) => "Close all windows",
+        (true, 1) => "Force close",
+        (true, _) => "Force close all windows",
+    }
 }
 
 struct AppEntry {
@@ -190,7 +200,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub fn app(
         dpi: u32,
         identity: String,
-        running_windows: usize,
+        windows: std::sync::Arc<[TrackedWindowKey]>,
         pinned: bool,
         pin_eligible: bool,
         shift_held: bool,
@@ -201,7 +211,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             symbol: PopupSymbol::Open,
         };
         let pin = AppEntry {
-            action: AppMenuAction::TogglePin,
+            action: AppMenuAction::SetPinned(!pinned),
             label: if pinned {
                 "Unpin from Lotus"
             } else {
@@ -218,22 +228,11 @@ impl<Asset: Clone> DockPopup<Asset> {
             label: "Customize icon",
             symbol: PopupSymbol::Image,
         };
-        let close = (running_windows != 0).then_some(AppEntry {
-            action: if shift_held {
-                AppMenuAction::ForceClose
-            } else {
-                AppMenuAction::Close
-            },
-            label: if shift_held {
-                if running_windows == 1 {
-                    "Force close"
-                } else {
-                    "Force close all windows"
-                }
-            } else if running_windows == 1 {
-                "Close window"
-            } else {
-                "Close all windows"
+        let close = (!windows.is_empty()).then(|| AppEntry {
+            label: close_label(windows.len(), shift_held),
+            action: AppMenuAction::Close {
+                windows,
+                force: shift_held,
             },
             symbol: PopupSymbol::Close,
         });
@@ -241,7 +240,6 @@ impl<Asset: Clone> DockPopup<Asset> {
             scale: DpiScale::new(dpi)?,
             kind: PopupKind::App {
                 identity,
-                running_windows,
                 entries: [
                     Some(open),
                     Some(customize),
@@ -367,44 +365,20 @@ impl<Asset: Clone> DockPopup<Asset> {
     }
 
     pub fn set_shift_held(&mut self, shift_held: bool) -> bool {
-        let PopupKind::App {
-            running_windows,
-            entries,
-            ..
-        } = &mut self.kind
-        else {
+        let PopupKind::App { entries, .. } = &mut self.kind else {
             return false;
         };
-        let Some(close) = entries.iter_mut().find(|entry| {
-            matches!(
-                entry.action,
-                AppMenuAction::Close | AppMenuAction::ForceClose
-            )
-        }) else {
-            return false;
-        };
-        let action = if shift_held {
-            AppMenuAction::ForceClose
-        } else {
-            AppMenuAction::Close
-        };
-        let label = if shift_held {
-            if *running_windows == 1 {
-                "Force close"
-            } else {
-                "Force close all windows"
+        for entry in entries {
+            if let AppMenuAction::Close { windows, force } = &mut entry.action {
+                if *force == shift_held {
+                    return false;
+                }
+                *force = shift_held;
+                entry.label = close_label(windows.len(), shift_held);
+                return true;
             }
-        } else if *running_windows == 1 {
-            "Close window"
-        } else {
-            "Close all windows"
-        };
-        if close.action == action && close.label == label {
-            return false;
         }
-        close.action = action;
-        close.label = label;
-        true
+        false
     }
 
     pub const fn picker_style(&self) -> Option<WindowPickerStyle> {

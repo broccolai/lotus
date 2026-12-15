@@ -8,7 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::discovery::visible_window_rect;
-use crate::platform::windows::display::nearest_display_to_point;
+use crate::platform::windows::display::{ScreenArea, nearest_display_to_point};
 use crate::shell_bridge::ShellBridgeLease;
 
 const WINDOW_SETTLE_TIMEOUT: Duration = Duration::from_millis(400);
@@ -46,10 +46,54 @@ pub(super) struct PlacementRequest<'a> {
     pub bridge_setup: Duration,
 }
 
-#[derive(Clone, Copy)]
-struct PositionAttempt {
-    requested: (i32, i32),
-    accepted: bool,
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Target {
+    window: HWND,
+    size: (i32, i32),
+    origin: (i32, i32),
+}
+
+#[derive(Default)]
+struct Settling {
+    target: Option<Target>,
+    stable: u8,
+    pending: Option<Instant>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Action {
+    Observe,
+    Move,
+    Done,
+}
+
+impl Settling {
+    fn observe(&mut self, target: Target, actual: (i32, i32), now: Instant) -> Action {
+        if self.target != Some(target) {
+            *self = Self {
+                target: Some(target),
+                ..Self::default()
+            };
+        }
+        if actual == target.origin {
+            self.pending = None;
+            self.stable = self.stable.saturating_add(1);
+            if self.stable >= REQUIRED_STABLE_SAMPLES {
+                return Action::Done;
+            }
+        } else {
+            self.stable = 0;
+            // SetWindowPos is asynchronous across shell threads. Give the previous
+            // request time to land before asking Windows to move the same window.
+            if self
+                .pending
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(64))
+            {
+                return Action::Move;
+            }
+        }
+        Action::Observe
+    }
 }
 
 pub(super) fn place_flyout(
@@ -60,22 +104,19 @@ pub(super) fn place_flyout(
     mut configure_bridge: impl FnMut(&ShellBridgeLease, i32, i32) -> bool,
 ) -> PlacementOutcome {
     let deadline = Instant::now() + WINDOW_SETTLE_TIMEOUT;
-    let mut previous_size = None;
-    let mut stable_samples = 0;
+    let mut settling = Settling::default();
     let mut bridge_configuration = request.bridge_setup;
     let mut positioning = Duration::ZERO;
     let mut discovery_wait = Duration::ZERO;
     let mut bridge_configured = false;
-    let mut previous_position = None;
     while Instant::now() < deadline {
         if !is_current() {
             return cancelled_outcome(discovery_wait, bridge_configuration, positioning);
         }
-        let Some(window) = find_window() else {
-            discovery_wait = discovery_wait.saturating_add(sleep_for_settle());
-            continue;
-        };
-        let Some(rect) = visible_window_rect(window) else {
+        let Some((window, rect)) = find_window()
+            .and_then(|window| visible_window_rect(window).map(|rect| (window, rect)))
+        else {
+            settling = Settling::default();
             discovery_wait = discovery_wait.saturating_add(sleep_for_settle());
             continue;
         };
@@ -84,6 +125,7 @@ pub(super) fn place_flyout(
             rect.bottom.saturating_sub(rect.top),
         );
         if size.0 <= 0 || size.1 <= 0 {
+            settling = Settling::default();
             discovery_wait = discovery_wait.saturating_add(sleep_for_settle());
             continue;
         }
@@ -106,45 +148,40 @@ pub(super) fn place_flyout(
             bridge_configuration =
                 bridge_configuration.saturating_add(configured.elapsed());
         }
-        let observed_requested_position = previous_position == Some((rect.left, rect.top));
         if !is_current() {
             return cancelled_outcome(discovery_wait, bridge_configuration, positioning);
         }
-        let positioning_started = Instant::now();
-        let attempt = position_window(
-            window,
-            request.screen_x,
-            request.anchor_x,
-            request.anchor_y,
-            size.0,
-            size.1,
-            &mut set_position,
-        );
-        positioning = positioning.saturating_add(positioning_started.elapsed());
-        let placement_attempted =
-            bridge_configured || attempt.is_some_and(|item| item.accepted);
-        previous_position = attempt.map(|item| item.requested);
-        if !(placement_attempted && observed_requested_position) {
-            previous_size = Some(size);
-            stable_samples = 0;
-            discovery_wait = discovery_wait.saturating_add(sleep_for_settle());
-            continue;
-        }
-        if previous_size == Some(size) {
-            stable_samples += 1;
-            if stable_samples >= REQUIRED_STABLE_SAMPLES {
-                return PlacementOutcome {
-                    discovery_wait,
-                    bridge_configuration,
-                    positioning,
-                    timed_out: false,
-                    success: true,
-                };
+        let started = Instant::now();
+        if let Some(origin) = target_origin(request, size) {
+            match settling.observe(
+                Target {
+                    window,
+                    size,
+                    origin,
+                },
+                (rect.left, rect.top),
+                started,
+            ) {
+                Action::Move => {
+                    if set_position(window, origin.0, origin.1) {
+                        settling.pending = Some(started);
+                    }
+                }
+                Action::Done => {
+                    return PlacementOutcome {
+                        discovery_wait,
+                        bridge_configuration,
+                        positioning: positioning.saturating_add(started.elapsed()),
+                        timed_out: false,
+                        success: true,
+                    };
+                }
+                Action::Observe => (),
             }
         } else {
-            previous_size = Some(size);
-            stable_samples = 1;
+            settling = Settling::default();
         }
+        positioning = positioning.saturating_add(started.elapsed());
         discovery_wait = discovery_wait.saturating_add(sleep_for_settle());
     }
     PlacementOutcome {
@@ -176,47 +213,37 @@ fn sleep_for_settle() -> Duration {
     started.elapsed()
 }
 
-fn position_window(
-    window: HWND,
-    screen_x: Option<i32>,
-    anchor_x: i32,
-    anchor_y: i32,
-    width: i32,
-    height: i32,
-    set_position: &mut impl FnMut(HWND, i32, i32) -> bool,
-) -> Option<PositionAttempt> {
-    let display_x = screen_x.unwrap_or(anchor_x);
-    let Ok(display) = nearest_display_to_point(display_x, anchor_y) else {
-        return None;
-    };
+fn target_origin(request: PlacementRequest<'_>, size: (i32, i32)) -> Option<(i32, i32)> {
+    let display = nearest_display_to_point(
+        request.screen_x.unwrap_or(request.anchor_x),
+        request.anchor_y,
+    )
+    .ok()?;
     let dpi = display.dpi().map_or(96, lotus_ui::geometry::DpiScale::dpi);
     let inset = EDGE_INSET_DIP.saturating_mul(i32::try_from(dpi).unwrap_or(96)) / 96;
-    let maximum_x = display.work_area.right.saturating_sub(width);
-    let maximum_y = display.work_area.bottom.saturating_sub(height);
-    let x = screen_x.map_or_else(
-        || {
-            display
-                .work_area
-                .right
-                .saturating_sub(width)
-                .saturating_sub(inset)
-        },
-        |screen_x| screen_x.saturating_sub(width / 2),
-    );
-    let x = x.clamp(
-        display.work_area.left.saturating_add(inset),
-        maximum_x
-            .saturating_sub(inset)
-            .max(display.work_area.left.saturating_add(inset)),
-    );
-    let y = anchor_y
-        .saturating_sub(height)
-        .clamp(display.work_area.top, maximum_y.max(display.work_area.top));
-    let accepted = set_position(window, x, y);
-    Some(PositionAttempt {
-        requested: (x, y),
-        accepted,
-    })
+    Some(fit_to_work_area(
+        display.work_area,
+        size,
+        request.screen_x,
+        request.anchor_y,
+        inset,
+    ))
+}
+
+fn fit_to_work_area(
+    area: ScreenArea,
+    (width, height): (i32, i32),
+    screen_x: Option<i32>,
+    anchor_y: i32,
+    inset: i32,
+) -> (i32, i32) {
+    let margin = inset.min(area.width().saturating_sub(width).max(0) / 2);
+    let right = area.right.saturating_sub(width).saturating_sub(margin);
+    let left = area.left.saturating_add(margin);
+    let x = screen_x
+        .map_or(right, |x| x.saturating_sub(width / 2))
+        .clamp(left, right.max(left));
+    area.clamp_origin_for_size(x, anchor_y.saturating_sub(height), width, height)
 }
 
 pub(super) fn set_window_position(window: HWND, x: i32, y: i32) -> bool {

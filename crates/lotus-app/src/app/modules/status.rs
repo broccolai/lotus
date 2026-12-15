@@ -1,14 +1,19 @@
 use lotus_core::module::ModuleId;
-use lotus_media::MediaHitTarget;
+use lotus_core::settings::DockSettings;
 use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
-use lotus_windows::window::{DockWindow, StatusEvent};
+use lotus_windows::window::{DockWindow, PointerEvent, SignedPoint, StatusEvent};
 
-use super::{ModuleHost, StatusZoneActivation};
+use super::ModuleHost;
 use crate::app::AppError;
 use crate::app::dock::DockRuntime;
-
+use crate::app::status::ZoneAction;
+use crate::app::system_actions::{SystemAction, execute_system_action};
 impl ModuleHost {
+    pub(in crate::app) fn refresh_status(&mut self, settings: &DockSettings) {
+        self.status.refresh(settings);
+    }
+
     pub(in crate::app) fn refresh_media(&mut self, dock_model: &mut DockRuntime) -> bool {
         if self.lifecycle.is_enabled(ModuleId::Media) {
             self.media.refresh(dock_model)
@@ -19,15 +24,6 @@ impl ModuleHost {
 
     pub(in crate::app) fn drain_media(&mut self, dock_model: &mut DockRuntime) -> bool {
         self.media.drain(dock_model)
-    }
-
-    pub(in crate::app) fn activate_media(
-        &mut self,
-        target: MediaHitTarget,
-        dock_model: &mut DockRuntime,
-        owner: WindowHandle,
-    ) {
-        self.media.activate(target, dock_model, owner);
     }
 
     pub(in crate::app) fn set_status_visible(&mut self, visible: bool) {
@@ -60,40 +56,60 @@ impl ModuleHost {
 
     pub(in crate::app) fn drain_status_events_up_to(
         &mut self,
-        limit: usize,
-    ) -> Vec<(usize, StatusEvent)> {
-        self.status.drain_events_up_to(limit)
-    }
-
-    pub(in crate::app) fn has_pending_window_events(&self) -> bool {
-        self.launcher.has_pending_events()
-            || self.context_menu.has_pending_events()
-            || self.status.has_pending_events()
-    }
-
-    pub(in crate::app) fn handle_status_event(
-        &mut self,
-        zone_index: usize,
-        event: StatusEvent,
         dock: &DockWindow,
-        dock_model: &DockRuntime,
+        dock_model: &mut DockRuntime,
         graphics: &mut DeviceState,
-    ) -> Result<Option<StatusZoneActivation>, AppError> {
-        self.status
-            .handle_event(
-                zone_index,
+        limit: usize,
+    ) -> Result<usize, AppError> {
+        let events = self.status.drain_events_up_to(limit);
+        let drained = events.len();
+        for (zone, event) in events {
+            if matches!(
+                event,
+                StatusEvent::Pointer(PointerEvent::LeftButtonPressed { .. })
+            ) {
+                self.hide_launcher();
+            }
+            match self.status.handle_event(
+                zone,
                 event,
                 dock,
                 dock_model.settings(),
                 dock_model.media(),
                 graphics,
-            )
-            .map(|activation| {
-                activation.map(|(action, owner, anchor)| StatusZoneActivation {
-                    action,
+            ) {
+                Ok(Some((action, owner, anchor))) => {
+                    self.activate_zone(action, owner, anchor, dock_model);
+                }
+                Ok(None) => {}
+                Err(error) if error.defer_for_graphics_recovery(graphics) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(drained)
+    }
+
+    pub(in crate::app) fn activate_zone(
+        &mut self,
+        action: ZoneAction,
+        owner: WindowHandle,
+        anchor: Option<SignedPoint>,
+        dock_model: &mut DockRuntime,
+    ) {
+        match action {
+            ZoneAction::Media(target) => {
+                self.media.activate(target, dock_model, owner);
+            }
+            ZoneAction::Status(kind) => {
+                let outcome = execute_system_action(
+                    SystemAction::ActivateStatus { kind, anchor },
                     owner,
-                    anchor,
-                })
-            })
+                );
+                if outcome.advanced_color_changed {
+                    dock_model.advanced_color_changed();
+                    self.status.refresh(dock_model.settings());
+                }
+            }
+        }
     }
 }

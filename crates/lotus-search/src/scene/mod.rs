@@ -188,6 +188,15 @@ impl<Asset> LauncherScene<Asset> {
         &self.results
     }
 
+    /// Hydration changes pixels only. Keep hover, selection, scroll and motion intact.
+    pub fn set_application_icon(&mut self, index: usize, icon: Icon<Asset>) {
+        if let Some(row) = self.results.get_mut(index)
+            && row.kind == LauncherResultKind::Application
+        {
+            row.icon = Some(icon);
+        }
+    }
+
     pub fn is_command_mode(&self) -> bool {
         self.mode == SearchMode::Commands
     }
@@ -214,6 +223,16 @@ impl<Asset> LauncherScene<Asset> {
 
     pub const fn selected(&self) -> Option<usize> {
         self.selected
+    }
+
+    pub fn set_selected(&mut self, selected: Option<usize>) -> bool {
+        let selected = selected.filter(|&index| index < self.results.len());
+        if self.selected == selected {
+            return false;
+        }
+        self.selected = selected;
+        self.hovered = None;
+        true
     }
 
     pub const fn hovered(&self) -> Option<usize> {

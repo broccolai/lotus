@@ -8,7 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW,
     GetWindowRect, HWND_BOTTOM, HWND_TOPMOST, IsWindowVisible, SET_WINDOW_POS_FLAGS,
     SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -201,21 +201,6 @@ impl<State> NativeWindow<State> {
             Activation::KeepInactive => SW_SHOWNOACTIVATE,
         };
         let _ = unsafe { ShowWindow(self.hwnd, command) };
-    }
-
-    pub fn reveal_without_repositioning(&self) -> Result<()> {
-        unsafe {
-            SetWindowPos(
-                self.hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW,
-            )?;
-        }
-        Ok(())
     }
 
     pub(crate) fn present_at_layer(&self, layer: WindowLayer) -> Result<()> {

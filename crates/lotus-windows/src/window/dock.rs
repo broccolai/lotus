@@ -1,6 +1,7 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use lotus_core::fullscreen::ScreenRect;
 use lotus_core::settings::{DockSettings, DockZone};
 use lotus_ui::geometry::{DpiScale, NonZeroPhysicalSize};
 use windows::Win32::Foundation::{E_INVALIDARG, HWND, POINT};
@@ -29,7 +30,6 @@ use crate::platform::windows::native_window::{
 use crate::window::events::SignedPoint;
 use crate::window::procedure::{DockEvent, WindowClass, WindowState};
 use crate::window::search::SearchWindow;
-use crate::window::settings::SettingsWindow;
 use crate::window::status::{DockReplicaWindow, StatusWindow};
 
 const PREVIEW_WIDTH: u32 = 118;
@@ -37,7 +37,9 @@ const PREVIEW_WIDTH: u32 = 118;
 pub struct DockWindow {
     window: NativeWindow<WindowState>,
     class: Rc<WindowClass>,
-    appbar_active: Cell<bool>,
+    reservation: Cell<Option<ScreenArea>>,
+    secondary: RefCell<Vec<(ScreenArea, ScreenRect)>>,
+    reservation_revision: Cell<u64>,
     fullscreen_occluded: Cell<bool>,
     auto_hidden: Cell<bool>,
     auto_hide_progress: Cell<f32>,
@@ -73,7 +75,9 @@ impl DockWindow {
         Ok(Self {
             window,
             class,
-            appbar_active: Cell::new(false),
+            reservation: Cell::new(None),
+            secondary: RefCell::default(),
+            reservation_revision: Cell::new(0),
             fullscreen_occluded: Cell::new(false),
             auto_hidden: Cell::new(false),
             auto_hide_progress: Cell::new(1.0),
@@ -95,7 +99,20 @@ impl DockWindow {
     }
 
     pub fn clear_appbar_ownership(&self) {
-        self.appbar_active.set(false);
+        self.reservation.set(None);
+        self.set_secondary_reservations(Vec::new());
+    }
+
+    pub(crate) fn set_secondary_reservations(&self, areas: Vec<(ScreenArea, ScreenRect)>) {
+        if *self.secondary.borrow() != areas {
+            self.secondary.replace(areas);
+            self.reservation_revision
+                .set(self.reservation_revision.get().wrapping_add(1));
+        }
+    }
+
+    pub fn reservation_revision(&self) -> u64 {
+        self.reservation_revision.get()
     }
 
     pub fn set_visible(&self, visible: bool) -> bool {
@@ -205,17 +222,17 @@ impl DockWindow {
         let height = rect.bottom - rect.top;
         let inset =
             DpiScale::from_system(self.dpi()).physical_i32(settings.screen_edge_inset);
-        let x = zone_x(
-            ScreenArea {
-                left: reserved.left,
-                top: reserved.top,
-                right: reserved.right,
-                bottom: reserved.bottom,
-            },
-            width,
-            settings.dock_zone,
-            inset,
-        );
+        let area = ScreenArea::from(reserved);
+        let x = zone_x(area, width, settings.dock_zone, inset);
+        if self.reservation.get() == Some(area)
+            && self.corner_radius.get() == settings.corner_radius
+            && self.resting_placement.get().is_some_and(|resting| {
+                let pos = resting.placement;
+                (pos.x, pos.y, pos.width, pos.height) == (x, rect.top, width, height)
+            })
+        {
+            return Ok(());
+        }
         self.window
             .state()
             .set_corner_radius(settings.corner_radius);
@@ -231,7 +248,7 @@ impl DockWindow {
             },
             primary_display()?.bounds.bottom,
         )?;
-        self.appbar_active.set(true);
+        self.reservation.set(Some(area));
         Ok(())
     }
 
@@ -261,22 +278,22 @@ impl DockWindow {
             .set_corner_radius(settings.corner_radius);
         self.corner_radius.set(settings.corner_radius);
         let dpi = DpiScale::from_system(self.dpi());
-        let appbar_active = self.appbar_active.get();
+        let display = primary_display()?;
+        let reservation = self.reservation.get();
         let reserved_gutter = dpi.physical_i32(settings.bottom_offset);
-        let bottom_offset = if appbar_active {
+        let bottom_offset = if reservation.is_some() {
             centered_bottom_offset(reserved_gutter)
         } else {
             reserved_gutter
         };
         let (x, y) = normal_position(
-            primary_placement_area(appbar_active)?,
+            reservation.unwrap_or(display.work_area),
             size,
             bottom_offset,
             settings.dock_zone,
             dpi.physical_i32(settings.screen_edge_inset),
         );
 
-        let display = primary_placement_area(appbar_active)?;
         self.place_resting(
             WindowPlacement {
                 x,
@@ -286,7 +303,7 @@ impl DockWindow {
                 activation: Activation::KeepInactive,
                 show: false,
             },
-            display.bottom,
+            display.bounds.bottom,
         )?;
 
         Ok(())
@@ -357,10 +374,6 @@ impl DockWindow {
         SearchWindow::create(Rc::clone(&self.class))
     }
 
-    pub fn create_settings_window(&self) -> Result<SettingsWindow> {
-        SettingsWindow::create(Rc::clone(&self.class), self.hwnd())
-    }
-
     pub fn create_context_menu_window(&self) -> Result<ContextMenuWindow> {
         ContextMenuWindow::create(Rc::clone(&self.class), self.hwnd())
     }
@@ -412,7 +425,13 @@ impl DockWindow {
         settings: &DockSettings,
     ) -> Result<()> {
         let (gap, dpi) = self.resting_bottom_gap()?;
-        window.place_replica(gap, dpi, size, settings)
+        let reserved = self
+            .secondary
+            .borrow()
+            .iter()
+            .find(|(bounds, _)| Some(*bounds) == window.display_bounds())
+            .map(|(_, area)| ScreenArea::from(*area));
+        window.place_replica(gap, dpi, size, settings, reserved)
     }
 
     pub fn place_status_window(
@@ -486,7 +505,7 @@ fn normal_position(
     )
 }
 
-fn zone_x(area: ScreenArea, width: i32, zone: DockZone, edge_inset: i32) -> i32 {
+pub(super) fn zone_x(area: ScreenArea, width: i32, zone: DockZone, edge_inset: i32) -> i32 {
     match zone {
         DockZone::Left => area.left.saturating_add(edge_inset),
         DockZone::Center => area
@@ -496,15 +515,6 @@ fn zone_x(area: ScreenArea, width: i32, zone: DockZone, edge_inset: i32) -> i32 
     }
 }
 
-const fn centered_bottom_offset(reserved_gutter: i32) -> i32 {
+pub(super) const fn centered_bottom_offset(reserved_gutter: i32) -> i32 {
     reserved_gutter.saturating_add(1) / 2
-}
-
-fn primary_placement_area(appbar_active: bool) -> Result<ScreenArea> {
-    let display = primary_display()?;
-    Ok(if appbar_active {
-        display.bounds
-    } else {
-        display.work_area
-    })
 }

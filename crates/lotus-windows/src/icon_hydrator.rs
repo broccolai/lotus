@@ -67,9 +67,9 @@ pub struct SettingsIconRequest {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SettingsIconTarget {
-    Native,
-    Preview { session: u64, row: u64 },
+pub struct SettingsIconTarget {
+    pub session: u64,
+    pub row: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -587,11 +587,8 @@ fn hydrate_settings_icon(
         .as_deref()
         .and_then(|path| custom_images.image(path).ok())
         .or_else(|| source_icon(native_icons, &request.icon_source, request.pixel_size));
-    let icon = match request.target {
-        SettingsIconTarget::Native => icon,
-        SettingsIconTarget::Preview { .. } => icon
-            .and_then(|icon| thumbnail::fit(icon, request.pixel_size, &request.identity)),
-    };
+    let icon =
+        icon.and_then(|icon| thumbnail::fit(icon, request.pixel_size, &request.identity));
     HydratedSettingsIcon {
         target: request.target,
         identity: request.identity.clone(),

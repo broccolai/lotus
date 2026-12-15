@@ -29,8 +29,7 @@ The adopted framework revision is recorded in
 ## building from source
 
 Build the dock, Settings and both shell bridges together with `cargo build --locked --workspace`.
-Keep `lotus-settings.exe` beside `lotus.exe`. If the companion is missing, Lotus opens
-the legacy Settings window.
+Keep `lotus-settings.exe` beside `lotus.exe`. Both are required for setup.
 
 ## uninstall
 

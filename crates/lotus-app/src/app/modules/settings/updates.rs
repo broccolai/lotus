@@ -8,12 +8,28 @@ use lotus_windows::update::{
     is_installed, launch_installer,
 };
 
-use super::preview::SettingsPreview;
+use super::window::SettingsWindow;
 
-#[derive(Default)]
-pub(super) struct PreviewUpdates {
+pub(super) struct SettingsUpdates {
+    allowed: bool,
+    checker: UpdateChecker,
     job: Option<UpdateJob>,
     offer: Option<Offer>,
+}
+
+impl SettingsUpdates {
+    pub(super) fn new(updates_allowed: bool) -> Self {
+        Self {
+            allowed: updates_allowed,
+            checker: UpdateChecker::new(updates_allowed),
+            job: None,
+            offer: None,
+        }
+    }
+
+    pub(super) const fn allowed(&self) -> bool {
+        self.allowed
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -33,23 +49,22 @@ enum Artifact {
     Staged(StagedUpdate),
 }
 
-impl PreviewUpdates {
+impl SettingsUpdates {
     pub(super) fn discard_offer(&mut self) {
         self.offer = None;
     }
 
     pub(super) fn handle_action(
         &mut self,
-        checker: &UpdateChecker,
-        preview: &SettingsPreview,
+        window: &SettingsWindow,
         action: UpdateAction,
         channel: UpdateChannel,
         mode: StartupMode,
     ) {
-        let Some((session, replies)) = preview.update_target() else {
+        let Some((session, replies)) = window.update_target() else {
             return;
         };
-        if let Err(issue) = self.run_action(checker, session, channel, mode, action) {
+        if let Err(issue) = self.run_action(session, channel, mode, action) {
             let _ = replies.try_send(Reply::Update(Err(issue)));
         } else if action == UpdateAction::Install {
             let _ = replies.try_send(Reply::Update(Ok(UpdateOutcome::Installing)));
@@ -59,7 +74,6 @@ impl PreviewUpdates {
 
     fn run_action(
         &mut self,
-        checker: &UpdateChecker,
         session: u64,
         channel: UpdateChannel,
         mode: StartupMode,
@@ -73,11 +87,11 @@ impl PreviewUpdates {
         }
         if action == UpdateAction::Check {
             let installed = is_installed().map_err(|error| {
-                record_error("settings.preview_update_identity", &error);
+                record_error("settings.update_identity", &error);
                 UpdateIssue::CheckFailed
             })?;
             start(
-                checker.start_check(env!("CARGO_PKG_VERSION"), channel),
+                self.checker.start_check(env!("CARGO_PKG_VERSION"), channel),
                 UpdateIssue::CheckFailed,
             )?;
             self.discard_offer();
@@ -98,7 +112,7 @@ impl PreviewUpdates {
         match (action, &offer.artifact) {
             (UpdateAction::Download, Artifact::Release(release)) => {
                 start(
-                    checker.start_download(release.clone()),
+                    self.checker.start_download(release.clone()),
                     UpdateIssue::DownloadFailed,
                 )?;
                 self.job = Some(offer.source);
@@ -107,7 +121,7 @@ impl PreviewUpdates {
                 let launched = launch_installer(staged, mode);
                 self.discard_offer();
                 launched.map_err(|error| {
-                    record_error("settings.preview_update_install", &error);
+                    record_error("settings.update_install", &error);
                     UpdateIssue::InstallFailed
                 })?;
             }
@@ -117,21 +131,16 @@ impl PreviewUpdates {
     }
 
     // The worker keeps its lease until drain, so at most one result has an owner.
-    pub(super) fn route_result(
-        &mut self,
-        preview: &SettingsPreview,
-        result: UpdateResult,
-    ) -> Option<UpdateResult> {
-        let Some(job) = self.job.take() else {
-            return Some(result);
-        };
-        if let Some((session, replies)) = preview.update_target()
+    pub(super) fn drain_results(&mut self, window: &SettingsWindow) {
+        let result = self.checker.drain().last();
+        if let Some(result) = result
+            && let Some(job) = self.job.take()
+            && let Some((session, replies)) = window.update_target()
             && session == job.session
         {
             let reply = self.finish(job, result);
             let _ = replies.try_send(Reply::Update(reply));
         }
-        None
     }
 
     fn finish(
@@ -163,11 +172,11 @@ impl PreviewUpdates {
                 })
             }
             UpdateResult::Checked(Err(error)) => {
-                record_error("settings.preview_update_check", &error);
+                record_error("settings.update_check", &error);
                 Err(UpdateIssue::CheckFailed)
             }
             UpdateResult::Staged(Err(error)) => {
-                record_error("settings.preview_update_download", &error);
+                record_error("settings.update_download", &error);
                 Err(UpdateIssue::DownloadFailed)
             }
         }
@@ -192,7 +201,7 @@ fn start(
         Ok(true) => Ok(()),
         Ok(false) => Err(UpdateIssue::Busy),
         Err(error) => {
-            record_error("settings.preview_update_start", &error);
+            record_error("settings.update_start", &error);
             Err(issue)
         }
     }

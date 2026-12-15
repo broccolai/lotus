@@ -1,7 +1,7 @@
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL,
@@ -9,9 +9,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::{
     ContextMenuEvent, CursorMove, DismissReason, SEARCH_OUTSIDE_CLICK_MESSAGE, SearchEdit,
-    SearchEvent, SelectionDirection, SettingsEvent, SettingsKey, WindowKind,
-    is_context_menu_window, is_search_window, is_settings_window, low_word, push_event,
-    request_dismiss, with_window_state,
+    SearchEvent, SelectionDirection, is_context_menu_window, is_search_window, low_word,
+    push_event, request_dismiss, with_window_state,
 };
 use crate::platform::windows::interaction::{
     OutsideClickObserver, claim_keyboard_focus, key_is_pressed,
@@ -42,13 +41,10 @@ pub(super) fn dispatch(
         WM_KEYDOWN if is_search_window(hwnd) => {
             Some(dispatch_search_key(hwnd, message, wparam, lparam))
         }
-        WM_KEYDOWN if is_settings_window(hwnd) => {
-            Some(dispatch_settings_key(hwnd, message, wparam, lparam))
-        }
         WM_KEYDOWN | WM_KEYUP if is_context_menu_window(hwnd) => {
             Some(dispatch_context_menu_key(hwnd, message, wparam, lparam))
         }
-        WM_CHAR if is_search_window(hwnd) || is_settings_window(hwnd) => {
+        WM_CHAR if is_search_window(hwnd) => {
             push_text_unit(hwnd, wparam);
             Some(LRESULT(0))
         }
@@ -67,16 +63,6 @@ fn dispatch_wheel(hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
     if is_context_menu_window(hwnd) {
         if let Some(direction) = direction {
             push_event(hwnd, ContextMenuEvent::Scroll(direction));
-        }
-        return Some(LRESULT(0));
-    }
-    if is_settings_window(hwnd) {
-        if let Some(direction) = direction {
-            let direction = match direction {
-                SelectionDirection::Previous => -1,
-                SelectionDirection::Next => 1,
-            };
-            push_event(hwnd, SettingsEvent::Scroll { direction });
         }
         return Some(LRESULT(0));
     }
@@ -122,20 +108,6 @@ fn dispatch_search_key(
     }
     if let Some(event) = search_key_event(wparam) {
         push_event(hwnd, event);
-        LRESULT(0)
-    } else {
-        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-    }
-}
-
-fn dispatch_settings_key(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if let Some(key) = settings_key(wparam) {
-        push_event(hwnd, SettingsEvent::KeyPressed(key));
         LRESULT(0)
     } else {
         unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
@@ -218,40 +190,6 @@ fn search_key_event_for(key: u16, control_pressed: bool) -> Option<SearchEvent> 
     }
 }
 
-fn settings_key(wparam: WPARAM) -> Option<SettingsKey> {
-    settings_key_for(
-        u16::try_from(wparam.0).ok()?,
-        key_is_pressed(VK_CONTROL),
-        key_is_pressed(VK_SHIFT),
-    )
-}
-fn settings_key_for(
-    key: u16,
-    control_pressed: bool,
-    shift_pressed: bool,
-) -> Option<SettingsKey> {
-    if control_pressed && key == 0x53 {
-        return Some(SettingsKey::Save);
-    }
-    if control_pressed && key == 0x56 {
-        return Some(SettingsKey::Paste);
-    }
-    match key {
-        key if key == VK_ESCAPE.0 => Some(SettingsKey::Escape),
-        key if key == VK_BACK.0 => Some(SettingsKey::Backspace),
-        key if key == VK_RETURN.0 => Some(SettingsKey::Enter),
-        key if key == VK_TAB.0 => Some(SettingsKey::Tab {
-            reverse: shift_pressed,
-        }),
-        key if key == VK_LEFT.0 => Some(SettingsKey::Left),
-        key if key == VK_RIGHT.0 => Some(SettingsKey::Right),
-        key if key == VK_UP.0 => Some(SettingsKey::Up),
-        key if key == VK_DOWN.0 => Some(SettingsKey::Down),
-        key if key == VK_SPACE.0 => Some(SettingsKey::Space),
-        _ => None,
-    }
-}
-
 fn push_text_unit(hwnd: HWND, wparam: WPARAM) {
     let Ok(unit) = u16::try_from(wparam.0) else {
         return;
@@ -259,13 +197,7 @@ fn push_text_unit(hwnd: HWND, wparam: WPARAM) {
     with_window_state(hwnd, |state| {
         let character = state.text_input.borrow_mut().push(unit);
         if let Some(character) = character {
-            match state.kind() {
-                WindowKind::Search => state.push_event(SearchEvent::TextInput(character)),
-                WindowKind::Settings => {
-                    state.push_event(SettingsEvent::TextInput(character));
-                }
-                _ => {}
-            }
+            state.push_event(SearchEvent::TextInput(character));
         }
     });
 }

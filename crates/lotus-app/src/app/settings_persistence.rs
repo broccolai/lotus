@@ -5,59 +5,69 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use lotus_core::settings::{DockSettings, SettingsReset, SettingsStore};
-use lotus_settings::scene::SettingsSubmission;
 use lotus_settings_protocol::SetupMode;
 use lotus_windows::interaction::UiThreadWake;
 
 use crate::app::AppError;
-use crate::app::settings::PreviewReplies;
+use crate::app::modules::settings::SettingsReplies;
 
 #[derive(Clone, Debug)]
 pub(super) enum SettingsSaveReason {
     Apply {
-        onboarding: bool,
-        submitted: Box<SettingsSubmission>,
-    },
-    PreviewSettings {
         generation: u64,
-        replies: PreviewReplies,
+        replies: SettingsReplies,
     },
-    PreviewSetup {
+    Setup {
         generation: u64,
         mode: SetupMode,
-        replies: PreviewReplies,
+        replies: SettingsReplies,
     },
     Reorder,
     Pin,
 }
 
-#[derive(Clone, Debug)]
-pub(super) enum PersistenceOperation {
+enum Write {
     Save {
         reason: SettingsSaveReason,
         settings: Box<DockSettings>,
     },
-    Reset(SettingsResetOrigin),
+    Reset(SettingsReplies),
 }
 
-#[derive(Clone, Debug)]
-pub(super) enum SettingsResetOrigin {
-    Native,
-    Preview(PreviewReplies),
+pub(super) enum PersistenceCompletion {
+    Saved {
+        reason: SettingsSaveReason,
+        settings: Box<DockSettings>,
+    },
+    SaveFailed {
+        reason: SettingsSaveReason,
+        error: String,
+    },
+    Reset {
+        replies: SettingsReplies,
+        result: Result<Box<SettingsReset>, String>,
+    },
 }
 
-#[derive(Debug)]
-pub(super) enum PersistenceOutcome {
-    Saved,
-    Reset(Box<SettingsReset>),
-    Failed(String),
-}
-
-#[derive(Debug)]
-pub(super) struct PersistenceCompletion {
-    pub(super) operation_id: u64,
-    pub(super) operation: PersistenceOperation,
-    pub(super) outcome: PersistenceOutcome,
+impl Write {
+    fn execute(self, store: &SettingsStore) -> PersistenceCompletion {
+        match self {
+            Self::Save { reason, settings } => match store.save(&settings) {
+                Ok(()) => PersistenceCompletion::Saved { reason, settings },
+                Err(error) => PersistenceCompletion::SaveFailed {
+                    reason,
+                    error: error.to_string(),
+                },
+            },
+            Self::Reset(replies) => PersistenceCompletion::Reset {
+                replies,
+                result: store
+                    .reset()
+                    .map(Box::new)
+                    .map_err(|error| error.to_string()),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,32 +92,19 @@ impl PersistenceRequestError {
 }
 
 enum WorkerCommand {
-    Save {
-        id: u64,
-        settings: Box<DockSettings>,
-    },
-    Reset {
-        id: u64,
-    },
-    Shutdown {
-        acknowledgement: Sender<()>,
-    },
+    Write { id: u64, operation: Write },
+    Shutdown { acknowledgement: Sender<()> },
 }
 
 struct WorkerCompletion {
     id: u64,
-    outcome: PersistenceOutcome,
-}
-
-struct PendingOperation {
-    id: u64,
-    operation: PersistenceOperation,
+    outcome: PersistenceCompletion,
 }
 
 #[derive(Default)]
 struct Coordinator {
     next_id: u64,
-    pending: Option<PendingOperation>,
+    pending: Option<u64>,
     reset_committed: bool,
 }
 
@@ -159,7 +156,7 @@ impl SettingsPersistence {
         reason: SettingsSaveReason,
         settings: DockSettings,
     ) -> Result<(), PersistenceRequestError> {
-        self.request(PersistenceOperation::Save {
+        self.request(Write::Save {
             reason,
             settings: Box::new(settings),
         })
@@ -167,9 +164,9 @@ impl SettingsPersistence {
 
     pub(super) fn request_reset(
         &self,
-        origin: SettingsResetOrigin,
+        origin: SettingsReplies,
     ) -> Result<(), PersistenceRequestError> {
-        self.request(PersistenceOperation::Reset(origin))
+        self.request(Write::Reset(origin))
     }
 
     pub(super) fn restart_required(&self) -> bool {
@@ -193,22 +190,25 @@ impl SettingsPersistence {
             .coordinator
             .lock()
             .expect("settings persistence coordinator poisoned");
-        let pending = coordinator.pending.take()?;
-        if pending.id != completion.id {
+        if coordinator.pending != Some(completion.id) {
             lotus_windows::diagnostics::record_message(
                 "settings.persistence_completion_mismatch",
                 "discarded an out-of-order settings persistence completion",
             );
             return None;
         }
-        if matches!(completion.outcome, PersistenceOutcome::Reset(_)) {
+        coordinator.pending = None;
+        if matches!(
+            completion.outcome,
+            PersistenceCompletion::Reset { result: Ok(_), .. }
+        ) {
             coordinator.reset_committed = true;
         }
-        Some(PersistenceCompletion {
-            operation_id: completion.id,
-            operation: pending.operation,
-            outcome: completion.outcome,
-        })
+        lotus_windows::diagnostics::record_diagnostic(
+            "settings.persistence_completion",
+            &format!("operation_id={}", completion.id),
+        );
+        Some(completion.outcome)
     }
 
     pub(super) fn export(
@@ -228,10 +228,7 @@ impl SettingsPersistence {
         Ok(())
     }
 
-    fn request(
-        &self,
-        operation: PersistenceOperation,
-    ) -> Result<(), PersistenceRequestError> {
+    fn request(&self, operation: Write) -> Result<(), PersistenceRequestError> {
         let mut coordinator = self
             .coordinator
             .lock()
@@ -248,13 +245,7 @@ impl SettingsPersistence {
         }
         coordinator.next_id = coordinator.next_id.wrapping_add(1);
         let id = coordinator.next_id;
-        let command = match &operation {
-            PersistenceOperation::Save { settings, .. } => WorkerCommand::Save {
-                id,
-                settings: settings.clone(),
-            },
-            PersistenceOperation::Reset(_) => WorkerCommand::Reset { id },
-        };
+        let command = WorkerCommand::Write { id, operation };
         if self.commands.send(command).is_err() {
             lotus_windows::diagnostics::record_message(
                 "settings.persistence_worker_unavailable",
@@ -262,7 +253,7 @@ impl SettingsPersistence {
             );
             return Err(PersistenceRequestError::Unavailable);
         }
-        coordinator.pending = Some(PendingOperation { id, operation });
+        coordinator.pending = Some(id);
         Ok(())
     }
 }
@@ -334,27 +325,11 @@ fn run_worker(
     wake: UiThreadWake,
 ) {
     while let Ok(command) = commands.recv() {
-        if let WorkerCommand::Shutdown { acknowledgement } = command {
-            let _sent = acknowledgement.send(());
-            return;
-        }
         let (id, outcome) = match command {
-            WorkerCommand::Save { id, settings } => (
-                id,
-                store.save(&settings).map_or_else(
-                    |error| PersistenceOutcome::Failed(error.to_string()),
-                    |()| PersistenceOutcome::Saved,
-                ),
-            ),
-            WorkerCommand::Reset { id } => (
-                id,
-                store.reset().map_or_else(
-                    |error| PersistenceOutcome::Failed(error.to_string()),
-                    |reset| PersistenceOutcome::Reset(Box::new(reset)),
-                ),
-            ),
-            WorkerCommand::Shutdown { .. } => {
-                unreachable!("shutdown handled before persistence")
+            WorkerCommand::Write { id, operation } => (id, operation.execute(store)),
+            WorkerCommand::Shutdown { acknowledgement } => {
+                let _sent = acknowledgement.send(());
+                return;
             }
         };
         if completions.send(WorkerCompletion { id, outcome }).is_err() {

@@ -16,10 +16,9 @@ use lotus_core::notification::NotificationSource;
 use lotus_core::settings::DockSettings;
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
 use lotus_dock::interaction::DockInteraction;
-use lotus_dock::model::{DockModel, DockReorderRequest, SettingsImpact};
+use lotus_dock::model::{DockModel, DockReorder, DockReorderRequest, SettingsImpact};
 use lotus_dock::scene::DockPresenter;
 use lotus_media::{MediaSessionId, MediaSnapshot};
-use lotus_settings::appearance::theme_for;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_windows::WindowHandle;
 use lotus_windows::icon_hydrator::{DockIconClient, HydratedDockIcon};
@@ -34,6 +33,7 @@ use crate::app::applications::ApplicationView;
 use crate::app::monitors::{
     MonitorPresentationInput, MonitorReplicaInput, MonitorReplicaTarget,
 };
+use crate::app::theme::theme_for;
 use crate::app::visuals::{
     DockIcon, DockItem as SceneDockItem, DockMetrics, DockScene, MediaItem,
 };
@@ -142,7 +142,7 @@ impl DockRuntime {
         self.request_native_window_icons();
     }
 
-    pub(in crate::app) fn registered_application_for_item(
+    fn registered_application_for_item(
         &self,
         item: &DockItem,
     ) -> Option<lotus_core::application::RegisteredApplication> {
@@ -154,7 +154,7 @@ impl DockRuntime {
     }
 
     fn projected_items(&self, windows: &[WindowInfo]) -> Vec<DockItem> {
-        self.projected_items_for(self.model.settings(), windows)
+        self.projected_items_for(self.model.projection_settings(), windows)
     }
 
     fn projected_items_for(
@@ -321,15 +321,29 @@ impl DockRuntime {
     }
 
     pub(in crate::app) fn prepare_reorder(
-        &mut self,
+        &self,
         request: &DockReorderRequest,
-    ) -> Option<DockSettings> {
-        let Some(reorder) = self.model.prepare_reorder(request) else {
-            self.refresh_scene_items();
-            return None;
-        };
-        Some(reorder.settings().clone())
+    ) -> Option<DockReorder> {
+        self.model.prepare_reorder(request)
     }
+
+    pub(in crate::app) fn preview_reorder(&mut self, reorder: DockReorder) {
+        self.model.preview_reorder(reorder);
+        self.invalidate_interaction();
+        self.refresh_scene_items();
+    }
+
+    pub(in crate::app) fn confirm_reorder(&mut self) {
+        // The scene already has the right order. Keep icons, hover, and any
+        // windows that appeared during the write instead of rebuilding them.
+        self.model.confirm_reorder();
+    }
+
+    pub(in crate::app) fn rollback_reorder(&mut self, windows: &[WindowInfo]) {
+        self.model.discard_reorder();
+        self.rebuild(windows, self.applications.clone());
+    }
+
     pub(super) const fn scene(&self) -> &DockScene {
         &self.scene
     }

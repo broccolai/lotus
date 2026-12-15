@@ -1,12 +1,15 @@
 use lotus_core::module::ModuleId;
+use lotus_search::command::CommandId;
+use lotus_windows::clipboard::{read_text, write_text};
+use lotus_windows::dialog::show_error;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::DockWindow;
 
 use super::ModuleHost;
 use crate::app::AppError;
-use crate::app::context_menu::PopupOwner;
 use crate::app::dock::DockRuntime;
-use crate::app::launcher::LauncherEventOutcome;
+use crate::app::launcher::{LauncherEventOutcome, LauncherSubmission};
+use crate::app::system_actions::{Confirmation, SystemAction, execute_system_action};
 
 impl ModuleHost {
     pub(in crate::app) fn toggle_launcher(
@@ -24,17 +27,34 @@ impl ModuleHost {
             return Ok(());
         }
 
-        self.applications.refresh_launcher_catalog_if_stale();
-        let catalog = self.applications.prepare_launcher_catalog(
-            dock_model.items(),
-            &dock_model.settings().hidden_executables,
-        );
+        self.open_launcher(dock, dock_model, graphics)
+    }
 
-        self.launcher.open(dock, dock_model, catalog, graphics)
+    pub(super) fn open_launcher(
+        &mut self,
+        dock: &DockWindow,
+        dock_model: &DockRuntime,
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
+        self.applications.refresh_launcher_catalog_if_stale();
+        let catalog = self.applications.launcher_catalog(dock_model);
+
+        self.launcher
+            .open(dock, catalog, graphics)
+            .inspect_err(|error| {
+                error.mark_graphics_lost(graphics);
+                self.abandon_launcher();
+            })
+    }
+
+    pub(super) fn abandon_launcher(&mut self) {
+        self.lifecycle.input.lose_search();
+        self.hide_launcher();
+        self.launcher.discard_surface();
     }
 
     pub(in crate::app) fn hide_launcher(&mut self) {
-        self.context_menu.close_if_owned_by(PopupOwner::Search);
+        self.context_menu.close_search_popup();
         self.launcher.hide();
     }
 
@@ -46,41 +66,53 @@ impl ModuleHost {
         self.launcher.advance_animation();
     }
 
-    pub(in crate::app) fn invalidate_launcher_surface(&mut self) {
-        self.launcher.invalidate();
-    }
-
     pub(in crate::app) fn drain_launcher_events_up_to(
         &mut self,
+        dock: &DockWindow,
+        dock_model: &DockRuntime,
+        graphics: &mut DeviceState,
         limit: usize,
-    ) -> Vec<lotus_windows::window::SearchEvent> {
-        self.launcher.drain_events_up_to(limit)
+    ) -> Result<usize, AppError> {
+        let events = self.launcher.drain_events_up_to(limit);
+        let drained = events.drained_count();
+        for event in events {
+            if let Err(error) =
+                self.dispatch_launcher_event(event, dock, dock_model, graphics)
+                && !error.defer_for_graphics_recovery(graphics)
+            {
+                return Err(error);
+            }
+        }
+        Ok(drained)
     }
 
-    pub(in crate::app) fn handle_launcher_event(
+    fn dispatch_launcher_event(
         &mut self,
         event: lotus_windows::window::SearchEvent,
         dock: &DockWindow,
-        graphics: &mut DeviceState,
         dock_model: &DockRuntime,
-    ) -> Result<LauncherEventOutcome, AppError> {
-        let was_visible = self.launcher.is_visible();
-        let outcome = self
-            .launcher
-            .handle_event(event, dock, graphics, dock_model)?;
-        if was_visible && !self.launcher.is_visible() {
-            self.context_menu.close_if_owned_by(PopupOwner::Search);
-        }
-        Ok(outcome)
-    }
-
-    pub(in crate::app) fn paste_into_launcher(
-        &mut self,
-        text: &str,
-        dock: &DockWindow,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        self.launcher.paste(text, dock, graphics)
+        let was_visible = self.launcher.is_visible();
+        let outcome = self.launcher.handle_event(event, dock, graphics);
+        if was_visible && !self.launcher.is_visible() {
+            self.context_menu.close_search_popup();
+        }
+        match outcome? {
+            LauncherEventOutcome::None => {}
+            LauncherEventOutcome::PasteRequested => {
+                if let Ok(text) = read_text() {
+                    self.launcher.paste(&text, dock, graphics)?;
+                }
+            }
+            LauncherEventOutcome::Submission(submission) => {
+                self.execute_search_submission(submission, dock, dock_model);
+            }
+            LauncherEventOutcome::OpenFileLocation { anchor, path } => {
+                self.open_search_file_location_menu(anchor, path, graphics)?;
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::app) fn record_successful_launcher_launch(
@@ -90,21 +122,64 @@ impl ModuleHost {
         self.launcher.record_successful_launch(entry);
     }
 
-    pub(in crate::app) fn dismiss_popups_for_activation(&mut self) {
-        self.hide_launcher();
+    fn execute_search_submission(
+        &mut self,
+        submission: LauncherSubmission,
+        dock: &DockWindow,
+        dock_model: &DockRuntime,
+    ) {
+        match submission {
+            LauncherSubmission::Command(command) => {
+                self.execute_search_command(command, dock, dock_model);
+            }
+            LauncherSubmission::Calculation(value) => {
+                if let Err(error) = write_text(dock.handle(), &value) {
+                    show_error(
+                        dock.handle(),
+                        "Lotus Calculator",
+                        &format!("Lotus could not copy the result.\n\n{error}"),
+                    );
+                }
+            }
+            LauncherSubmission::Application(entry) => {
+                let name = entry.name.clone();
+                if let Err(error) = crate::app::shell_launch::launch_search(entry) {
+                    show_error(
+                        dock.handle(),
+                        "Lotus Search",
+                        &format!("Lotus could not open {name}.\n\n{error}"),
+                    );
+                }
+            }
+        }
     }
 
-    pub(in crate::app) fn hide_launcher_on_status_press(
+    fn execute_search_command(
         &mut self,
-        event: &lotus_windows::window::StatusEvent,
+        command: CommandId,
+        dock: &DockWindow,
+        dock_model: &DockRuntime,
     ) {
-        if matches!(
-            event,
-            lotus_windows::window::StatusEvent::Pointer(
-                lotus_windows::window::PointerEvent::LeftButtonPressed { .. }
-            )
-        ) {
-            self.hide_launcher();
-        }
+        let action = match command {
+            CommandId::OpenSettings => {
+                self.open_settings(dock_model);
+                return;
+            }
+            CommandId::OpenVolumeMixer => SystemAction::OpenVolumeMixer,
+            CommandId::OpenNotificationArea => {
+                SystemAction::OpenNotificationArea { anchor: None }
+            }
+            CommandId::ShowDesktop => SystemAction::ShowDesktop,
+            CommandId::LockComputer => SystemAction::LockComputer,
+            CommandId::RestartComputer => SystemAction::RestartComputer {
+                confirmation: Confirmation::Required,
+            },
+            CommandId::ShutDownComputer => SystemAction::ShutDownComputer {
+                confirmation: Confirmation::Required,
+            },
+            CommandId::QuitLotus => SystemAction::QuitLotus,
+        };
+
+        execute_system_action(action, dock.handle());
     }
 }

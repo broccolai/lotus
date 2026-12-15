@@ -55,6 +55,7 @@ impl SettingsImpact {
 
 pub struct DockModel {
     settings: DockSettings,
+    pending_reorder: Option<DockSettings>,
     items: Vec<DockItem>,
 }
 
@@ -107,7 +108,11 @@ pub struct PinLaunch {
 
 impl DockModel {
     pub const fn new(settings: DockSettings, items: Vec<DockItem>) -> Self {
-        Self { settings, items }
+        Self {
+            settings,
+            items,
+            pending_reorder: None,
+        }
     }
 
     pub const fn settings(&self) -> &DockSettings {
@@ -248,13 +253,25 @@ impl DockModel {
         Some(settings)
     }
 
-    pub fn commit_settings_only(&mut self, settings: DockSettings) {
-        self.settings = settings;
+    /// Window events during a save must use the visible order without exposing
+    /// uncommitted preferences to other settings consumers.
+    pub fn projection_settings(&self) -> &DockSettings {
+        self.pending_reorder.as_ref().unwrap_or(&self.settings)
     }
 
-    pub fn commit_reorder(&mut self, reorder: DockReorder) {
-        self.settings = reorder.settings;
+    pub fn preview_reorder(&mut self, reorder: DockReorder) {
         self.items = reorder.items;
+        self.pending_reorder = Some(reorder.settings);
+    }
+
+    pub fn confirm_reorder(&mut self) {
+        if let Some(settings) = self.pending_reorder.take() {
+            self.settings.item_order = settings.item_order;
+        }
+    }
+
+    pub fn discard_reorder(&mut self) {
+        self.pending_reorder = None;
     }
 }
 

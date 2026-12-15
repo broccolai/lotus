@@ -16,9 +16,15 @@ pub enum SearchMode {
     Calculator,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CatalogRevision {
+    pub generation: u64,
+    pub projection: u64,
+}
+
 pub struct SearchController {
     model: LauncherModel,
-    catalog_generation: u64,
+    catalog_revision: Option<CatalogRevision>,
     command_results: Vec<CommandEntry>,
     command_selected: Option<usize>,
     command_visible_start: usize,
@@ -30,7 +36,7 @@ impl SearchController {
     pub fn new(result_limit: usize, usage: SearchUsage) -> Self {
         Self {
             model: LauncherModel::with_usage(result_limit, usage),
-            catalog_generation: 0,
+            catalog_revision: None,
             command_results: Vec::new(),
             command_selected: None,
             command_visible_start: 0,
@@ -39,27 +45,36 @@ impl SearchController {
         }
     }
 
-    pub fn begin(&mut self, generation: Option<u64>, catalog: SearchCatalog) {
-        self.catalog_generation = generation.unwrap_or_default();
-        self.model.reset(catalog);
+    /// Opening an unchanged catalog resets the query without rebuilding the index.
+    pub fn begin(
+        &mut self,
+        revision: CatalogRevision,
+        compose: impl FnOnce() -> SearchCatalog,
+    ) {
+        if self.catalog_revision == Some(revision) {
+            self.model.reset_query();
+        } else {
+            self.model.reset(compose());
+            self.catalog_revision = Some(revision);
+        }
         self.refresh_special_results();
     }
 
-    pub fn restart(&mut self) {
-        self.model.reset_query();
-        self.refresh_special_results();
-    }
-
-    pub fn catalog_generation(&self) -> Option<u64> {
-        (self.catalog_generation != 0).then_some(self.catalog_generation)
-    }
-
-    pub fn refresh_catalog(&mut self, generation: u64, catalog: SearchCatalog) -> bool {
-        if generation <= self.catalog_generation {
+    /// Background discovery preserves the active query and the selected launch target.
+    pub fn refresh_catalog(
+        &mut self,
+        revision: CatalogRevision,
+        compose: impl FnOnce() -> SearchCatalog,
+    ) -> bool {
+        if revision.generation == 0
+            || self.catalog_revision.is_some_and(|current| {
+                current == revision || current.generation > revision.generation
+            })
+        {
             return false;
         }
-        self.catalog_generation = generation;
-        self.model.replace_catalog(catalog);
+        self.model.replace_catalog(compose());
+        self.catalog_revision = Some(revision);
         true
     }
 
@@ -138,7 +153,7 @@ impl SearchController {
         }
     }
 
-    pub fn results(&self) -> &[ApplicationEntry] {
+    pub fn results(&self) -> impl ExactSizeIterator<Item = &ApplicationEntry> + Clone {
         self.model.results()
     }
 

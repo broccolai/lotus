@@ -7,7 +7,6 @@ use lotus_core::dock::DockItem;
 use lotus_core::settings::{
     ApplicationIconOverride, DockSettings, merge_application_icon_overrides,
 };
-use lotus_settings::scene::SettingsApplicationRecord;
 use lotus_settings_protocol::{
     APP_QUERY_LIMIT, APP_THUMBNAIL_SIDE, AppIssue, AppPage, AppRequest, AppRow,
     AppThumbnails, Reply,
@@ -20,15 +19,17 @@ use lotus_windows::icon_hydrator::{
 use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 
 use self::thumbnails::ThumbnailBatch;
-use super::applications::{application_icon_source, application_records};
+use super::applications::{
+    SettingsApplicationRecord, application_icon_source, application_records,
+};
 use super::pickers::pick_application_icon;
-use super::preview::PreviewReplies;
+use super::window::SettingsReplies;
 
 const PAGE_SIZE: usize = 8;
 const NAME_LIMIT: usize = 80;
 
 #[derive(Default)]
-pub(super) struct PreviewApps {
+pub(super) struct AppDraft {
     baseline: Vec<ApplicationIconOverride>,
     draft: Vec<ApplicationIconOverride>,
     rows: Vec<(u64, SettingsApplicationRecord)>,
@@ -40,7 +41,7 @@ pub(super) struct PreviewApps {
     thumbnails: ThumbnailBatch,
 }
 
-impl PreviewApps {
+impl AppDraft {
     pub(super) fn request(
         &mut self,
         request: AppRequest,
@@ -89,7 +90,7 @@ impl PreviewApps {
     pub(super) fn reveal(
         &mut self,
         record: &SettingsApplicationRecord,
-        replies: &PreviewReplies,
+        replies: &SettingsReplies,
     ) -> bool {
         let key = self.next_key + 1;
         match replies.try_send(Reply::OpenApp(key)) {
@@ -143,7 +144,7 @@ impl PreviewApps {
                 }
                 self.thumbnails.expect(*key);
                 Some(SettingsIconRequest {
-                    target: SettingsIconTarget::Preview { session, row: *key },
+                    target: SettingsIconTarget { session, row: *key },
                     identity: record.id.clone(),
                     icon_source: source.unwrap_or_default().into(),
                     custom_image_path: custom.map(|entry| (&entry.image_path).into()),
@@ -201,7 +202,7 @@ impl PreviewApps {
         let record = self.record(key)?;
         let owner = foreground_owner(child).ok_or(AppIssue::PickerUnavailable)?;
         let picked = pick_application_icon(record, owner, directory).map_err(|error| {
-            record_message("settings.preview_app_icon", &error);
+            record_message("settings.app_icon", &error);
             AppIssue::ImportFailed
         })?;
         if let Some(override_) = picked {

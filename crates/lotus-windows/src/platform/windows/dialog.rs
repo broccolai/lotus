@@ -1,7 +1,6 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
-    MB_YESNO, MessageBoxW,
+    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
 };
 use windows::core::HSTRING;
 
@@ -15,19 +14,6 @@ pub fn show_error(owner: WindowHandle, title: &str, message: &str) {
 pub fn show_unowned_error(title: &str, message: &str) {
     diagnostics::record_message(title, message);
     show_error_for(HWND::default(), title, message);
-}
-
-pub fn show_information(owner: WindowHandle, title: &str, message: &str) {
-    let title = HSTRING::from(title);
-    let message = HSTRING::from(message);
-    unsafe {
-        let _ = MessageBoxW(
-            Some(owner.raw()),
-            &message,
-            &title,
-            MB_OK | MB_ICONINFORMATION,
-        );
-    }
 }
 
 fn show_error_for(owner: HWND, title: &str, message: &str) {
@@ -44,21 +30,6 @@ pub fn confirm_shutdown(owner: WindowHandle) -> bool {
 
 pub fn confirm_restart(owner: WindowHandle) -> bool {
     confirm_power_action(owner, "Restart this PC now?")
-}
-
-pub fn confirm_reset_settings(owner: WindowHandle) -> bool {
-    let title = HSTRING::from("Reset Lotus safely");
-    let message = HSTRING::from(
-        "Reset Lotus to its default settings?\n\nUnsaved changes will be discarded. Your custom assets will remain on this PC.",
-    );
-    unsafe {
-        MessageBoxW(
-            Some(owner.raw()),
-            &message,
-            &title,
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-        ) == IDYES
-    }
 }
 
 fn confirm_power_action(owner: WindowHandle, message: &str) -> bool {

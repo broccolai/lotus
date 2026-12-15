@@ -1359,7 +1359,6 @@ dependencies = [
  "lotus-dock",
  "lotus-media",
  "lotus-search",
- "lotus-settings",
  "lotus-settings-protocol",
  "lotus-switcher",
  "lotus-ui",
@@ -1475,14 +1474,6 @@ name = "lotus-search"
 version = "1.3.0"
 dependencies = [
  "fasteval",
- "lotus-core",
- "lotus-ui",
-]
-
-[[package]]
-name = "lotus-settings"
-version = "1.3.0"
-dependencies = [
  "lotus-core",
  "lotus-ui",
 ]

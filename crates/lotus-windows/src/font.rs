@@ -1,61 +1,8 @@
 use lotus_framework_core::typography::font_faces;
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory, IDWriteFactory5,
-    IDWriteFontCollection1, IDWriteInMemoryFontFileLoader,
+    IDWriteFactory, IDWriteFactory5, IDWriteFontCollection1, IDWriteInMemoryFontFileLoader,
 };
-use windows::core::{Error as WindowsError, IUnknown, Interface, w};
-
-use crate::NativeError;
-
-pub fn installed_font_families() -> Result<Vec<String>, NativeError> {
-    let factory: IDWriteFactory =
-        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-    let mut collection = None;
-    unsafe { factory.GetSystemFontCollection(&raw mut collection, true)? };
-    let collection = collection.ok_or_else(|| {
-        WindowsError::new(
-            windows::Win32::Foundation::E_FAIL,
-            "DirectWrite returned no system font collection",
-        )
-    })?;
-
-    let count = unsafe { collection.GetFontFamilyCount() };
-    let mut names = Vec::with_capacity(count as usize);
-    for index in 0..count {
-        let family = unsafe { collection.GetFontFamily(index)? };
-        let names_for_family = unsafe { family.GetFamilyNames()? };
-        if let Some(name) = localized_name(&names_for_family)? {
-            names.push(name);
-        }
-    }
-
-    names.sort_unstable_by_key(|name| name.to_lowercase());
-    names.dedup_by(|left, right| left.to_lowercase() == right.to_lowercase());
-    Ok(names)
-}
-
-fn localized_name(
-    names: &windows::Win32::Graphics::DirectWrite::IDWriteLocalizedStrings,
-) -> Result<Option<String>, WindowsError> {
-    let count = unsafe { names.GetCount() };
-    if count == 0 {
-        return Ok(None);
-    }
-
-    let mut index = 0;
-    let mut found = windows::core::BOOL(0);
-    unsafe { names.FindLocaleName(w!("en-us"), &raw mut index, &raw mut found)? };
-    let index = if found.as_bool() {
-        index
-    } else {
-        0
-    };
-    let length = unsafe { names.GetStringLength(index)? };
-    let mut value = vec![0; usize::try_from(length).unwrap_or(0).saturating_add(1)];
-    unsafe { names.GetString(index, &mut value)? };
-    let value = String::from_utf16_lossy(&value[..usize::try_from(length).unwrap_or(0)]);
-    Ok((!value.trim().is_empty()).then_some(value))
-}
+use windows::core::{Error as WindowsError, IUnknown, Interface};
 
 pub(crate) struct BundledFontCollection {
     collection: IDWriteFontCollection1,

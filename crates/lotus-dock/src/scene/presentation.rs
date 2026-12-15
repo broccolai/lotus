@@ -44,9 +44,19 @@ impl DockPresenter {
         now: Instant,
     ) -> (Presentation<Asset>, bool) {
         let layout = scene.layout(width, height);
-        let (visuals, mascot_visual, interaction_animating) =
+        let (visuals, mascot_visual, interaction_animating) = if scene.drag().is_some() {
+            // Press and hover must not keep animating behind a full-size drag.
+            // Otherwise the first frame after drop inherits a dimmed, shrunken icon.
+            self.interaction = InteractionAnimator::default();
+            (
+                vec![ItemVisual::default(); layout.items.len()],
+                ItemVisual::default(),
+                false,
+            )
+        } else {
             self.interaction
-                .sample(now, scene.interaction(), &layout.items);
+                .sample(now, scene.interaction(), &layout.items)
+        };
         let (offsets, reorder_animating) =
             self.reorder.sample(now, scene.drag(), &layout.items);
         let (chrome_width, chrome_animating) = self.chrome.sample(now, width, scene.dpi());
@@ -132,9 +142,6 @@ fn present_items<Asset: Clone>(
             let dragged = scene
                 .drag()
                 .is_some_and(|drag| drag.source_index == item.source_index);
-            if scene.drag().is_some() {
-                visual = ItemVisual::default();
-            }
             if item.exiting {
                 visual.opacity *= item
                     .exit_started

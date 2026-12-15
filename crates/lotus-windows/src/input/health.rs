@@ -12,7 +12,6 @@ use super::{Shared, lock_decision, replay};
 use crate::messages::{INPUT_RESYNC, INPUT_WAKE};
 use crate::responsiveness::{InputFailOpenReason, METRICS};
 
-pub(super) const HEARTBEAT_INTERVAL_MS: u32 = 75;
 const UI_HEARTBEAT_STALE_MS: u64 = 1_000;
 
 pub(super) fn heartbeat_stale(shared: &Shared) -> bool {

@@ -18,31 +18,31 @@ impl TaskbarVisibilityTransaction {
     }
 
     pub(super) fn hide_existing(&mut self) {
+        self.hidden_windows
+            .retain(|identity| identity.still_matches());
         for hwnd in taskbar_windows() {
             self.hide(hwnd);
         }
     }
 
     pub(super) fn hide(&mut self, hwnd: HWND) {
-        let Some(identity) = TaskbarWindowIdentity::capture(hwnd) else {
-            return;
-        };
-        // SAFETY: The callback or current shell lookup supplied a live top-level taskbar HWND.
+        // Location events are frequent even for an already hidden window.
         if !unsafe { IsWindowVisible(hwnd).as_bool() } {
             return;
         }
-        if !self
-            .hidden_windows
-            .iter()
-            .any(|existing| existing.hwnd() == hwnd)
-        {
-            self.hidden_windows.push(identity);
-        }
+        let Some(identity) = TaskbarWindowIdentity::capture(hwnd) else {
+            return;
+        };
         if !identity.still_matches() {
             return;
         }
-        // SAFETY: Hiding an exact taskbar-class HWND is reversible and its visibility is journaled.
-        let _ = unsafe { ShowWindowAsync(hwnd, SW_HIDE) };
+        // Record only accepted requests, including a reused HWND with a new owner.
+        if unsafe { ShowWindowAsync(hwnd, SW_HIDE) }.as_bool()
+            && !self.hidden_windows.contains(&identity)
+        {
+            self.hidden_windows.retain(|old| old.hwnd() != hwnd);
+            self.hidden_windows.push(identity);
+        }
     }
 
     fn restore(&self) {

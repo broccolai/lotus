@@ -5,7 +5,7 @@ use lotus_windows::window_tracker::WindowTracker;
 
 use crate::app::modules::ModuleHost;
 use crate::app::primary_dock::PrimaryDock;
-use crate::app::{AppError, DockRuntime, RuntimeServices};
+use crate::app::{AppError, DockRuntime, Session};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct MonitorPresentationKey {
@@ -187,26 +187,26 @@ pub(super) fn monitor_presentation_key(
 }
 
 pub(super) fn sync_monitor_presentation(
-    runtime: &RuntimeServices<'_>,
+    session: Session,
     primary_dock: &mut PrimaryDock,
     graphics: &mut DeviceState,
     window_tracker: &WindowTracker,
     dock_model: &mut DockRuntime,
     auxiliary: &mut ModuleHost,
 ) -> Result<(), AppError> {
+    if session == Session::Setup {
+        primary_dock
+            .window()
+            .set_mascot_animation_deadline(dock_model.mascot_animation_deadline(false))?;
+        return Ok(());
+    }
     auxiliary.sync_monitor_docks(
         primary_dock.window(),
         dock_model,
         graphics,
         window_tracker,
     )?;
-    if runtime.onboarding_required {
-        primary_dock
-            .window()
-            .set_mascot_animation_deadline(dock_model.mascot_animation_deadline(false))?;
-        return Ok(());
-    }
-    if !runtime.startup_mode.allows_shell_integration() {
+    if !session.integrates_shell() {
         let _changed = primary_dock.window().set_fullscreen_occluded(false)?;
         auxiliary.set_status_fullscreen_occluded(false)?;
         primary_dock.window().set_mascot_animation_deadline(

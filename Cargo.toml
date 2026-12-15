@@ -7,7 +7,6 @@ members = [
     "crates/lotus-media",
     "crates/lotus-photo",
     "crates/lotus-search",
-    "crates/lotus-settings",
     "crates/lotus-settings-protocol",
     "crates/lotus-settings-window",
     "crates/lotus-shell-bridge",
@@ -48,7 +47,6 @@ lotus-framework-update = { path = "vendor/lotus-framework/crates/update", versio
 lotus-explorer-bridge = { path = "crates/lotus-explorer-bridge" }
 lotus-media = { path = "crates/lotus-media" }
 lotus-search = { path = "crates/lotus-search" }
-lotus-settings = { path = "crates/lotus-settings" }
 lotus-settings-protocol = { path = "crates/lotus-settings-protocol" }
 lotus-shell-bridge = { path = "crates/lotus-shell-bridge" }
 lotus-switcher = { path = "crates/lotus-switcher" }

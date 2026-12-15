@@ -20,37 +20,6 @@ pub enum StatusEvent {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SettingsEvent {
-    Resized { width: u32, height: u32 },
-    DpiChanged { dpi: u32 },
-    RenderRequested,
-    PointerMoved { x: i32, y: i32 },
-    PointerLeft,
-    PointerPressed { x: i32, y: i32 },
-    PointerReleased { x: i32, y: i32 },
-    PointerCancelled,
-    Scroll { direction: i32 },
-    CloseRequested,
-    TextInput(char),
-    KeyPressed(SettingsKey),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SettingsKey {
-    Escape,
-    Backspace,
-    Enter,
-    Tab { reverse: bool },
-    Left,
-    Right,
-    Up,
-    Down,
-    Space,
-    Save,
-    Paste,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DockContextRequest {
     Pointer {
         screen: SignedPoint,

@@ -46,7 +46,6 @@ impl DockAction {
 
 pub(super) struct MonitorDockEventDrain {
     pub(super) actions: Vec<DockAction>,
-    pub(super) had_events: bool,
     pub(super) drained_events: usize,
 }
 
@@ -95,6 +94,7 @@ pub(super) struct MonitorDocks {
     fullscreen_occlusion_allowed: bool,
     docks: Vec<MonitorDock>,
     rendered_revision: u64,
+    reservation_revision: u64,
     topology_dirty: bool,
     topology_generation: u64,
     health: MonitorIntegrationHealth,
@@ -133,6 +133,7 @@ impl MonitorDocks {
             fullscreen_occlusion_allowed,
             docks: Vec::new(),
             rendered_revision: u64::MAX,
+            reservation_revision: 0,
             topology_dirty: true,
             topology_generation: 0,
             health: MonitorIntegrationHealth::Disabled,
@@ -202,6 +203,14 @@ impl MonitorDocks {
             return Err(error);
         }
 
+        if self.reservation_revision != dock.reservation_revision() {
+            if !recreating {
+                for replica in &self.docks {
+                    replica.reposition(dock, &settings)?;
+                }
+            }
+            self.reservation_revision = dock.reservation_revision();
+        }
         self.rendered_revision = revision;
         self.sync_visibility(&settings, tracker)?;
         Ok(())
@@ -299,7 +308,6 @@ impl MonitorDocks {
     ) -> Result<MonitorDockEventDrain, AppError> {
         let mut actions = Vec::new();
         let mut refresh = false;
-        let mut had_events = false;
         let mut drained = 0;
         for replica in &mut self.docks {
             let remaining = limit.saturating_sub(drained);
@@ -308,13 +316,11 @@ impl MonitorDocks {
             }
             let ReplicaEventDrain {
                 actions: replica_actions,
-                had_events: replica_had_events,
                 drained_events: replica_drained,
                 topology_refresh_requested,
             } = replica.drain_events_up_to(graphics, remaining)?;
             actions.extend(replica_actions);
             drained += replica_drained;
-            had_events |= replica_had_events;
             refresh |= topology_refresh_requested;
         }
         if refresh {
@@ -322,7 +328,6 @@ impl MonitorDocks {
         }
         Ok(MonitorDockEventDrain {
             actions,
-            had_events,
             drained_events: drained,
         })
     }

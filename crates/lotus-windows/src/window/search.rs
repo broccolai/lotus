@@ -64,7 +64,6 @@ pub struct SearchWindow {
     window: TransientWindow,
     outside_click: Option<OutsideClickObserver>,
     outside_click_allowed: bool,
-    interaction_suspended: bool,
     _class: Rc<WindowClass>,
 }
 
@@ -91,7 +90,6 @@ impl SearchWindow {
             window: TransientWindow::new(window),
             outside_click: None,
             outside_click_allowed: true,
-            interaction_suspended: false,
             _class: class,
         })
     }
@@ -132,7 +130,6 @@ impl SearchWindow {
                 OutsideClickObserver::start(self.hwnd(), SEARCH_OUTSIDE_CLICK_MESSAGE).ok();
         }
 
-        self.interaction_suspended = false;
         self.window.show_and_focus();
         Ok(())
     }
@@ -162,11 +159,9 @@ impl SearchWindow {
         super::procedure::stop_search_focus_timer(self.hwnd());
         self.outside_click = None;
         self.window.state().advance_interaction();
-        self.interaction_suspended = true;
     }
 
     pub fn resume_after_child_popup(&mut self, restore_focus: bool) {
-        self.interaction_suspended = false;
         self.window.state().advance_interaction();
         if restore_focus {
             let _ = super::procedure::start_search_focus_timer(self.hwnd());
@@ -182,21 +177,13 @@ impl SearchWindow {
         super::procedure::stop_search_focus_timer(self.hwnd());
         self.outside_click = None;
         self.window.hide();
-        self.interaction_suspended = false;
     }
 
     pub fn drain_events_up_to(
-        &mut self,
+        &self,
         limit: usize,
-    ) -> impl Iterator<Item = SearchEvent> + '_ {
-        let suspended = self.interaction_suspended;
-        self.window
-            .state()
-            .drain_events_up_to(limit)
-            .into_iter()
-            .filter(move |event| {
-                !suspended || !matches!(event, SearchEvent::FocusRefreshRequested)
-            })
+    ) -> super::InteractionEvents<SearchEvent> {
+        self.window.state().drain_interaction(limit)
     }
 
     pub fn has_pending_events(&self) -> bool {

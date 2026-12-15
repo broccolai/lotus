@@ -1,12 +1,11 @@
 use lotus_windows::icon_hydrator::is_icon_hydration_wake;
 use lotus_windows::media::is_media_wake;
 use lotus_windows::search_catalog::is_search_catalog_wake;
-use lotus_windows::taskbar_badges::is_taskbar_badge_wake;
 use lotus_windows::update::is_update_wake;
 
 use super::MessageLoop;
 use super::timing::MessageTiming;
-use crate::app::runtime::{present_dock_change, search_events, update_events};
+use crate::app::runtime::present_dock_change;
 use crate::app::{AppError, RuntimeServices};
 
 #[derive(Clone, Copy)]
@@ -32,7 +31,7 @@ impl WakeEvents {
             search_catalog: is_search_catalog_wake(message),
             update: is_update_wake(message),
             media: is_media_wake(message),
-            badges: runtime.taskbar_badges.is_some() && is_taskbar_badge_wake(message),
+            badges: runtime.badges.is_wake(message),
             icon_hydration: is_icon_hydration_wake(message),
         }
     }
@@ -49,12 +48,10 @@ impl MessageLoop<'_, '_> {
         let mut changed = false;
         let mut presented_size = self.dock_model.scene().desired_size();
         if wakes.update {
-            update_events::handle_update_results(self.auxiliary, self.runtime.startup_mode);
-            changed = true;
+            self.auxiliary.drain_update_results();
         }
         if wakes.badges
-            && let Some(controller) = self.runtime.taskbar_badges.as_ref()
-            && let Ok(snapshot) = controller.snapshot()
+            && let Some(snapshot) = self.runtime.badges.snapshot()
         {
             self.dock_model.set_notifications(snapshot);
             self.render_dock();
@@ -72,23 +69,26 @@ impl MessageLoop<'_, '_> {
             changed = true;
         }
         if wakes.search_catalog {
-            let catalog_changed = search_events::refresh_catalog(
-                self.primary_dock,
-                self.graphics,
-                self.window_tracker.current_windows(),
-                self.window_tracker.window_revision(),
+            let catalog = self.auxiliary.publish_catalog(
+                self.primary_dock.window(),
                 self.dock_model,
-                self.auxiliary,
-                &self.runtime.settings_persistence,
+                self.window_tracker,
+                self.graphics,
             )?;
-            if catalog_changed {
+            if catalog.dock_presentation_changed() {
+                present_dock_change(
+                    self.primary_dock,
+                    self.graphics,
+                    self.auxiliary,
+                    self.dock_model,
+                )?;
                 presented_size = self.dock_model.scene().desired_size();
-                changed = true;
             }
+            changed |= catalog.requests_frame();
         }
         if wakes.icon_hydration {
             let started = std::time::Instant::now();
-            let hydration = self.auxiliary.drain_hydrated_icons(self.dock_model)?;
+            let hydration = self.auxiliary.drain_hydrated_icons(self.dock_model);
             let elapsed = started.elapsed();
             timing.record(
                 lotus_windows::responsiveness::UiMessagePhase::Asset,

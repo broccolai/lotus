@@ -1,7 +1,7 @@
 use lotus_ui::frame::FrameTrigger;
 use lotus_windows::appbar::fullscreen_notification;
 use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth, SurfaceError};
-use lotus_windows::input::UiHeartbeatTimer;
+use lotus_windows::heartbeat::{HeartbeatCadence, UiHeartbeatTimer};
 use lotus_windows::interaction::{NativeMessage, next_message, take_priority_message};
 use lotus_windows::responsiveness::{METRICS, UiMessagePhase};
 use lotus_windows::window_tracker::WindowTracker;
@@ -13,7 +13,6 @@ use crate::app::modules::ModuleHost;
 use crate::app::primary_dock::PrimaryDock;
 use crate::app::{AppError, DockRuntime, RuntimeServices};
 
-mod badges;
 mod frame;
 mod graphics_recovery;
 mod timing;
@@ -23,6 +22,15 @@ use graphics_recovery::GraphicsRecoveryScheduler;
 use timing::MessageTiming;
 use wakes::{WakeEvents, is_input_wake};
 
+impl RuntimeServices<'_> {
+    fn requires_maintenance(&self, tracker: &WindowTracker) -> bool {
+        self.integration.requires_maintenance()
+            || self.badges.requires_maintenance()
+            || lotus_windows::activation::activation_requests_pending()
+            || !tracker.is_running()
+    }
+}
+
 pub(crate) fn run_message_loop(
     runtime: &mut RuntimeServices<'_>,
     primary_dock: &mut PrimaryDock,
@@ -31,17 +39,9 @@ pub(crate) fn run_message_loop(
     dock_model: &mut DockRuntime,
     auxiliary: &mut ModuleHost,
 ) -> Result<(), AppError> {
-    let heartbeat = UiHeartbeatTimer::start(
-        auxiliary.input_enabled(),
-        runtime.integration.requires_maintenance()
-            || badges::maintenance_required(runtime, dock_model)
-            || lotus_windows::activation::activation_requests_pending()
-            || !window_tracker.is_running(),
-        runtime.startup_mode.allows_shell_integration()
-            && dock_model.settings().auto_hide_dock,
-    )?;
     MessageLoop {
-        heartbeat,
+        heartbeat: UiHeartbeatTimer::default(),
+        auto_hide_transition: false,
         runtime,
         primary_dock,
         graphics,
@@ -70,6 +70,7 @@ pub(crate) fn flush_frame(
 
 struct MessageLoop<'a, 'runtime> {
     heartbeat: UiHeartbeatTimer,
+    auto_hide_transition: bool,
     runtime: &'a mut RuntimeServices<'runtime>,
     primary_dock: &'a mut PrimaryDock,
     graphics: &'a mut DeviceState,
@@ -86,6 +87,7 @@ struct MessageLoop<'a, 'runtime> {
 
 impl MessageLoop<'_, '_> {
     fn run(&mut self) -> Result<(), AppError> {
+        self.refresh_heartbeat()?;
         self.schedule_graphics_recovery();
         if self.runtime.post_install_health.is_some() {
             self.schedule_event_continuation();
@@ -105,17 +107,14 @@ impl MessageLoop<'_, '_> {
                 if self.window_tracker.maintain() {
                     self.schedule_event_continuation();
                 }
-                if self.maintain_notification_badges() {
+
+                if self.runtime.badges.reconcile(self.dock_model.settings()) {
+                    self.dock_model.set_notifications(Vec::new());
                     self.primary_dock.invalidate();
                     self.pending_frame = true;
                     self.schedule_event_continuation();
                 }
-                self.heartbeat.set_modes(
-                    self.auxiliary.input_enabled(),
-                    self.requires_maintenance(),
-                    self.runtime.startup_mode.allows_shell_integration()
-                        && self.dock_model.settings().auto_hide_dock,
-                )?;
+                self.refresh_heartbeat()?;
             }
             let total = started.elapsed();
             METRICS.record_ui_message(total);
@@ -142,11 +141,20 @@ impl MessageLoop<'_, '_> {
         }
     }
 
-    fn requires_maintenance(&self) -> bool {
-        self.runtime.integration.requires_maintenance()
-            || badges::maintenance_required(self.runtime, self.dock_model)
-            || lotus_windows::activation::activation_requests_pending()
-            || !self.window_tracker.is_running()
+    fn refresh_heartbeat(&mut self) -> Result<(), AppError> {
+        let cadence = if self.auto_hide_transition {
+            HeartbeatCadence::Transition
+        } else if self.auxiliary.input_enabled()
+            || self.runtime.session.auto_hide(self.dock_model.settings())
+        {
+            HeartbeatCadence::Interactive
+        } else if self.runtime.requires_maintenance(self.window_tracker) {
+            HeartbeatCadence::Maintenance
+        } else {
+            HeartbeatCadence::Idle
+        };
+        self.heartbeat.set_cadence(cadence)?;
+        Ok(())
     }
 
     fn prioritize_continuation_boundary(
@@ -215,14 +223,11 @@ impl MessageLoop<'_, '_> {
             && self.heartbeat.matches(message.id(), message.parameter())
         {
             self.heartbeat.acknowledge();
-            return self.handle_heartbeat(timing, true);
+            return self.handle_heartbeat(timing);
         }
         if self.heartbeat.due() {
             self.heartbeat.acknowledge();
-            let settings_message = message
-                .target_window()
-                .is_some_and(|window| self.auxiliary.settings_owns_window(window));
-            self.handle_heartbeat(timing, !settings_message)?;
+            self.handle_heartbeat(timing)?;
         }
         if self.auxiliary.input_enabled() && is_input_wake(message.id()) {
             let started = std::time::Instant::now();
@@ -238,9 +243,7 @@ impl MessageLoop<'_, '_> {
             message
                 .target_window()
                 .map_or_else(RuntimeWork::default, |window| {
-                    if self.auxiliary.settings_owns_window(window) {
-                        RuntimeWork::SETTINGS_EVENTS
-                    } else if self.auxiliary.switcher_owns_window(window) {
+                    if self.auxiliary.switcher_owns_window(window) {
                         RuntimeWork::SWITCHER_EVENTS
                     } else if self.auxiliary.monitor_docks_own_window(window) {
                         RuntimeWork::MONITOR_EVENTS
@@ -312,36 +315,28 @@ impl MessageLoop<'_, '_> {
         Ok(())
     }
 
-    fn handle_heartbeat(
-        &mut self,
-        timing: &mut MessageTiming,
-        apply_persistence: bool,
-    ) -> Result<(), AppError> {
+    fn handle_heartbeat(&mut self, timing: &mut MessageTiming) -> Result<(), AppError> {
         crate::app::shell_launch::poll(self.primary_dock.window().handle(), self.auxiliary);
         crate::app::activation::poll_close_failures(self.primary_dock.window().handle());
         let auto_hide_changed = self.sync_auto_hide()?;
-        self.auxiliary.heartbeat_input();
+        let input_maintenance = self.auxiliary.heartbeat_input(
+            self.primary_dock.window(),
+            self.dock_model,
+            self.graphics,
+        );
         let integration_started = std::time::Instant::now();
         let integration_changed = self
             .runtime
             .integration
             .maintain(self.dock_model.settings(), self.primary_dock.window());
         timing.record(UiMessagePhase::Integration, integration_started.elapsed());
-        if integration_changed {
-            self.heartbeat.set_modes(
-                self.auxiliary.input_enabled(),
-                self.requires_maintenance(),
-                self.runtime.startup_mode.allows_shell_integration()
-                    && self.dock_model.settings().auto_hide_dock,
-            )?;
-        }
         let started = std::time::Instant::now();
         let input_changed = self.handle_input_wake();
         // A due heartbeat can run before the current native message is dispatched.
-        // Let a settings message reach its draft before completing a save.
-        let persistence_changed =
-            apply_persistence && self.apply_pending_persistence(timing)?;
-        let frame = auto_hide_changed
+        let persistence_changed = self.apply_pending_persistence(timing)?;
+        self.pending_monitor_sync |= integration_changed;
+        let frame = input_maintenance.requests_frame()
+            || auto_hide_changed
             || input_changed
             || integration_changed
             || persistence_changed;
@@ -353,26 +348,16 @@ impl MessageLoop<'_, '_> {
     }
 
     fn sync_auto_hide(&mut self) -> Result<bool, AppError> {
+        let enabled = self.runtime.session.auto_hide(self.dock_model.settings());
         let auto_hide_changed = self.auto_hide.sync(
             self.primary_dock,
             self.dock_model,
             self.auxiliary,
-            self.runtime.startup_mode.allows_shell_integration()
-                && self.dock_model.settings().auto_hide_dock,
+            enabled,
         )?;
-        let monitor_auto_hide_changed = self.auxiliary.sync_monitor_auto_hide(
-            self.runtime.startup_mode.allows_shell_integration()
-                && self.dock_model.settings().auto_hide_dock,
-        )?;
-        let transitioning = auto_hide_changed || monitor_auto_hide_changed;
-        self.heartbeat.set_transition_active(
-            self.auxiliary.input_enabled(),
-            self.requires_maintenance(),
-            self.runtime.startup_mode.allows_shell_integration()
-                && self.dock_model.settings().auto_hide_dock,
-            transitioning.then_some(16),
-        )?;
-        Ok(transitioning)
+        let monitor_auto_hide_changed = self.auxiliary.sync_monitor_auto_hide(enabled)?;
+        self.auto_hide_transition = auto_hide_changed || monitor_auto_hide_changed;
+        Ok(self.auto_hide_transition)
     }
 
     fn refresh_tracked_windows(
@@ -514,12 +499,15 @@ impl MessageLoop<'_, '_> {
             )?;
             budget.consume(outcome.drained_events);
             animation_tick = outcome.animation_tick;
-            changed |= outcome.had_events;
+            changed |= outcome.drained_events != 0;
             timing.record(UiMessagePhase::WindowDrain, started.elapsed());
         }
         if work.contains(RuntimeWork::SETTINGS_EVENTS) && !budget.exhausted() {
             let started = std::time::Instant::now();
-            let drained = self.drain_settings_events(budget.allowance(8))?;
+            let drained = settings_events::drain_settings_events_up_to(
+                &mut self.settings_context(),
+                budget.allowance(8),
+            );
             budget.consume(drained);
             changed |= drained != 0;
             timing.record(UiMessagePhase::SettingsDrain, started.elapsed());
@@ -539,7 +527,7 @@ impl MessageLoop<'_, '_> {
                 .auxiliary
                 .drain_monitor_dock_events_up_to(self.graphics, budget.allowance(8))?;
             budget.consume(outcome.drained_events);
-            changed |= outcome.had_events;
+            changed |= outcome.drained_events != 0;
             for action in outcome.actions {
                 dock_events::execute_dock_action(
                     action,
@@ -573,7 +561,7 @@ impl MessageLoop<'_, '_> {
         }
         let started = std::time::Instant::now();
         presentation::sync_monitor_presentation(
-            self.runtime,
+            self.runtime.session,
             self.primary_dock,
             self.graphics,
             self.window_tracker,
@@ -585,52 +573,40 @@ impl MessageLoop<'_, '_> {
         Ok(true)
     }
 
-    fn drain_settings_events(&mut self, limit: usize) -> Result<usize, AppError> {
-        let drained = settings_events::drain_settings_events_up_to(
-            &mut settings_events::SettingsEventContext {
-                primary_dock: self.primary_dock,
-                graphics: self.graphics,
-                window_tracker: self.window_tracker,
-                dock_model: self.dock_model,
-                auxiliary: self.auxiliary,
-                integration: self.runtime.integration,
-                settings_persistence: &self.runtime.settings_persistence,
-                startup_mode: self.runtime.startup_mode,
-                startup_registration_allowed: self.runtime.startup_registration_allowed,
-            },
-            limit,
-        )?;
-        self.heartbeat.set_modes(
-            self.auxiliary.input_enabled(),
-            self.requires_maintenance(),
-            self.runtime.startup_mode.allows_shell_integration()
-                && self.dock_model.settings().auto_hide_dock,
-        )?;
-        Ok(drained)
+    fn settings_context(&mut self) -> settings_events::SettingsEventContext<'_> {
+        settings_events::SettingsEventContext {
+            primary_dock: self.primary_dock,
+            graphics: self.graphics,
+            window_tracker: self.window_tracker,
+            dock_model: self.dock_model,
+            auxiliary: self.auxiliary,
+            integration: self.runtime.integration,
+            settings_persistence: &self.runtime.settings_persistence,
+            startup_mode: self.runtime.startup_mode,
+            startup_registration_allowed: self.runtime.startup_registration_allowed,
+        }
     }
 
     fn apply_pending_persistence(
         &mut self,
         timing: &mut MessageTiming,
     ) -> Result<bool, AppError> {
-        let previous_auto_hide = self.dock_model.settings().auto_hide_dock;
+        let reservation = |settings: &lotus_core::settings::DockSettings| {
+            (
+                settings.auto_hide_dock,
+                settings.show_on_all_monitors,
+                settings.dock_height(),
+                settings.bottom_offset,
+            )
+        };
+        let previous_reservation = reservation(self.dock_model.settings());
         let started = std::time::Instant::now();
-        let changed = settings_events::apply_persistence_completion(
-            &mut settings_events::SettingsEventContext {
-                primary_dock: self.primary_dock,
-                graphics: self.graphics,
-                window_tracker: self.window_tracker,
-                dock_model: self.dock_model,
-                auxiliary: self.auxiliary,
-                integration: self.runtime.integration,
-                settings_persistence: &self.runtime.settings_persistence,
-                startup_mode: self.runtime.startup_mode,
-                startup_registration_allowed: self.runtime.startup_registration_allowed,
-            },
-        )?;
+
+        let changed =
+            settings_events::apply_persistence_completion(&mut self.settings_context())?;
         timing.record(UiMessagePhase::Persistence, started.elapsed());
         if changed {
-            if previous_auto_hide != self.dock_model.settings().auto_hide_dock {
+            if previous_reservation != reservation(self.dock_model.settings()) {
                 let mut work = RuntimeWork::default();
                 self.recover_integration(
                     crate::app::integration::IntegrationRecoverySource::Settings,
@@ -639,12 +615,6 @@ impl MessageLoop<'_, '_> {
                 );
             }
             self.sync_auto_hide()?;
-            self.heartbeat.set_modes(
-                self.auxiliary.input_enabled(),
-                self.requires_maintenance(),
-                self.runtime.startup_mode.allows_shell_integration()
-                    && self.dock_model.settings().auto_hide_dock,
-            )?;
         }
         Ok(changed)
     }

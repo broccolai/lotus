@@ -20,7 +20,7 @@ finally {
 
 $allowedLotusDependencies = [ordered]@{
     'lotus-app' = @(
-        'lotus-assets', 'lotus-core', 'lotus-dock', 'lotus-media', 'lotus-search', 'lotus-settings',
+        'lotus-assets', 'lotus-core', 'lotus-dock', 'lotus-media', 'lotus-search',
         'lotus-settings-protocol', 'lotus-switcher', 'lotus-ui', 'lotus-windows'
     )
     'lotus-core' = @()
@@ -31,7 +31,6 @@ $allowedLotusDependencies = [ordered]@{
     # Standalone native scene-capture executable; never a production feature dependency.
     'lotus-photo' = @('lotus-core', 'lotus-dock', 'lotus-search', 'lotus-switcher', 'lotus-ui', 'lotus-windows')
     'lotus-search' = @('lotus-core', 'lotus-ui')
-    'lotus-settings' = @('lotus-core', 'lotus-ui')
     'lotus-settings-protocol' = @('lotus-core')
     'lotus-settings-window' = @('lotus-settings-protocol', 'lotus-window-material')
     'lotus-window-material' = @()

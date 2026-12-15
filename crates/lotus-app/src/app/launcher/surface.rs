@@ -70,11 +70,9 @@ impl LauncherSurface {
         if graphics.ready().is_none() {
             return Err(AppError::GraphicsUnavailable);
         }
-        if let Err(error) = self.window.open(placement, size.width(), size.height()) {
-            // Native preparation can start timers before a later step fails.
-            self.hide();
-            return Err(error.into());
-        }
+        // The host abandons the entire presentation on failure, including
+        // any timers started by a partially successful native open.
+        self.window.open(placement, size.width(), size.height())?;
         self.visible = true;
         self.last_applied_size = Some(surface_size);
         Ok(())
@@ -145,6 +143,9 @@ impl LauncherSurface {
         self.child_popup_open = false;
         if self.visible {
             self.window.resume_after_child_popup(restore_focus);
+            if restore_focus {
+                self.focus_if_visible();
+            }
         }
     }
 
@@ -178,6 +179,12 @@ impl LauncherSurface {
         if let Some(surface) = &mut self.surface {
             surface.stop_animation();
         }
+    }
+
+    pub(super) fn discard(&mut self) {
+        self.surface = None;
+        self.presentation_ready = false;
+        self.last_applied_size = None;
     }
 
     pub(super) fn recover(&mut self, device: &GraphicsDevice) -> Result<(), AppError> {
@@ -214,8 +221,11 @@ impl LauncherSurface {
         result
     }
 
-    pub(super) fn drain_events_up_to(&mut self, limit: usize) -> Vec<SearchEvent> {
-        self.window.drain_events_up_to(limit).collect()
+    pub(super) fn drain_events_up_to(
+        &self,
+        limit: usize,
+    ) -> lotus_windows::window::InteractionEvents<SearchEvent> {
+        self.window.drain_events_up_to(limit)
     }
 
     pub(super) fn has_pending_events(&self) -> bool {

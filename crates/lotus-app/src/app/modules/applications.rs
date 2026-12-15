@@ -3,18 +3,29 @@ use crate::app::AppError;
 use crate::app::applications::{ApplicationView, HydratedIconBatch};
 use crate::app::dock::DockRuntime;
 
-pub(in crate::app) struct HydratedIconDrainOutcome {
-    requests_frame: bool,
-    dock_presentation_changed: bool,
+pub(in crate::app) enum ApplicationChange {
+    None,
+    Frame,
+    Dock,
 }
 
-impl HydratedIconDrainOutcome {
+impl ApplicationChange {
+    const fn from_changes(dock: bool, auxiliary: bool) -> Self {
+        if dock {
+            Self::Dock
+        } else if auxiliary {
+            Self::Frame
+        } else {
+            Self::None
+        }
+    }
+
     pub(in crate::app) const fn requests_frame(&self) -> bool {
-        self.requests_frame
+        !matches!(self, Self::None)
     }
 
     pub(in crate::app) const fn dock_presentation_changed(&self) -> bool {
-        self.dock_presentation_changed
+        matches!(self, Self::Dock)
     }
 }
 
@@ -29,30 +40,42 @@ impl ModuleHost {
             .reconcile_view(windows, settings, window_revision)
     }
 
-    pub(in crate::app) fn refresh_catalog(
+    pub(in crate::app) fn publish_catalog(
         &mut self,
         dock: &lotus_windows::window::DockWindow,
         dock_model: &mut DockRuntime,
+        tracker: &lotus_windows::window_tracker::WindowTracker,
         graphics: &mut lotus_windows::graphics::DeviceState,
-    ) -> Result<bool, AppError> {
-        let catalog = self.applications.prepare_launcher_catalog(
-            dock_model.items(),
-            &dock_model.settings().hidden_executables,
+    ) -> Result<ApplicationChange, AppError> {
+        // Search can open after discovery completes but before this wake runs.
+        // Its generation must never gate the dock or switcher's publication.
+        let previous = self.applications.view();
+        let windows = tracker.current_windows();
+        let applications = self.applications.reconcile_view(
+            windows,
+            dock_model.settings(),
+            tracker.window_revision(),
         );
+        let dock_changed = !std::sync::Arc::ptr_eq(&previous, &applications);
+        if dock_changed {
+            dock_model.rebuild(windows, applications.clone());
+            self.reconcile_switcher_windows(windows, applications, graphics)?;
+        }
 
-        self.launcher
-            .refresh_catalog_if_ready(dock, catalog, graphics)
-    }
-
-    pub(in crate::app) fn launcher_catalog_refresh_pending(&self) -> bool {
-        self.applications
-            .launcher_catalog_refresh_pending(self.launcher.catalog_generation())
+        let catalog = self.applications.launcher_catalog(dock_model);
+        let launcher_changed = self
+            .launcher
+            .refresh_catalog_if_ready(dock, catalog, graphics)?;
+        Ok(ApplicationChange::from_changes(
+            dock_changed,
+            launcher_changed,
+        ))
     }
 
     pub(in crate::app) fn drain_hydrated_icons(
         &mut self,
         dock_model: &mut DockRuntime,
-    ) -> Result<HydratedIconDrainOutcome, AppError> {
+    ) -> ApplicationChange {
         let HydratedIconBatch {
             launcher,
             switcher,
@@ -60,20 +83,11 @@ impl ModuleHost {
             settings,
         } = self.applications.drain_hydrated_icons();
 
-        let launcher_changed = self.launcher.drain_hydrated_icons(launcher)?;
+        let launcher_changed = self.launcher.drain_hydrated_icons(launcher);
         let switcher_changed = self.switcher.drain_hydrated_icons(switcher);
         let dock_changed = dock_model.drain_hydrated_window_icons(dock);
-        let settings_changed = self.settings.drain_hydrated_application_icons(settings);
-        if settings_changed {
-            self.settings.invalidate();
-        }
+        self.settings.drain_hydrated_application_icons(settings);
 
-        Ok(HydratedIconDrainOutcome {
-            requests_frame: launcher_changed
-                || switcher_changed
-                || dock_changed
-                || settings_changed,
-            dock_presentation_changed: dock_changed,
-        })
+        ApplicationChange::from_changes(dock_changed, launcher_changed || switcher_changed)
     }
 }

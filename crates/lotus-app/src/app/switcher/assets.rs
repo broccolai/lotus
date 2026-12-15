@@ -2,16 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use lotus_core::application::ApplicationPresentationIcon;
-use lotus_core::settings::DockSettings;
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
-use lotus_switcher::model::SwitcherSession;
 use lotus_ui::icon::RasterIcon;
 use lotus_windows::icon_hydrator::{
     HydratedSwitcherIcon, SwitcherIconClient, SwitcherIconRequest,
 };
 
-use crate::app::applications::ApplicationView;
-use crate::app::visuals::{DockIcon, SwitcherScene};
+use super::entries::EntrySources;
+use crate::app::visuals::{DockIcon, SwitcherItem, SwitcherScene};
 
 const MAX_RETAINED_SWITCHER_ICONS: usize = 128;
 
@@ -26,34 +24,37 @@ struct RetainedSwitcherIcon {
 
 pub(super) struct SwitcherAssets {
     hydrator: SwitcherIconClient,
-    pub(super) settings: DockSettings,
+    sources: Vec<SwitcherIconRequest>,
     generation: u64,
+    requested: Option<(std::ops::Range<usize>, u32)>,
     settings_revision: u64,
     retained: BTreeMap<TrackedWindowKey, RetainedSwitcherIcon>,
 }
 
 impl SwitcherAssets {
-    pub(super) fn new(hydrator: SwitcherIconClient, settings: &DockSettings) -> Self {
+    pub(super) fn new(hydrator: SwitcherIconClient) -> Self {
         Self {
             hydrator,
-            settings: settings.clone(),
+            sources: Vec::new(),
             generation: 0,
+            requested: None,
             settings_revision: 0,
             retained: BTreeMap::new(),
         }
     }
 
-    pub(super) fn apply_settings(&mut self, settings: &DockSettings) {
-        self.settings = settings.clone();
+    pub(super) fn reset(&mut self) {
         self.settings_revision = self.settings_revision.wrapping_add(1);
         self.retained.clear();
     }
 
-    pub(super) fn next_generation(&mut self) {
+    fn next_generation(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.requested = None;
     }
 
-    pub(super) fn cancel(&self) {
+    pub(super) fn cancel(&mut self) {
+        self.next_generation();
         self.hydrator.request_switcher(Vec::new());
     }
 
@@ -61,58 +62,68 @@ impl SwitcherAssets {
         self.retained.retain(|window, _| windows.contains(window));
     }
 
-    pub(super) fn icon(
-        &self,
-        key: TrackedWindowKey,
+    pub(super) fn bind(
+        &mut self,
+        windows: &[WindowInfo],
         pixel_size: u32,
-        presentation: Option<&ApplicationPresentationIcon>,
-        custom: Option<&PathBuf>,
-    ) -> Option<DockIcon> {
-        self.retained
-            .get(&key)
-            .filter(|icon| {
-                icon.matches(pixel_size, self.settings_revision, presentation, custom)
-            })
-            .map(|icon| DockIcon::Raster(icon.icon.clone()))
-    }
-
-    pub(super) fn request_visible(
-        &self,
-        session: Option<&SwitcherSession<WindowInfo>>,
-        scene: Option<&SwitcherScene>,
-        applications: &ApplicationView,
-    ) {
-        let (Some(session), Some(scene)) = (session, scene) else {
-            self.hydrator.request_switcher(Vec::new());
-            return;
-        };
-        let pixel_size = super::sampled_icon_size(scene.dpi());
-        let requests = scene
-            .visible_range_with_margin(2)
-            .filter_map(|index| {
-                let window = session.items().get(index)?;
-                let (presentation_icon, custom_image_path) =
-                    super::switcher_icon_sources(window, &self.settings, applications);
-                if self.retained.get(&window.key()).is_some_and(|icon| {
-                    icon.matches(
-                        pixel_size,
-                        self.settings_revision,
-                        presentation_icon.as_ref(),
-                        custom_image_path.as_ref(),
-                    )
-                }) {
-                    return None;
-                }
-                Some(SwitcherIconRequest {
+        sources: &EntrySources<'_>,
+    ) -> Vec<SwitcherItem> {
+        self.next_generation();
+        self.sources.clear();
+        windows
+            .iter()
+            .map(|window| {
+                let entry = sources.resolve(window);
+                let request = SwitcherIconRequest {
                     generation: self.generation,
                     window: window.key(),
                     executable_path: window.executable_path.clone(),
-                    presentation_icon,
-                    custom_image_path,
+                    presentation_icon: entry.presentation_icon,
+                    custom_image_path: entry.custom_image_path,
                     pixel_size,
                     settings_revision: self.settings_revision,
-                })
+                };
+                let icon = self
+                    .retained
+                    .get(&request.window)
+                    .filter(|icon| icon.matches(&request))
+                    .map(|icon| DockIcon::Raster(icon.icon.clone()));
+                self.sources.push(request);
+                SwitcherItem {
+                    key: window.key(),
+                    title: entry.title,
+                    icon,
+                }
             })
+            .collect()
+    }
+
+    pub(super) fn unbind(&mut self) {
+        // Normal dismissal still allows outstanding work to warm the next session.
+        self.sources.clear();
+    }
+
+    pub(super) fn request_visible(&mut self, scene: &SwitcherScene) {
+        let pixel_size = super::sampled_icon_size(scene.dpi());
+        let range = scene.visible_range_with_margin(2);
+        // Replacing the queue cancels work in flight, even for identical requests.
+        if self
+            .requested
+            .as_ref()
+            .is_some_and(|(previous, size)| *previous == range && *size == pixel_size)
+        {
+            return;
+        }
+        self.requested = Some((range.clone(), pixel_size));
+        let requests = self.sources[range]
+            .iter()
+            .filter(|request| {
+                !self
+                    .retained
+                    .get(&request.window)
+                    .is_some_and(|icon| icon.matches(request))
+            })
+            .cloned()
             .collect();
         self.hydrator.request_switcher(requests);
     }
@@ -124,7 +135,13 @@ impl SwitcherAssets {
     ) -> bool {
         let mut changed = false;
         for result in results {
-            if result.settings_revision != self.settings_revision {
+            if result.settings_revision != self.settings_revision
+                || result.generation != self.generation
+                || self
+                    .requested
+                    .as_ref()
+                    .is_none_or(|(_, size)| *size != result.pixel_size)
+            {
                 continue;
             }
             let Some(icon) = result.icon else {
@@ -143,8 +160,7 @@ impl SwitcherAssets {
             if self.retained.len() > MAX_RETAINED_SWITCHER_ICONS {
                 let _ = self.retained.pop_first();
             }
-            if result.generation == self.generation
-                && let Some(scene) = scene
+            if let Some(scene) = scene
                 && super::sampled_icon_size(scene.dpi()) == result.pixel_size
             {
                 changed |= scene.set_icon(result.window, Some(DockIcon::Raster(icon)));
@@ -155,16 +171,10 @@ impl SwitcherAssets {
 }
 
 impl RetainedSwitcherIcon {
-    fn matches(
-        &self,
-        pixel_size: u32,
-        settings_revision: u64,
-        presentation: Option<&ApplicationPresentationIcon>,
-        custom: Option<&PathBuf>,
-    ) -> bool {
-        self.pixel_size == pixel_size
-            && self.settings_revision == settings_revision
-            && self.presentation_icon.as_ref() == presentation
-            && self.custom_image_path.as_ref() == custom
+    fn matches(&self, request: &SwitcherIconRequest) -> bool {
+        self.pixel_size == request.pixel_size
+            && self.settings_revision == request.settings_revision
+            && self.presentation_icon == request.presentation_icon
+            && self.custom_image_path == request.custom_image_path
     }
 }

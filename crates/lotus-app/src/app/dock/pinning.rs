@@ -12,17 +12,14 @@ impl DockRuntime {
         &self,
         source_index: usize,
         pinned: bool,
-        registered: Option<lotus_core::application::RegisteredApplication>,
     ) -> Option<lotus_core::settings::DockSettings> {
-        if pinned
-            && !self
-                .model
-                .items()
-                .get(source_index)
-                .is_some_and(|item| item.pin_eligible)
-        {
+        let item = self.item(source_index)?;
+        if item.is_pinned == pinned || (pinned && !item.pin_eligible) {
             return None;
         }
+        let registered = pinned
+            .then(|| self.registered_application_for_item(item))
+            .flatten();
         let launch = registered
             .map(|application| {
                 let match_executables = self
