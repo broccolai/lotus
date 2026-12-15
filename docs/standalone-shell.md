@@ -24,6 +24,17 @@ The private Shell32 envelope was observed on this Windows build. Only the valida
 
 Disposable client windows used the actual Shell32 API on the alternate desktop. Checks covered startup re-registration, add, duplicate rejection, modify, hide, show, delete, version negotiation, two GUIDs with the same numeric ID, keyboard selection beyond the first six rows, pointer and context callbacks, stale selection and process-window cleanup. With the receiver active, two more folder opens produced File Explorer windows and no registered shell. The Lotus settings companion also opened and closed, then the tray still accepted input.
 
+### Application compatibility on the inactive test desktop
+
+Right-click checks sent mouse messages to the Lotus row and inspected the client window that opened. The menu contents and actions came from each application.
+
+- **Steam** opened a 189 by 456 SDL popup in two runs. Steam's web helper launch log confirmed both popup owner process IDs. No Steam menu item was invoked. The client was shut down separately after each run.
+- **Notepad++ 8.9.4 portable** opened its own tray menu. Selecting Activate restored the editor.
+- **AutoHotkey 2.0.19**, both 32-bit and 64-bit, opened its standard menu for an idle script. Selecting Open showed the script window.
+- **Electron 40.10.2** delivered the raw right-click event to a disposable client. Its built-in context menu did not appear. The inactive desktop reported no foreground window and Windows denied the foreground grant. This still needs an interactive desktop check. Discord Phoenix was not tested.
+
+Lotus asks Windows to let only the selected icon's live owner take foreground focus while the Lotus popup is still active. A denied grant does not suppress the callback. This does not bypass Windows focus policy.
+
 ## Running the experiment
 
 Build lotus-app and lotus-settings-window with Cargo using the locked dependencies. Keep lotus.exe and lotus-settings.exe together. No Lotus bridge DLLs are needed for this mode. Run the following in the guest from a console that stays available after Lotus exits.

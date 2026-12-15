@@ -28,6 +28,7 @@ impl ModuleHost {
                 if let Some(tray) = self.desktop.tray() {
                     tray.activate(token, gesture, self.context_menu.handle(), origin);
                 }
+                let _ = self.context_menu.hide();
             }
             PopupAction::System(ContextMenuAction::OpenSettings) => {
                 self.open_settings(dock_model);

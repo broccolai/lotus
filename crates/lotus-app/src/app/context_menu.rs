@@ -445,10 +445,12 @@ impl ContextMenuRuntime {
                 _ => TrayGesture::Click,
             };
         }
-        // The power submenu replaces the current menu at its existing anchor.
+        // Power reuses the anchor. Tray callbacks need foreground permission
+        // from the still-active popup before the action closes it.
         let closed_owner = if matches!(
             action,
             PopupAction::System(ContextMenuAction::RequestShutdown)
+                | PopupAction::Tray { .. }
         ) {
             None
         } else {

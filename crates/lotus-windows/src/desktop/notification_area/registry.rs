@@ -6,8 +6,8 @@ use windows::Win32::UI::Shell::{
     NOTIFYICON_VERSION, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowThreadProcessId, PostMessageW, WM_CONTEXTMENU, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER,
+    AllowSetForegroundWindow, GetCursorPos, GetWindowThreadProcessId, PostMessageW,
+    WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER,
 };
 
 use super::wire::Request;
@@ -176,6 +176,10 @@ impl Registration {
         if !(WM_USER..=0xffff).contains(&self.message) {
             return;
         }
+        // Tray clients can require foreground activation to display their menus.
+        // Only the selected, live owner receives the grant. Still deliver the
+        // input if Windows denies it on an inactive desktop.
+        let _ = unsafe { AllowSetForegroundWindow(self.process) };
         let send = |event: u32| {
             let (w, l) = if self.version == NOTIFYICON_VERSION_4 {
                 (
