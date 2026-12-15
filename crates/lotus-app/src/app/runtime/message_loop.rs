@@ -40,8 +40,12 @@ pub(crate) fn run_message_loop(
     auxiliary: &mut ModuleHost,
 ) -> Result<(), AppError> {
     MessageLoop {
+        supervisor: (runtime.session == crate::app::Session::Standalone)
+            .then(lotus_windows::desktop::host::Supervisor::inherited)
+            .flatten(),
         heartbeat: UiHeartbeatTimer::default(),
         auto_hide_transition: false,
+        maximized: lotus_windows::window_tracker::MaximizedDisplays::default(),
         runtime,
         primary_dock,
         graphics,
@@ -69,8 +73,10 @@ pub(crate) fn flush_frame(
 }
 
 struct MessageLoop<'a, 'runtime> {
+    supervisor: Option<lotus_windows::desktop::host::Supervisor>,
     heartbeat: UiHeartbeatTimer,
     auto_hide_transition: bool,
+    maximized: lotus_windows::window_tracker::MaximizedDisplays,
     runtime: &'a mut RuntimeServices<'runtime>,
     primary_dock: &'a mut PrimaryDock,
     graphics: &'a mut DeviceState,
@@ -146,6 +152,7 @@ impl MessageLoop<'_, '_> {
             HeartbeatCadence::Transition
         } else if self.auxiliary.input_enabled()
             || self.runtime.session.auto_hide(self.dock_model.settings())
+            || self.runtime.session == crate::app::Session::Standalone
         {
             HeartbeatCadence::Interactive
         } else if self.runtime.requires_maintenance(self.window_tracker) {
@@ -316,6 +323,14 @@ impl MessageLoop<'_, '_> {
     }
 
     fn handle_heartbeat(&mut self, timing: &mut MessageTiming) -> Result<(), AppError> {
+        if self
+            .supervisor
+            .as_mut()
+            .is_some_and(lotus_windows::desktop::host::Supervisor::lost)
+        {
+            lotus_windows::interaction::request_exit(0);
+            return Ok(());
+        }
         crate::app::shell_launch::poll(self.primary_dock.window().handle(), self.auxiliary);
         crate::app::activation::poll_close_failures(self.primary_dock.window().handle());
         let auto_hide_changed = self.sync_auto_hide()?;
@@ -349,13 +364,19 @@ impl MessageLoop<'_, '_> {
 
     fn sync_auto_hide(&mut self) -> Result<bool, AppError> {
         let enabled = self.runtime.session.auto_hide(self.dock_model.settings());
+        self.maximized.refresh(
+            self.window_tracker,
+            !enabled && self.runtime.session == crate::app::Session::Standalone,
+        );
         let auto_hide_changed = self.auto_hide.sync(
             self.primary_dock,
             self.dock_model,
             self.auxiliary,
-            enabled,
+            enabled || self.maximized.primary(),
         )?;
-        let monitor_auto_hide_changed = self.auxiliary.sync_monitor_auto_hide(enabled)?;
+        let monitor_auto_hide_changed = self
+            .auxiliary
+            .sync_monitor_auto_hide(enabled, &self.maximized)?;
         self.auto_hide_transition = auto_hide_changed || monitor_auto_hide_changed;
         Ok(self.auto_hide_transition)
     }

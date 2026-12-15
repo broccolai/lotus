@@ -1,0 +1,205 @@
+//! The standalone desktop stays responsive independently of the dock process.
+mod background;
+
+use std::path::Path;
+
+pub use background::{Action, DesktopHost};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, FindWindowW, GetPropW, GetSystemMetrics, GetWindowThreadProcessId,
+    PostMessageW, SM_SHUTTINGDOWN, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW,
+    SetPropW, WM_APP, WM_CANCELMODE, WM_CLOSE, WM_NULL,
+};
+use windows::core::{PCWSTR, w};
+
+use crate::{NativeError, WindowHandle};
+
+const CLASS: PCWSTR = w!("Lotus.DesktopHost");
+const READY: PCWSTR = w!("Lotus.Standalone.Ready");
+const RESTART: u32 = WM_APP + 52;
+
+fn host() -> Option<HWND> {
+    unsafe { FindWindowW(CLASS, PCWSTR::null()) }.ok()
+}
+
+/// The child owns exactly one primary tray receiver and no secondary taskbars.
+/// Check beyond that receiver in case Explorer starts behind it in the Z order.
+pub fn another_desktop(dock_pid: u32) -> bool {
+    if desktop_present()
+        || unsafe { FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) }.is_ok()
+    {
+        return true;
+    }
+    let Ok(first) = (unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }) else {
+        return false;
+    };
+    let mut owner = 0;
+    unsafe { GetWindowThreadProcessId(first, Some(&raw mut owner)) };
+    (owner != 0 && owner != dock_pid)
+        || unsafe { FindWindowExW(None, Some(first), w!("Shell_TrayWnd"), PCWSTR::null()) }
+            .is_ok()
+}
+
+pub fn desktop_present() -> bool {
+    !unsafe { windows::Win32::UI::WindowsAndMessaging::GetShellWindow() }.is_invalid()
+}
+
+const SUPERVISOR: &str = "LOTUS_STANDALONE_SUPERVISOR";
+const SIGN_IN: &str = "LOTUS_STANDALONE_SIGN_IN";
+
+pub fn attach(command: &mut std::process::Command, rehearsal: bool) {
+    command
+        .env(SUPERVISOR, std::process::id().to_string())
+        .env_remove(SIGN_IN);
+    if !rehearsal {
+        command.env(SIGN_IN, "1");
+    }
+}
+
+/// The launcher and dock watch each other. Standalone debug launches have no parent.
+pub struct Supervisor {
+    pid: u32,
+    last_check: Option<std::time::Instant>,
+    sign_in: bool,
+}
+
+impl Supervisor {
+    pub fn inherited() -> Option<Self> {
+        Some(Self {
+            pid: std::env::var(SUPERVISOR).ok()?.parse().ok()?,
+            last_check: None,
+            sign_in: std::env::var_os(SIGN_IN).as_deref()
+                == Some(std::ffi::OsStr::new("1")),
+        })
+    }
+
+    fn window(&self) -> Option<HWND> {
+        host().filter(|&window| {
+            let mut owner = 0;
+            unsafe { GetWindowThreadProcessId(window, Some(&raw mut owner)) };
+            owner == self.pid
+        })
+    }
+
+    pub fn lost(&mut self) -> bool {
+        if self
+            .last_check
+            .is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.last_check = Some(std::time::Instant::now());
+        self.window().is_none()
+    }
+
+    pub fn needs_recovery(&self) -> bool {
+        self.sign_in && !ending_session() && self.window().is_none()
+    }
+
+    pub fn request_restart(&self) -> std::io::Result<()> {
+        let window = self
+            .window()
+            .ok_or_else(|| std::io::Error::other("Desktop host exited"))?;
+        unsafe {
+            PostMessageW(Some(window), WM_CANCELMODE, WPARAM(0), LPARAM(0))?;
+            PostMessageW(
+                Some(window),
+                RESTART,
+                WPARAM(std::process::id() as usize),
+                LPARAM(0),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub fn running() -> bool {
+    host().is_some()
+}
+
+pub fn request_return() -> Result<(), NativeError> {
+    let window = unsafe { FindWindowW(CLASS, PCWSTR::null())? };
+    unsafe {
+        PostMessageW(Some(window), WM_CANCELMODE, WPARAM(0), LPARAM(0))?;
+        PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+    }
+    Ok(())
+}
+
+/// Only the Windows policy itself can select sign-in mode. Never modify it here.
+pub fn selected_by_policy(executable: &Path) -> bool {
+    let Ok(key) = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Policies\System")
+    else {
+        return false;
+    };
+    let Ok(value) = key.get_string("Shell") else {
+        return false;
+    };
+    let command = value.trim();
+    let path = command
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(command);
+    Path::new(path).canonicalize().is_ok_and(|configured| {
+        executable
+            .canonicalize()
+            .is_ok_and(|current| current == configured)
+    })
+}
+
+pub fn windows_directory() -> std::io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+
+    use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
+    let mut buffer = [0_u16; 260];
+    let count = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
+    if count == 0 || count >= buffer.len() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(std::ffi::OsString::from_wide(&buffer[..count]).into())
+}
+
+pub fn ending_session() -> bool {
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
+/// Advertise readiness only after the first frame. The property belongs to
+/// this window and disappears with it, including after an abrupt process exit.
+pub fn ready(window: WindowHandle) -> Result<(), NativeError> {
+    let marker = HANDLE(std::ptr::without_provenance_mut(1));
+    unsafe { SetPropW(window.raw(), READY, Some(marker))? };
+    Ok(())
+}
+
+fn dock(pid: u32) -> Option<HWND> {
+    let hwnd = unsafe { FindWindowW(w!("Lotus.NativeWindow"), w!("Lotus")) }.ok()?;
+    let mut owner = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut owner)) };
+    (pid == owner).then_some(hwnd)
+}
+
+pub fn responsive(pid: u32) -> bool {
+    let Some(window) = dock(pid) else {
+        return false;
+    };
+    unsafe {
+        !GetPropW(window, READY).is_invalid()
+            && SendMessageTimeoutW(
+                window,
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                150,
+                None,
+            )
+            .0 != 0
+    }
+}
+
+pub fn close_dock(pid: u32) {
+    if let Some(window) = dock(pid) {
+        let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}

@@ -325,6 +325,9 @@ pub fn run() -> Result<(), AppError> {
         &mut auxiliary,
         lotus_ui::frame::FrameTrigger::Changes,
     )?;
+    if session == Session::Standalone {
+        lotus_windows::desktop::host::ready(primary_dock.window().handle())?;
+    }
     startup_phases.record_after_first_frame(first_frame_started.elapsed());
     let mut runtime = RuntimeServices {
         settings_persistence,

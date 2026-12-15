@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use lotus_settings_protocol::{Reply, SupportAction, SupportOutcome};
-use lotus_windows::interaction::request_exit;
 use lotus_windows::{WindowHandle, startup as startup_registration};
 
 use super::settings_commit::restart_current_process;
@@ -203,10 +202,7 @@ pub(super) fn complete_reset_lotus(
 
 fn finish_reset(context: &SettingsEventContext<'_>) -> SupportOutcome {
     match restart_current_process(context.startup_mode) {
-        Ok(()) => {
-            request_exit(0);
-            SupportOutcome::Restarting
-        }
+        Ok(()) => SupportOutcome::Restarting,
         Err(error) => {
             lotus_windows::diagnostics::record_error(
                 "settings.reset_restart_failed",

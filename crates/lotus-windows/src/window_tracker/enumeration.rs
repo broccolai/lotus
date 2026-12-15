@@ -182,7 +182,8 @@ pub(super) fn should_include_window(hwnd: HWND) -> bool {
 fn excluded_window_class(class_name: &str) -> bool {
     matches!(
         class_name,
-        "Progman"
+        "Lotus.DesktopHost"
+            | "Progman"
             | "WorkerW"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"

@@ -115,7 +115,9 @@ impl MonitorDock {
         &mut self,
         enabled: bool,
         popup_open: bool,
+        maximized: &lotus_windows::window_tracker::MaximizedDisplays,
     ) -> Result<bool, AppError> {
+        let enabled = enabled || maximized.contains(&self.window);
         if !enabled || self.window.is_fullscreen_occluded() {
             if !self.auto_hide_engaged {
                 return Ok(false);

@@ -95,6 +95,10 @@ pub struct Display {
 }
 
 impl Display {
+    pub(crate) const fn is_primary(self) -> bool {
+        self.is_primary
+    }
+
     pub fn dpi(self) -> Result<DpiScale> {
         let mut horizontal = 0;
         let mut vertical = 0;

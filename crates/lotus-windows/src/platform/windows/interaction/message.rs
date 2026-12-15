@@ -45,6 +45,8 @@ impl NativeMessage {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MessagePumpError;
 
+impl std::error::Error for MessagePumpError {}
+
 impl fmt::Display for MessagePumpError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("GetMessageW failed")

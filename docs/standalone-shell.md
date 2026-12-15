@@ -1,6 +1,33 @@
 # Standalone Lotus experiment
 
-The experiment asks whether Windows can provide folder windows and system controls while Lotus runs without an Explorer desktop. It does not register a shell or change the system at sign-in. For full sign-in testing use a disposable Windows VM with a snapshot, an independent way to open Task Manager, and an already shell-free interactive session. A normal Windows desktop, including a default Windows Sandbox session, already has a shell.
+Lotus can run a dock, notification area and wallpaper on a desktop without an Explorer taskbar. Windows still handles window creation, sizing, composition and ordinary app activation. The standalone dock delegates folder windows to Windows. The ordinary Explorer-backed installation remains the default.
+
+**Status:** tested on an inactive Win32 desktop inside an existing logon. Cold sign-in and recovery to Explorer under a custom shell policy have **not** been proved. No Lotus installer, settings action or launcher command writes a shell policy. Do not replace the daily shell on the strength of a rehearsal.
+
+## Supervised rehearsal
+
+Build with `cargo build --locked -p lotus-app -p lotus-settings-window`. Keep `lotus-shell.exe`, `lotus.exe` and `lotus-settings.exe` together. The normal desktop already has a shell. On a separate, shell-free desktop with an independent console, run
+
+    .\lotus-shell.exe --rehearse
+
+This refuses an existing desktop shell or even a hidden taskbar. It will never start Explorer as a recovery action. Right-click the wallpaper for **Open Files**, **Task Manager**, **Restart Lotus** or **End rehearsal**. From another process on that desktop, `lotus-shell.exe --return` asks the host to stop. The direct `lotus.exe --standalone-shell` path is still useful for dock-only debugging and has no wallpaper or supervisor.
+
+The host uses Windows PaintDesktop over the virtual monitor bounds. It stays separate from the dock and its GPU resources. The dock publishes readiness after its first frame. The host checks that window and its owning process once per second while the menu is closed. It allows 30 missed checks during startup or 20 consecutive misses after readiness. A requested stop gets five seconds before forced termination of that child only. Two retries are allowed. After 120 consecutive healthy checks, the failure count resets. An intentional quit ends the session. A settings restart goes through the same host and reopens Settings. A competing desktop or taskbar causes Lotus to yield.
+
+The dock checks for loss of its own supervisor. If it disappears, the dock exits and releases the notification area. In a sign-in trial only, it asks the policy-selected launcher to recover Windows. This depends on the dock still processing messages. Keep a separate recovery path for loss of both processes.
+
+The lab uses `%LOCALAPPDATA%\Lotus\standalone-lab` for settings and search history. Updates, login registration, the Explorer guardian, badge reader and AppBar reservations stay off. Edge reveal is the default. With auto-hide turned off, a tracked maximized window temporarily enables edge reveal on its own monitor. Lotus never changes the shared Windows work area or resizes application windows. This does not reserve room for every snapped or custom borderless window.
+
+## Sign-in trial contract
+
+The separate sign-in path requires the [per-user Custom User Interface policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-winlogon#customshell) to already point to the full launcher path, with no arguments. Only use a recoverable test account with an independent administrator and a known way to restore the previous policy. Keep the executable at a stable path outside Cargo build output. Before any trial, record the original policy and verify access to Task Manager and policy recovery.
+
+- From an existing Explorer desktop, `lotus-shell.exe --arm-once` checks the policy and both companion files. It creates `next-sign-in` in the lab directory for this executable only. Check the process exit code. Zero means success.
+- `lotus-shell.exe --cancel` removes that permission. It does not change policy.
+- At sign-in the launcher consumes permission **before** starting the dock. Missing, mismatched, undeletable or hour-old permission means it should start Windows instead. When Lotus exits or exhausts its retries, the launcher attempts to start the system Explorer and checks for a registered desktop for up to ten seconds. It requests Task Manager if the desktop fails to appear. It skips recovery during sign-out.
+- To leave a running trial, choose **Return to Windows** on the wallpaper or run `lotus-shell.exe --return`. If both Lotus processes are unavailable, use Ctrl+Shift+Esc or Ctrl+Alt+Delete to reach Task Manager and restore the previous policy through the independent recovery path. A folder window alone is not proof that the Windows shell is back.
+
+**The policy persists.** One use applies to the permission file only. Restore the previous policy and verify a normal sign-in before moving, deleting or updating the launcher. If Windows cannot start the launcher, its fallback cannot run.
 
 ## Verified on a separate Win32 desktop
 
@@ -35,28 +62,20 @@ Right-click checks sent mouse messages to the Lotus row and inspected the client
 
 Lotus asks Windows to let only the selected icon's live owner take foreground focus while the Lotus popup is still active. A denied grant does not suppress the callback. This does not bypass Windows focus policy.
 
-## Running the experiment
+## Recovery and layout checks
 
-Build lotus-app and lotus-settings-window with Cargo using the locked dependencies. Keep lotus.exe and lotus-settings.exe together. No Lotus bridge DLLs are needed for this mode. Run the following in the guest from a console that stays available after Lotus exits.
+The supervised rehearsal handled a frozen dock UI thread, two successive crashes and a bounded stop at the third failure. A disposable tray client registered again after replacement. Killing the supervisor caused the dock to exit and release its receiver. The external return command also worked with the desktop menu open. A simulated foreign taskbar caused a clean exit without closing the foreign window. A missing dock executable ended rehearsal without launching a desktop.
 
-    .\lotus.exe --standalone-shell
+A maximized fixture on the primary monitor temporarily hid the dock. On the portrait monitor with replicas enabled, only the portrait dock hid. Restore and minimize returned the docks to their prior bounds. The host spanned the measured virtual screen. These checks used window messages and bounds, without physical keyboard or pointer input or visual inspection of wallpaper pixels.
 
-The launch guard rejects a registered desktop shell or an existing taskbar, even a hidden one. A negative check is only a snapshot. It does not prove the machine is isolated. Never run the experiment during ordinary sign-in. Launching without the flag follows the ordinary Lotus startup path.
-
-The lab uses %LOCALAPPDATA%\Lotus\standalone-lab for its settings and search history. Updates, login registration, the Explorer guardian, badge reader, AppBar reservations and Explorer tray integration stay off. Search remains enabled. The dock defaults to edge reveal because Windows has no Explorer work-area reservation in this experiment. Disabling auto-hide can cover maximized content.
+A disposable launcher harness used real temporary permission files with simulated policy, desktop and process-launch responses. It checked arming, cancellation, expiry, path mismatch, consumption, failure fallback, shutdown and the Task Manager decision. It cannot establish what Windows actually does at sign-in.
 
 ## Checking folder delegation
 
-In a second guest console run the observer from the repository.
+Run `scripts/diagnostics/observe-desktop-shell.ps1 -Seconds 60` from a second console on the same desktop. Expect zero shell windows and Windows taskbars, one Lotus desktop host and one Lotus tray receiver in a supervised rehearsal. The observer samples every 250 ms and can miss short transitions.
 
-    .\scripts\diagnostics\observe-desktop-shell.ps1 -Seconds 60
+Use **> files** and the wallpaper menu to open the profile folder. Check navigation, context menus and file dialogs, then close and repeat. A new tab may reuse a window. Verify that the shell and taskbar stay absent. On exit the host and receiver counts should both return to zero.
 
-1. Confirm ShellWindow is false and TaskbarsIncludingHidden is zero before launching Lotus.
-2. Open Lotus Search with the Windows key. Enter **> files** and select **Open Files**. Lotus asks Windows to open the user profile folder through ShellExecuteEx. It does not launch an unqualified explorer.exe command.
-3. Check that a folder window opens and navigation, context menus and file dialogs work. Close the window and repeat. The observer counts visible CabinetWClass windows without collecting titles or paths. A new tab may reuse a window.
-4. Expect one LotusTrayReceivers entry while the lab runs and zero when it exits. If a shell window or another taskbar appears, record the OS build and the action. This is a failed separation test even if the folder opened. The observer samples every 250 ms and can miss short transitions.
-5. Try **> task manager**, switching between open apps, fullscreen, display changes, the mixer, network settings and date/time settings. Verify that no native taskbar appears. Use **> quit lotus** to return to the guest console. Restore the snapshot after testing.
+## Remaining interactive checks
 
-## Limits
-
-The normal Explorer-backed mode remains the default. The lab has no desktop icon host, native Start or calendar flyout, automatic crash relaunch or sign-in integration. Settings receives the desktop mode and omits sign-in, taskbar replacement, badges, update channel, initial setup and Explorer recovery in the lab. The required Search switches are omitted too. The host independently enforces the standalone restrictions on Apply. An action being accepted by Windows does not establish that its UI works without Explorer. Validate that in a guest before deciding which normal-mode code can retire.
+Verify cold sign-in, startup applications, actual Explorer recovery, wallpaper appearance, physical Windows-key and Alt+Tab routing, foreground-sensitive tray menus, edge reveal, fullscreen games, display changes, sleep and resume. Test Task Manager, the mixer, network and time settings in that session. Lotus does not host desktop icons, emulate Start or the calendar flyout, or replay Windows startup entries. The standalone settings UI omits Explorer-dependent and sign-in controls. Keep ordinary desktop integration until the real session tests pass.

@@ -85,8 +85,6 @@ pub(super) fn apply_persisted_settings(
         let startup_mode = context.startup_mode;
         if let Err(error) = restart_current_process(startup_mode) {
             show_restart_error(owner, &error);
-        } else {
-            request_exit(0);
         }
     }
     Ok(())
@@ -164,6 +162,13 @@ fn show_restart_error(owner: WindowHandle, error: &RestartError) {
 }
 
 pub(super) fn restart_current_process(mode: StartupMode) -> Result<(), RestartError> {
+    if mode == StartupMode::StandaloneShell
+        && let Some(parent) = lotus_windows::desktop::host::Supervisor::inherited()
+    {
+        // The parent closes this dock only after it has accepted the restart.
+        parent.request_restart()?;
+        return Ok(());
+    }
     let executable = std::env::current_exe()?;
     // Start the known executable directly: a shell extension must not delay the
     // handoff, and the current process exits only after creation succeeds.
@@ -179,5 +184,6 @@ pub(super) fn restart_current_process(mode: StartupMode) -> Result<(), RestartEr
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()?;
+    request_exit(0);
     Ok(())
 }

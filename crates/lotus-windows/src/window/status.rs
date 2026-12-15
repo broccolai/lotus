@@ -332,7 +332,7 @@ impl StatusWindow {
 pub struct DockReplicaWindow(StatusWindow);
 
 impl DockReplicaWindow {
-    pub(super) fn display_bounds(&self) -> Option<ScreenArea> {
+    pub(crate) fn display_bounds(&self) -> Option<ScreenArea> {
         self.0.display.map(|display| display.bounds)
     }
 

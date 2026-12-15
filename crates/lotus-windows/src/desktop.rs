@@ -1,6 +1,7 @@
 use thiserror::Error;
 use windows::Win32::System::Shutdown::LockWorkStation;
 
+pub mod host;
 mod notification_area;
 mod standalone;
 pub use notification_area::NotificationArea;
@@ -10,7 +11,7 @@ pub use standalone::StandaloneDesktop;
 /// A shell experiment must never take ownership from an existing desktop.
 /// Check both shell registration and taskbar discovery during shell startup.
 pub fn shell_present() -> bool {
-    !unsafe { windows::Win32::UI::WindowsAndMessaging::GetShellWindow() }.is_invalid()
+    host::desktop_present()
         || !crate::platform::windows::taskbar::taskbar_windows().is_empty()
 }
 

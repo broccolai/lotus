@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Error;
 
 pub(crate) use self::enumeration::process_image_path;
+pub use self::foreground::MaximizedDisplays;
 use crate::application_identity::window_application_identity_in_apartment;
 use crate::background_worker::BackgroundWorker;
 use crate::launch::ComApartment;

@@ -120,10 +120,11 @@ impl MonitorDocks {
         &mut self,
         enabled: bool,
         popup_open: bool,
+        maximized: &lotus_windows::window_tracker::MaximizedDisplays,
     ) -> Result<bool, AppError> {
         let mut changed = false;
         for dock in &mut self.docks {
-            changed |= dock.sync_auto_hide(enabled, popup_open)?;
+            changed |= dock.sync_auto_hide(enabled, popup_open, maximized)?;
         }
         Ok(changed)
     }

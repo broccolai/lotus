@@ -112,3 +112,63 @@ pub(super) fn same_monitor(left: HWND, right: HWND) -> bool {
 const fn u32_size<T>() -> u32 {
     size_of::<T>() as u32
 }
+
+/// A separate desktop shares the Windows work area with other processes. Yield
+/// the dock locally, without changing monitor work areas or moving app windows.
+#[derive(Default)]
+pub struct MaximizedDisplays {
+    primary: bool,
+    secondary: Vec<crate::platform::windows::display::ScreenArea>,
+    observed: Option<std::time::Instant>,
+}
+
+impl MaximizedDisplays {
+    pub fn refresh(&mut self, tracker: &super::WindowTracker, enabled: bool) {
+        if !enabled {
+            self.primary = false;
+            self.secondary.clear();
+            self.observed = None;
+            return;
+        }
+        if self
+            .observed
+            .is_some_and(|time| time.elapsed() < std::time::Duration::from_millis(200))
+        {
+            return;
+        }
+        self.observed = Some(std::time::Instant::now());
+        self.primary = false;
+        self.secondary.clear();
+        for window in tracker.current_windows() {
+            let Some(hwnd) = hwnd_from_window_id(window.id) else {
+                continue;
+            };
+            if !unsafe { IsZoomed(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
+                continue;
+            }
+            let Some(display) = super::with_live_tracked_window(window.key(), |live| {
+                should_include_window(live)
+                    .then(|| crate::platform::windows::display::nearest_display(live).ok())
+                    .flatten()
+            })
+            .flatten() else {
+                continue;
+            };
+            if display.is_primary() {
+                self.primary = true;
+            } else if !self.secondary.contains(&display.bounds) {
+                self.secondary.push(display.bounds);
+            }
+        }
+    }
+
+    pub const fn primary(&self) -> bool {
+        self.primary
+    }
+
+    pub fn contains(&self, replica: &crate::window::DockReplicaWindow) -> bool {
+        replica
+            .display_bounds()
+            .is_some_and(|bounds| self.secondary.contains(&bounds))
+    }
+}

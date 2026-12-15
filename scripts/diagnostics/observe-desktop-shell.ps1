@@ -48,13 +48,15 @@ do {
         [LotusLab.Desktop]::Count('Shell_SecondaryTrayWnd', $false, $false)
     $receivers = [LotusLab.Desktop]::Count('Shell_TrayWnd', $false, $true)
     $folders = [LotusLab.Desktop]::Count('CabinetWClass', $true, $false)
-    $current = "$desktop/$bars/$receivers/$folders"
+    $hosts = [LotusLab.Desktop]::Count('Lotus.DesktopHost', $false, $false)
+    $current = "$desktop/$bars/$receivers/$folders/$hosts"
     if ($current -ne $last) {
         [pscustomobject]@{
             ElapsedMs = $timer.ElapsedMilliseconds
             ShellWindow = $desktop
             TaskbarsIncludingHidden = $bars
             LotusTrayReceivers = $receivers
+            LotusDesktopHosts = $hosts
             VisibleFolderWindows = $folders
         }
         $last = $current

@@ -1,5 +1,6 @@
 [package]
 name = "lotus-app"
+default-run = "lotus"
 version.workspace = true
 description = "Lotus process lifecycle and feature composition"
 edition.workspace = true
@@ -10,6 +11,10 @@ authors.workspace = true
 [[bin]]
 name = "lotus"
 path = "src/main.rs"
+
+[[bin]]
+name = "lotus-shell"
+path = "src/shell/main.rs"
 
 [dependencies]
 lotus-assets.workspace = true

@@ -89,9 +89,10 @@ impl ModuleHost {
     pub(in crate::app) fn sync_monitor_auto_hide(
         &mut self,
         enabled: bool,
+        maximized: &lotus_windows::window_tracker::MaximizedDisplays,
     ) -> Result<bool, AppError> {
         let popup_open = self.context_menu_is_visible();
-        self.monitors.sync_auto_hide(enabled, popup_open)
+        self.monitors.sync_auto_hide(enabled, popup_open, maximized)
     }
 
     pub(in crate::app) fn monitor_docks_own_window(
