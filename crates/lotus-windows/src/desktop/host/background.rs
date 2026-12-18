@@ -104,7 +104,7 @@ impl DesktopHost {
             if message.target_window() == Some(self.window.handle()) {
                 match message.id() {
                     WM_TIMER if message.parameter() == 1 => {
-                        if self.window.state().poll() {
+                        if self.window.is_visible() && self.window.state().poll() {
                             let _ = unsafe {
                                 InvalidateRect(Some(self.window.hwnd()), None, false)
                             };
@@ -149,6 +149,11 @@ impl DesktopHost {
                         continue;
                     }
                     REPOSITION => {
+                        // Only the active wallpaper surface may show itself. A hidden
+                        // recovery host still receives display and wallpaper broadcasts.
+                        if !self.window.is_visible() {
+                            continue;
+                        }
                         let _ = self.place();
                         self.window.state().reset();
                         let _ = unsafe {

@@ -101,9 +101,41 @@ Rotation alone previously left a 480-pixel strip uncovered below the old
 colours reached the lower part of the rotated display and survived the
 return to landscape. Only one virtual display was attached.
 
+#### Dock replacement and desktop redraw, 18 December
+
+On the inspected Shell32 build, CDesktopBrowser::_OnCreate (0x4a7e79)
+gets the tray HWND once. PaintWallpaper (0xe95d2) and
+GetViewRectsMinusToolbar (0x12d481) reuse it to read TaskbarMonitor.
+The dock can restart independently of this browser. A new receiver with
+the same class and property cannot repair the browser's cached handle.
+
+In the combined guest, terminating the verified dock child replaced the
+tray and left the desktop window unchanged. The wallpaper initially looked
+correct. Dragging a selection and releasing it exposed a black rectangle.
+All 69,690 pixels in a 230 by 303 interior sample were black. With a
+message-only window owned by the desktop STA supplying the monitor for
+the browser lifetime, the repeat restored the original coral across the
+same sample. The new dock reserved the same 64 pixels. This window has no
+tray registration, does not receive application icons and exits with the view.
+
+Changing wallpaper after recovery exposed another failure. The supervisor's
+hidden background showed itself on a settings broadcast and covered the icons.
+The desktop list still existed and reported the correct size. Keeping the
+hidden host out of repositioning fixed this. After another dock replacement
+the five icons stayed visible across a JPEG change, portrait rotation and
+return to landscape. The dock followed the bottom edge. A right-click opened
+the classic Windows desktop menu and an outside click restored the image
+under it exactly. Application Manager ran throughout both comparisons.
+
+One routing issue remains in the combined fixture. The dock's
+[view event sender](../crates/lotus-windows/src/desktop/host.rs) targets
+GetShellWindow, now Progman. The [controller loop](../vendor/nickel-uwu/src/host.rs)
+checks its own separate window. Verify delivery to the actual controller
+before relying on packaged window behavior in this configuration.
+
 Keep desktop extensions out of the daily supervisor. The same-process guest
-fixture tests ownership only. Before enabling this at sign-in, verify isolated
-process recovery, tray replacement, a real sign-in and multiple monitors.
+fixture tests ownership and dock recovery only. Before enabling this at sign-in,
+verify isolated desktop process recovery, a real sign-in and multiple monitors.
 Keep Ctrl + right-click available as an independent route to Lotus recovery.
 Do not forward arbitrary private messages between processes or store a
 parallel desktop layout.

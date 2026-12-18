@@ -10,9 +10,10 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, S_OK, WPARAM};
+use windows::Win32::Foundation::{E_POINTER, HANDLE, HWND, LPARAM, LRESULT, S_OK, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+    MONITOR_DEFAULTTOPRIMARY, MonitorFromWindow, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
+    RedrawWindow,
 };
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -23,9 +24,10 @@ use windows::Win32::UI::Shell::{
     SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowExW, FindWindowW, GetMessagePos, GetPropW,
-    GetWindowThreadProcessId, PostMessageW, SendMessageW, WM_DISPLAYCHANGE, WM_NCDESTROY,
-    WM_RBUTTONDOWN, WM_RBUTTONUP,
+    AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, FindWindowExW, FindWindowW,
+    GetMessagePos, GetPropW, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW,
+    RemovePropW, SendMessageW, SetPropW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DISPLAYCHANGE,
+    WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
 };
 use windows::core::{
     BOOL, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCWSTR, implement, interface,
@@ -106,10 +108,59 @@ pub fn check_native_desktop() -> Result<()> {
     }
     unsafe { OleInitialize(None)? };
     let _apartment = Apartment;
-    run(tray, parent.pid)
+    run(parent.pid)
 }
 
-fn run(tray: HWND, supervisor: u32) -> Result<()> {
+// CDesktopBrowser caches the site HWND at creation and reads TaskbarMonitor
+// from it on every repaint. The actual tray dies with the dock. Keep this
+// zero-size window on the desktop STA for the whole browser lifetime.
+struct DesktopAnchor(HWND);
+
+impl DesktopAnchor {
+    fn create() -> Result<Self> {
+        let anchor = Self(unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )?
+        });
+        refresh_monitor(anchor.0)?;
+        Ok(anchor)
+    }
+}
+
+impl Drop for DesktopAnchor {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = RemovePropW(self.0, w!("TaskbarMonitor"));
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
+fn refresh_monitor(anchor: HWND) -> windows::core::Result<()> {
+    // During a dock restart the primary display is still a valid paint target.
+    let pid = super::host().map_or(0, |host| unsafe {
+        u32::try_from(GetPropW(host, super::RESPONSIVE_DOCK).0.addr()).unwrap_or_default()
+    });
+    let dock = super::dock(pid).unwrap_or_default();
+    unsafe {
+        let monitor = MonitorFromWindow(dock, MONITOR_DEFAULTTOPRIMARY);
+        SetPropW(anchor, w!("TaskbarMonitor"), Some(HANDLE(monitor.0)))
+    }
+}
+
+fn run(supervisor: u32) -> Result<()> {
     type Create = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
     type Pump = unsafe extern "system" fn(*mut c_void) -> BOOL;
     // Only the inspected x64 system DLL has this private ordinal pair. The
@@ -122,8 +173,9 @@ fn run(tray: HWND, supervisor: u32) -> Result<()> {
     let create: Create = unsafe { std::mem::transmute(ordinal(200)?) };
     let pump: Pump = unsafe { std::mem::transmute(ordinal(201)?) };
     let desktop = Rc::new(Cell::new(HWND::default()));
+    let anchor = DesktopAnchor::create()?;
     let site: ITraySite = Site {
-        tray,
+        tray: anchor.0,
         desktop: Rc::clone(&desktop),
     }
     .into();
@@ -142,7 +194,11 @@ fn run(tray: HWND, supervisor: u32) -> Result<()> {
     for (message, flags) in [(0x45e, 0), (0x45c, 3), (0x45b, 0)] {
         unsafe { SendMessageW(window, message, Some(WPARAM(flags)), Some(LPARAM(0))) };
     }
-    unsafe { SetWindowSubclass(window, Some(display_change), 1, 0).ok()? };
+    let tray = anchor.0;
+    unsafe {
+        SetWindowSubclass(window, Some(display_change), 1, tray.0.expose_provenance())
+            .ok()?;
+    }
     let view = unsafe {
         FindWindowExW(Some(window), None, w!("SHELLDLL_DefView"), PCWSTR::null())?
     };
@@ -163,8 +219,11 @@ unsafe extern "system" fn display_change(
     w: WPARAM,
     l: LPARAM,
     id: usize,
-    _: usize,
+    anchor: usize,
 ) -> LRESULT {
+    if matches!(message, WM_DISPLAYCHANGE | WM_SETTINGCHANGE) {
+        let _ = refresh_monitor(HWND(std::ptr::with_exposed_provenance_mut(anchor)));
+    }
     if message == WM_NCDESTROY {
         let _ = unsafe { RemoveWindowSubclass(hwnd, Some(display_change), id) };
     }
