@@ -1,48 +1,60 @@
 use std::ffi::c_void;
-use std::mem::size_of;
 
 use lotus_core::fullscreen::{ScreenRect, is_fullscreen_foreground};
 use lotus_core::window::WindowId;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow,
-};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW,
     GetWindowThreadProcessId, IsIconic, IsZoomed, WS_CAPTION,
 };
 
 use super::enumeration::should_include_window;
+use crate::platform::windows::display::{Display, nearest_display};
 const FULLSCREEN_EDGE_TOLERANCE: i32 = 2;
 pub(super) fn observe_fullscreen_window(own_process_id: u32) -> Option<WindowId> {
     let id = observe_foreground_window(own_process_id)?;
     is_fullscreen_window(id).then_some(id)
 }
 pub(super) fn is_fullscreen_window(id: WindowId) -> bool {
-    let Some(hwnd) = hwnd_from_window_id(id) else {
-        return false;
-    };
+    fullscreen_display(id).is_some()
+}
+
+/// A sliding dock can temporarily be over an adjacent display. Compare its
+/// assigned monitor with the foreground window, never the moving dock HWND.
+#[derive(Clone, Copy)]
+pub struct FullscreenDisplay(Display);
+
+impl FullscreenDisplay {
+    pub const fn primary(self) -> bool {
+        self.0.is_primary()
+    }
+
+    pub fn contains(self, replica: &crate::window::DockReplicaWindow) -> bool {
+        replica.display_bounds() == Some(self.0.bounds)
+    }
+}
+
+pub(super) fn fullscreen_display(id: WindowId) -> Option<FullscreenDisplay> {
+    let hwnd = hwnd_from_window_id(id)?;
     if unsafe { IsIconic(hwnd) }.as_bool() || !should_include_window(hwnd) {
-        return false;
+        return None;
     }
     let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) }.cast_unsigned();
     if unsafe { IsZoomed(hwnd) }.as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0 {
-        return false;
+        return None;
     }
-    let Some(window) = content_bounds(hwnd) else {
-        return false;
-    };
-    let Some(monitor) = monitor_bounds(hwnd) else {
-        return false;
-    };
+    let window = content_bounds(hwnd)?;
+    let display = nearest_display(hwnd).ok()?;
     is_fullscreen_foreground(
         true,
         screen_rect(window),
-        screen_rect(monitor),
+        display.bounds.into(),
         FULLSCREEN_EDGE_TOLERANCE,
     )
+    .then_some(FullscreenDisplay(display))
 }
+
 pub(super) fn observe_foreground_window(own_process_id: u32) -> Option<WindowId> {
     let hwnd = unsafe { GetForegroundWindow() };
     let id = window_id(hwnd)?;
@@ -65,19 +77,6 @@ fn content_bounds(hwnd: HWND) -> Option<RECT> {
         bottom: origin.y.checked_add(bounds.bottom)?,
     })
 }
-fn monitor_bounds(hwnd: HWND) -> Option<RECT> {
-    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    if monitor.is_invalid() {
-        return None;
-    }
-    let mut info = MONITORINFO {
-        cbSize: u32_size::<MONITORINFO>(),
-        ..MONITORINFO::default()
-    };
-    unsafe { GetMonitorInfoW(monitor, &raw mut info) }
-        .as_bool()
-        .then_some(info.rcMonitor)
-}
 const fn screen_rect(rect: RECT) -> ScreenRect {
     ScreenRect {
         left: rect.left,
@@ -96,23 +95,6 @@ pub(super) fn hwnd_from_window_id(window: WindowId) -> Option<HWND> {
     let address = usize::try_from(window.get()).ok()?;
     (address != 0).then(|| HWND(std::ptr::with_exposed_provenance_mut::<c_void>(address)))
 }
-pub(super) fn same_monitor(left: HWND, right: HWND) -> bool {
-    let (left, right) = unsafe {
-        (
-            MonitorFromWindow(left, MONITOR_DEFAULTTONEAREST),
-            MonitorFromWindow(right, MONITOR_DEFAULTTONEAREST),
-        )
-    };
-    !left.is_invalid() && left == right
-}
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Win32 ABI scalar sizes are fixed and far below u32::MAX"
-)]
-const fn u32_size<T>() -> u32 {
-    size_of::<T>() as u32
-}
-
 /// A separate desktop shares the Windows work area with other processes. Yield
 /// the dock locally, without changing monitor work areas or moving app windows.
 #[derive(Default)]
@@ -148,7 +130,7 @@ impl MaximizedDisplays {
             }
             let Some(display) = super::with_live_tracked_window(window.key(), |live| {
                 should_include_window(live)
-                    .then(|| crate::platform::windows::display::nearest_display(live).ok())
+                    .then(|| nearest_display(live).ok())
                     .flatten()
             })
             .flatten() else {

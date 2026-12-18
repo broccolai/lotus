@@ -2,6 +2,24 @@
 
 For current behavior see [Application Manager](application-manager-startup.md) and [native Snap](native-snap.md). The inventory below records the early limited controller and isolated probes. In particular, the status of slots 4, 6 and 44 below predates the embedded host. The Lotus tiler has since been retired.
 
+## Embedded desktop checks
+
+These checks used Windows 11 Enterprise LTSC 26100.8875 on 18 December 2026. Each run started from a fresh offline guest with no Explorer process. The guest supervisor suppressed startup apps. The desktop used the embedded controller and a release build of the Lotus dock. These results do not validate the installed Pro session or attribute a feature to a single component.
+
+| Action | Evidence | Remaining limit |
+| --- | --- | --- |
+| Volume and network | A click on each dock icon opened Windows Quick Settings. The panel area matched the direct `ms-controlcenter:` and `ms-availablenetworks:` controls respectively. | The guest had no usable audio device or Wi-Fi adapter. Device and network selection need hardware checks. |
+| Windows shortcuts | Win+A, Win+Ctrl+V, Win+K and Win+P showed native panels. | The virtual graphics adapter reported that projection was unavailable. No devices were connected or switched. |
+| Tray menu | A separate Win32 client added an icon, received the legacy right-button-up callback on keyboard activation, opened its menu, reported one item selection and removed the icon. | Real third-party apps, GUID-based clients and monitor changes need separate coverage. |
+| Rotation | After switching from 1280 by 800 to 800 by 1280, the dock stayed at the bottom. Win+Alt+Down arranged a test window in the lower half and showed Snap Assist. Windows still reported the window arranged after returning to landscape. | One virtual display at 100% scaling. |
+| Fullscreen | The foreground test form left the dock exposed when normal and maximized. At 1280 by 800, the maximized work area ended at y=736. Borderless fullscreen covered the dock and owned its center hit point. Restore returned that point to Lotus. | One virtual display. Mixed-DPI and stacked displays still need physical checks. |
+| App switching | With the Lotus switcher disabled, holding Alt and tapping Tab displayed the Windows thumbnail switcher. Releasing Alt switched focus from B to A, then back to B on repeat. Ctrl+Alt+Tab and Enter selected A again. | A simultaneous synthetic key release left the picker visible. Win+Tab changed focus without showing Task View. Win+M did not visibly minimize the fixtures. |
+| Notifications | Windows reported Enabled after accepting a synthetic notification. No banner or user callback appeared, even after launching the Action Center protocol. | Earlier Explorer controls displayed the same fixture and accepted a click and dismissal. Cleanup callbacks do not count. |
+| Input UI | A separate guest allowed the default controller list without excluding the touch keyboard experience. Startup succeeded, but neither Win+V nor Win+period showed a panel. | No evidence that a given component initialized successfully just because startup completed. The daily exclusion stays in place. |
+| Other shortcuts | Win+N, Win+Alt+D, Win+X and Win+R produced no visible panel. Shell.FileRun, the Run shortcut and the Run namespace item also returned without showing a dialog. | Keep clock settings available. Successful dispatch alone is insufficient. |
+
+For future comparisons, measure dock targets from the current right edge after other windows have settled. Verify the window under the pointer belongs to the test dock. Compare the actual panel against a direct activation and confirm the same supervisor and dock survived the entire action.
+
 ## Historical decision for Windows 11 25H2, build 26200.8875
 
 1. **Keep the trial limited. The original six-class run is recorded below. Slot 21 was subsequently verified for synthetic clipboard delivery in the VM and added to the one-sign-in trial.** It restored monitor discovery for capture and enabled acrylic. Before making it the daily path, repeat cold sign-in, display changes, sleep, dock restart and return to Explorer. Keep the smaller material helper as fallback.

@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use lotus_windows::graphics::{DeviceState, SurfaceError, SurfaceSize};
-use lotus_windows::window_tracker::WindowTracker;
+use lotus_windows::window_tracker::{FullscreenDisplay, WindowTracker};
 
 use crate::app::modules::ModuleHost;
 use crate::app::primary_dock::PrimaryDock;
@@ -256,8 +256,9 @@ pub(crate) fn apply_fullscreen_visibility(
     model: &DockRuntime,
     auxiliary: &mut ModuleHost,
 ) -> Result<(), AppError> {
-    let fullscreen_present =
-        tracker.fullscreen_on_same_monitor(primary_dock.window().handle());
+    let fullscreen_present = tracker
+        .fullscreen_display()
+        .is_some_and(FullscreenDisplay::primary);
     let temporarily_revealed = auxiliary.launcher_is_visible();
     let occluded = !dock_visible(
         model.settings().hide_when_fullscreen,

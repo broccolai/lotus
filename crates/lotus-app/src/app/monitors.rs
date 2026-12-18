@@ -313,8 +313,16 @@ impl MonitorDocks {
         tracker: &WindowTracker,
     ) -> Result<(), AppError> {
         let hide = self.fullscreen_occlusion_allowed && settings.hide_when_fullscreen;
+        if self.docks.is_empty() {
+            return Ok(());
+        }
+        let fullscreen = if hide {
+            tracker.fullscreen_display()
+        } else {
+            None
+        };
         for replica in &mut self.docks {
-            replica.sync_visibility(hide, tracker)?;
+            replica.sync_visibility(fullscreen)?;
         }
         Ok(())
     }

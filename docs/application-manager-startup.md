@@ -12,7 +12,7 @@ The following observations came from disposable Windows 11 build 26100.8875 sess
 | Window identity and focus | Windows returned matching views for two foreground windows as focus changed. The old view lookup stopped resolving after close. | Lotus still uses its own tracker for the dock and switcher. |
 | Window arrangement | Dragging to the top displayed Windows layouts. Snap Assist accepted a second window and both remained arranged. | [Win+Z stays disabled](native-snap.md). These results do not establish hover picker support. |
 
-The [clipboard broker](native-clipboard.md) already restored delayed image delivery in the earlier configuration. Startup task selection and search activation are separate operations. There is no evidence here for native notification delivery or automatic replacement of the Lotus switcher.
+The [clipboard broker](native-clipboard.md) already restored delayed image delivery in the earlier configuration. Startup task selection and search activation are separate operations. The [embedded desktop checks](windows-shell-components.md#embedded-desktop-checks) verified native Alt+Tab with the Lotus switcher disabled. Notification banners remain unconfirmed.
 
 ## Historical direct-start diagnosis, 16 December
 

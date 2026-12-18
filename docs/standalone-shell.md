@@ -12,15 +12,24 @@ Select the stable per-user launcher with Windows custom shell policy, then run t
 
 ## Native shell services
 
+The [sign-in session](../crates/lotus-app/src/shell/session.rs) distinguishes two configurations.
+
+| Selection | Startup | Verified behavior |
+| --- | --- | --- |
+| One-time native trial | After the first responsive frame, start the seven-service controller. | [Capture and paste](native-clipboard.md) worked on the test PC. |
+| Recurring native sign-in | Start the embedded Windows controller before creating the wallpaper. | The guest demonstrated [application views](application-manager-startup.md), [Snap Assist](native-snap.md) and [native panels](windows-shell-components.md#embedded-desktop-checks). Real sign-in on Pro still needs verification. |
+
+The dock checks whether its own supervisor owns a separate Windows shell window before using native flyouts. When the wallpaper itself is the shell, volume and network still open their classic controls. The search commands `>volume mixer` and `>network connections` always open those controls.
+
+### Earlier controller trials
+
 The December 16 trial used the default Windows shell component list. Windows reported an Unknown Hard Error 15 ms after the supervisor logged entry into Start. Winlogon restarted the shell. A separate inactive desktop reproduced a fatal startup error when the Windows application manager initialized. The shared Windows failure record then identified appmanager.cpp line 4999, access denied during fallback window creation. This undated record cannot identify the exact fault in the earlier sign-in.
 
 The revised trial explicitly selects Windows message handling, monitor management, settings cache, windowing environment, monitor notifications, acrylic and the immersive shell broker host for delayed WinRT image delivery. See [the paired clipboard trials](native-clipboard.md). The monitor component privately publishes the Windows hook service without subscribing it to Classic Window Manager. Lotus supplies classic desktop mode and listener lifetimes. Edge UI and projection are optional on this verified build and return E_NOTIMPL. The component list omits the application manager and Multitasking View. All private activations require matching system registrations and DLL hashes.
 
-On an inactive desktop, the revised monitor group returned three connected monitors with unique, valid Win32 handles and the expected coordinates through the same object array used by the Windows capture picker. Subscription, completion and reverse teardown passed. Acrylic was excluded from this test to avoid changing session policy. The separate acrylic helper has previously been tested during sign-in. The Windows controller itself still requires a real session test. It checks the process owning the desktop window and can take down that desktop if it fails.
+On an inactive desktop, the revised monitor group returned three connected monitors with unique, valid Win32 handles and the expected coordinates through the same object array used by the Windows capture picker. Subscription, completion and reverse teardown passed. Acrylic was excluded from this test to avoid changing session policy. The separate acrylic helper has previously been tested during sign-in. An inactive desktop cannot test controller ownership at sign-in. A controller failure can end the desktop session.
 
 ### One-time and recurring native services
-
-The seven-component trial restored rectangle selection and paste on the tested PC. Recurring startup still needs a sign-in and clean shutdown test.
 
 Use the policy-selected launcher with `--try-native-once` for one sign-in or `--enable-native-sign-in` for recurring service startup. Both require a healthy recurring Lotus setup. Either choice supersedes the other. Use `--cancel-native` to clear both without changing ordinary Lotus sign-in or interrupting a running controller.
 

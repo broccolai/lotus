@@ -110,17 +110,9 @@ impl MonitorDock {
 
     pub(super) fn sync_visibility(
         &mut self,
-        hide_when_fullscreen: bool,
-        tracker: &lotus_windows::window_tracker::WindowTracker,
+        fullscreen: Option<lotus_windows::window_tracker::FullscreenDisplay>,
     ) -> Result<(), AppError> {
-        // The clipped part of a sliding HWND can be on the display below it.
-        // Defer monitor-based observations until it is back on its own display.
-        if hide_when_fullscreen && self.sliding {
-            self.deferred_display_refresh = true;
-            return Ok(());
-        }
-        let occluded =
-            hide_when_fullscreen && tracker.fullscreen_on_same_monitor(self.handle());
+        let occluded = fullscreen.is_some_and(|display| display.contains(&self.window));
         self.window.set_fullscreen_occluded(occluded)?;
         if occluded {
             self.surface.stop_animation();

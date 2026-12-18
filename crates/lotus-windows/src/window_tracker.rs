@@ -23,12 +23,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Error;
 
 pub(crate) use self::enumeration::process_image_path;
-pub use self::foreground::MaximizedDisplays;
+pub use self::foreground::{FullscreenDisplay, MaximizedDisplays};
+use crate::NativeError;
 use crate::application_identity::window_application_identity_in_apartment;
 use crate::background_worker::BackgroundWorker;
 use crate::launch::ComApartment;
 use crate::responsiveness::METRICS;
-use crate::{NativeError, WindowHandle};
 
 const MAX_RECONCILE_INTERVAL_MS: u32 = 30_000;
 const UI_WAKE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -314,11 +314,9 @@ impl WindowTracker {
         self.fullscreen_window
     }
 
-    pub fn fullscreen_on_same_monitor(&self, window: WindowHandle) -> bool {
-        foreground::observe_fullscreen_window(self.own_process_id)
-            .into_iter()
-            .filter_map(foreground::hwnd_from_window_id)
-            .any(|fullscreen| foreground::same_monitor(window.raw(), fullscreen))
+    pub fn fullscreen_display(&self) -> Option<FullscreenDisplay> {
+        foreground::observe_foreground_window(self.own_process_id)
+            .and_then(foreground::fullscreen_display)
     }
 
     pub const fn presentation_revision(&self) -> u64 {
