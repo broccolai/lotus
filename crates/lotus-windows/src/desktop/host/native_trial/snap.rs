@@ -2,7 +2,7 @@
 mod classes;
 mod trace;
 
-use windows::Win32::Foundation::{E_NOTIMPL, HANDLE};
+use windows::Win32::Foundation::{E_NOTIMPL, HANDLE, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateGuid, IServiceProvider};
 use windows::Win32::System::Ole::IObjectWithSite;
 use windows::Win32::System::StationsAndDesktops::{
@@ -17,7 +17,9 @@ use windows::Win32::System::WinRT::{
     DispatcherQueueOptions, RO_INIT_SINGLETHREADED, RoInitialize,
 };
 use windows::Win32::UI::Shell::IProfferService;
-use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetShellWindow, GetWindowThreadProcessId, PostThreadMessageW,
+};
 use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
 use super::super::material::{IImmersiveShellComponent, Services};
@@ -132,14 +134,7 @@ fn run(desktop: HDESK, id: &str) -> Result<()> {
     let shutdown = dispatcher.ShutdownQueueAsync()?;
     let thread = unsafe { GetCurrentThreadId() };
     shutdown.when(move |_| {
-        let _ = unsafe {
-            super::PostThreadMessageW(
-                thread,
-                super::STOP,
-                super::WPARAM(0),
-                super::LPARAM(0),
-            )
-        };
+        let _ = unsafe { PostThreadMessageW(thread, super::STOP, WPARAM(0), LPARAM(0)) };
     })?;
     super::pump()?;
     shutdown.GetResults()?;

@@ -5,17 +5,13 @@
     reason = "windows-core interface expansion"
 )]
 use std::ffi::c_void;
-use std::os::windows::io::AsRawHandle;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, Sender};
 
-use windows::Win32::Foundation::{HANDLE, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::System::Threading::{GetCurrentThreadId, WaitForSingleObject};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetShellWindow, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP,
+    GetShellWindow, MSG, PM_NOREMOVE, PeekMessageW, WM_APP,
 };
 use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, interface};
 
@@ -36,7 +32,7 @@ use crate::interaction::next_message;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const LOG: &str = "shell.native_trial";
-const STOP: u32 = WM_APP + 93;
+pub(super) const STOP: u32 = WM_APP + 93;
 const CONTROLLER: GUID = GUID::from_u128(0x23650f94_13b8_4f39_b2c3_817e6564a756);
 const BROKER_HOST: GUID = GUID::from_u128(0x4075b76f_fcdc_43b6_b0b9_5a005b38b335);
 
@@ -63,118 +59,6 @@ pub fn verify_native_trial() -> Result<()> {
     )
 }
 
-pub struct NativeTrial {
-    thread: Option<JoinHandle<bool>>,
-    id: Receiver<u32>,
-    started: Receiver<()>,
-    stop: Option<Sender<()>>,
-}
-
-impl NativeTrial {
-    pub fn finished(&self) -> bool {
-        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
-    }
-
-    /// Consume the controller's single successful Start notification without waiting.
-    pub fn take_started(&self) -> bool {
-        self.started.try_recv().is_ok()
-    }
-
-    /// Start the shell STA before the wallpaper and dock register their windows.
-    pub fn begin_desktop() -> std::io::Result<Self> {
-        use std::io::Error;
-        use std::process::ExitCode;
-
-        verify_native_trial().map_err(|error| Error::other(error.to_string()))?;
-        let (tx, id) = mpsc::channel();
-        let (ready, started) = mpsc::channel();
-        let (notify, startup) = mpsc::sync_channel(1);
-        let thread = thread::Builder::new()
-            .name("lotus-desktop-services".into())
-            .spawn(move || {
-                // SAFETY: The id is consumed only while this thread is owned.
-                let _ = tx.send(unsafe { GetCurrentThreadId() });
-                nickel_uwu::run_embedded_host(notify, false) == ExitCode::SUCCESS
-            })?;
-        let controller = Self {
-            thread: Some(thread),
-            id,
-            started,
-            stop: None,
-        };
-        startup
-            .recv_timeout(Duration::from_secs(40))
-            .map_err(Error::other)?
-            .map_err(Error::other)?;
-        ready.send(()).map_err(Error::other)?;
-        record_message(LOG, "Native desktop services ready");
-        Ok(controller)
-    }
-
-    pub fn begin(dock: u32) -> std::io::Result<Self> {
-        let (tx, id) = mpsc::channel();
-        let (ready, started) = mpsc::channel();
-        let (stop, requested) = mpsc::channel();
-        let thread = thread::Builder::new()
-            .name("lotus-native-trial".into())
-            .spawn(move || match run(dock, &tx, &ready, &requested) {
-                Ok(()) => true,
-                Err(error) => {
-                    record_message(LOG, &format!("Controller failed: {error}"));
-                    false
-                }
-            })?;
-        Ok(Self {
-            thread: Some(thread),
-            id,
-            started,
-            stop: Some(stop),
-        })
-    }
-
-    /// Only the supervisor's requested stop and a clean thread exit count.
-    pub fn shutdown(mut self) -> bool {
-        self.stop_thread()
-    }
-
-    fn stop_thread(&mut self) -> bool {
-        let Some(thread) = self.thread.take() else {
-            return false;
-        };
-        if thread.is_finished() {
-            return false;
-        }
-        let posted = self
-            .id
-            .recv_timeout(Duration::from_millis(250))
-            .is_ok_and(|id| {
-                let message = match &self.stop {
-                    Some(stop) if stop.send(()).is_ok() => STOP,
-                    Some(_) => return false,
-                    None => windows::Win32::UI::WindowsAndMessaging::WM_QUIT,
-                };
-                !thread.is_finished()
-                    && unsafe { PostThreadMessageW(id, message, WPARAM(0), LPARAM(0)) }
-                        .is_ok()
-            });
-        // Wait for OS thread termination, including thread-local destructors,
-        // before joining. The JoinHandle owns the handle throughout this wait.
-        if unsafe { WaitForSingleObject(HANDLE(thread.as_raw_handle()), 2000) }
-            != WAIT_OBJECT_0
-        {
-            record_message(LOG, "Controller shutdown timed out or wait failed");
-            return false;
-        }
-        posted && matches!(thread.join(), Ok(true))
-    }
-}
-
-impl Drop for NativeTrial {
-    fn drop(&mut self) {
-        self.stop_thread();
-    }
-}
-
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
@@ -192,7 +76,7 @@ fn create() -> Result<IController> {
     Ok(controller)
 }
 
-fn run(
+pub(super) fn run(
     dock: u32,
     tx: &Sender<u32>,
     ready: &Sender<()>,

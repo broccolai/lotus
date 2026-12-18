@@ -68,21 +68,24 @@ fn log_view_event_window_state(kind: &str, hwnd: usize) {
 }
 
 #[cfg(target_os = "windows")]
-struct HostReadiness(Option<std::sync::mpsc::SyncSender<Result<(), String>>>);
+type StartupCallback = Box<dyn FnOnce(Result<(), String>)>;
+
+#[cfg(target_os = "windows")]
+struct HostReadiness(Option<StartupCallback>);
 
 #[cfg(target_os = "windows")]
 impl HostReadiness {
     fn ready(&mut self) {
-        if let Some(sender) = self.0.take() {
+        if let Some(notify) = self.0.take() {
             tracing::info!("embedded UWP shell host ready");
-            let _ = sender.send(Ok(()));
+            notify(Ok(()));
         }
     }
 
     fn failed(&mut self, phase: &'static str, error: impl std::fmt::Display) {
         tracing::warn!(phase, %error, "embedded UWP shell host failed to start");
-        if let Some(sender) = self.0.take() {
-            let _ = sender.send(Err(format!("{phase}: {error}")));
+        if let Some(notify) = self.0.take() {
+            notify(Err(format!("{phase}: {error}")));
         }
     }
 }
@@ -90,8 +93,8 @@ impl HostReadiness {
 #[cfg(target_os = "windows")]
 impl Drop for HostReadiness {
     fn drop(&mut self) {
-        if let Some(sender) = self.0.take() {
-            let _ = sender.send(Err("UWP shell host exited before ready".into()));
+        if let Some(notify) = self.0.take() {
+            notify(Err("UWP shell host exited before ready".into()));
         }
     }
 }
@@ -260,10 +263,11 @@ pub fn run_runtimebroker_controller_probe(log_path: &std::path::Path) -> u32 {
     0
 }
 
-/// Runs the shell controller on an STA owned by the main Nickel process.
+/// Runs the controller on the caller's STA. The one-shot callback runs on
+/// this same thread before dispatch begins and must not block the pump.
 #[cfg(target_os = "windows")]
 pub fn run_embedded_host(
-    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
+    ready: impl FnOnce(Result<(), String>) + 'static,
     configure_process_dpi: bool,
 ) -> ExitCode {
     // Reserve just Win+Z before the controller starts. The keyboard flyout
@@ -271,7 +275,7 @@ pub fn run_embedded_host(
     let _shortcut = match SnapShortcut::reserve() {
         Ok(guard) => guard,
         Err(error) => {
-            let _ = ready.send(Err(format!("Could not reserve Win+Z: {error}")));
+            ready(Err(format!("Could not reserve Win+Z: {error}")));
             return ExitCode::FAILURE;
         }
     };
@@ -283,7 +287,7 @@ pub fn run_embedded_host(
         true,
         None,
         None,
-        HostReadiness(Some(ready)),
+        HostReadiness(Some(Box::new(ready))),
     )
 }
 

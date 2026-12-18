@@ -31,9 +31,12 @@ fn available(host: HWND) -> bool {
 }
 
 pub(super) fn ready(window: HWND) -> Result<()> {
-    // SAFETY: The calling STA created this window and owns the pump.
+    // SAFETY: Publish only on our own registered desktop. The browser STA
+    // owns the window while the controller reports readiness.
     unsafe {
-        if GetShellWindow() != window {
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&raw mut pid));
+        if pid != std::process::id() || GetShellWindow() != window {
             return Err("Desktop registration lost".into());
         }
         SetPropW(window, READY, Some(HANDLE(window.0)))?;

@@ -3,7 +3,7 @@
 mod service_check;
 
 use lotus_windows::desktop::host::{
-    self, DesktopHost, DesktopMode, NativeTrial, SessionProbe,
+    self, DesktopHost, DesktopMode, NativeController, SessionProbe,
 };
 use lotus_windows::diagnostics::{record_diagnostic, record_message};
 use service_check::ServiceCheck;
@@ -22,7 +22,7 @@ enum Startup {
 
 enum Controller {
     DesktopChild,
-    Local(NativeTrial),
+    Local(NativeController),
 }
 
 enum Services {
@@ -67,7 +67,7 @@ impl Session {
                 controller: if desktop.has_desktop_view() {
                     Controller::DesktopChild
                 } else {
-                    Controller::Local(NativeTrial::begin_desktop()?)
+                    Controller::Local(NativeController::begin_desktop()?)
                 },
                 renewal: Some(grant),
             },
@@ -108,7 +108,7 @@ impl Session {
         }
         if matches!(self.services, Services::AwaitingTrial) {
             record_diagnostic(LOG, "Consumed one-sign-in request");
-            match NativeTrial::begin(pid) {
+            match NativeController::begin_trial(pid) {
                 Ok(controller) => {
                     self.services = Services::Active {
                         check: ServiceCheck::Waiting,

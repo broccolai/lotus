@@ -218,53 +218,13 @@ fn run(supervisor: u32, supervised: bool) -> Result<()> {
     // pointer that could outlive the pump during shutdown.
     unsafe { SetWindowSubclass(list, Some(recovery), 1, supervisor as usize).ok()? };
     prime_wallpaper(list)?;
-    // Pump the browser STA throughout controller initialization. Shell32
-    // may make synchronous calls back into this apartment during Start.
-    let (stop, requested) = std::sync::mpsc::channel::<()>();
-    let services = if supervised {
-        let tid = unsafe { GetCurrentThreadId() };
-        let address = window.0.addr();
-        Some(
-            std::thread::Builder::new()
-                .name("desktop-controller".into())
-                .spawn(move || {
-                    let result = super::NativeTrial::begin_desktop();
-                    let hwnd = HWND(std::ptr::with_exposed_provenance_mut(address));
-                    match result {
-                        Ok(controller) if super::view_process::ready(hwnd).is_ok() => {
-                            while !controller.finished() {
-                                if !matches!(
-                                    requested.recv_timeout(
-                                        std::time::Duration::from_millis(250)
-                                    ),
-                                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                                ) {
-                                    return controller.shutdown();
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    // Startup failure or unexpected service exit releases this browser.
-                    unsafe {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
-                            tid,
-                            windows::Win32::UI::WindowsAndMessaging::WM_QUIT,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                    false
-                })?,
-        )
-    } else {
-        None
-    };
+    let services = supervised
+        .then(|| super::NativeController::begin_browser(window))
+        .transpose()?;
     crate::diagnostics::record_message("shell.desktop_view", "Native view ready");
     let _ = unsafe { pump(cookie) };
-    drop(stop);
     if let Some(services) = services
-        && !services.join().unwrap_or(false)
+        && !services.shutdown()
     {
         return Err("Desktop controller did not shut down cleanly".into());
     }

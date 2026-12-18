@@ -1,5 +1,6 @@
 //! The standalone desktop stays responsive independently of the dock process.
 mod background;
+mod controller;
 mod desktop_view;
 mod view_process;
 #[cfg(debug_assertions)]
@@ -10,7 +11,8 @@ mod native_trial;
 #[cfg(debug_assertions)]
 pub use native_trial::check_native_snap;
 mod verified;
-pub use native_trial::{NativeTrial, check_native_services, verify_native_trial};
+pub use controller::NativeController;
+pub use native_trial::{check_native_services, verify_native_trial};
 mod menu;
 mod policy;
 mod startup;

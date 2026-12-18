@@ -17,7 +17,7 @@ Replacing Snap alone would leave the hosted-window question open. Remove the com
 
 ## What the embedded host adds
 
-The recurring native shell now starts [the embedded host](../crates/lotus-windows/src/desktop/host/native_trial.rs) before creating the wallpaper. It runs a different controller configuration from the original component trials. The [host](../vendor/nickel-uwu/src/host.rs) includes a process-local compatibility change. Windows still enforces the constraint described below.
+On recurring native sign-in the Windows desktop child starts [the embedded controller](../crates/lotus-windows/src/desktop/host/controller.rs) on a dedicated thread. The browser keeps dispatching messages while the controller verifies the Windows build and starts. Its readiness callback publishes the desktop to the supervisor. The supervisor allows 45 seconds for the child to become ready. If the desktop child cannot start, the supervisor can host the controller locally with a 40-second startup wait. It runs a different controller configuration from the original component trials. The [host](../vendor/nickel-uwu/src/host.rs) includes a process-local compatibility change. Windows still enforces the constraint described below.
 
 The following observations came from disposable Windows 11 build 26100.8875 sessions. The host changed as a unit, so these comparisons cannot isolate slot 4 alone.
 
