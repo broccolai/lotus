@@ -111,31 +111,28 @@ pub(super) fn drain_tracker_snapshot(
     else {
         return Ok(TrackerMessageOutcome::default());
     };
-    if event == WindowTrackerEvent::FullscreenRefreshed {
-        measure_tracker_ui_phase(TrackerUiPhase::DockModelRebuildForegroundUpdate, || {
-            let foreground = lotus_windows::activation::foreground_window();
-            context.dock_model.record_foreground(foreground);
-            context.auxiliary.record_switcher_foreground(
-                foreground,
-                context.window_tracker.current_windows(),
-            );
-        });
-    }
-    if event == WindowTrackerEvent::SnapshotRefreshed {
+    let windows = context.window_tracker.current_windows();
+    let rebuild = (event == WindowTrackerEvent::SnapshotRefreshed).then(|| {
         let previous_size = context.dock_model.scene().desired_size();
-        let windows = context.window_tracker.current_windows();
         context.dock_model.prune_recent_windows(windows);
         let applications = context.auxiliary.reconcile_application_view(
             windows,
             context.dock_model.settings(),
             context.window_tracker.window_revision(),
         );
-        measure_tracker_ui_phase(TrackerUiPhase::DockModelRebuildForegroundUpdate, || {
+        (previous_size, applications)
+    });
+    measure_tracker_ui_phase(TrackerUiPhase::DockModelRebuildForegroundUpdate, || {
+        if let Some((_, applications)) = &rebuild {
             context.dock_model.rebuild(windows, applications.clone());
-            context
-                .dock_model
-                .record_foreground(lotus_windows::activation::foreground_window());
-        });
+        }
+        let foreground = lotus_windows::activation::foreground_window();
+        context.dock_model.record_foreground(foreground);
+        context
+            .auxiliary
+            .record_switcher_foreground(foreground, windows);
+    });
+    if let Some((previous_size, applications)) = rebuild {
         measure_tracker_ui_phase(TrackerUiPhase::SwitcherReconciliation, || {
             complete_after_graphics_loss(
                 context.auxiliary.reconcile_switcher_windows(
