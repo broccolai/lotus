@@ -6,9 +6,7 @@ use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_windows::WindowHandle;
-use lotus_windows::graphics::{
-    CompositionSurfaceState, DeviceState, GraphicsDevice, SurfaceSize,
-};
+use lotus_windows::graphics::{CompositionSurfaceState, DeviceState, GraphicsDevice};
 use lotus_windows::responsiveness::{LayoutOperation, METRICS};
 use lotus_windows::window::{DockWindow, PointerEvent, StatusEvent, StatusWindow};
 
@@ -27,6 +25,7 @@ pub(super) struct StatusZone {
     surface: Option<ScheduledSurface<CompositionSurfaceState>>,
     scene: DockScene,
     zone: Option<DockZone>,
+    auto_hide_progress: f32,
     presenter: DockPresenter,
 }
 
@@ -40,6 +39,7 @@ impl StatusZone {
             window,
             surface: None,
             zone: None,
+            auto_hide_progress: 1.0,
             presenter: DockPresenter::default(),
         })
     }
@@ -66,32 +66,39 @@ impl StatusZone {
         media: Option<&MediaItem>,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        let previous_zone = self.zone;
-        self.zone = zone;
         let Some(zone) = zone else {
-            self.scene.set_hovered(None);
-            self.scene.set_pressed(None);
-            self.window.set_visible(false);
+            if self.zone.take().is_some() {
+                self.window.set_visible(false);
+                self.surface = None;
+                self.presenter = DockPresenter::default();
+                self.scene.replace_media(None);
+                self.scene.replace_status_items(Vec::new());
+            }
             return Ok(());
         };
 
+        // A dormant window may still live on the old primary display. Size and
+        // observe the scene on the dock's display before moving the window.
         let mut scene = build_scene(
-            self.window.dpi(),
+            dock.dpi(),
             zone,
             settings,
-            media.filter(|_| settings.media_zone == zone).cloned(),
+            media
+                .filter(|_| settings.show_media_controls && settings.media_zone == zone)
+                .cloned(),
             (settings.system_status_zone == zone)
-                .then(|| status_items(settings, self.window.handle())),
+                .then(|| status_items(settings, dock.handle())),
         )?;
-        if previous_zone == Some(zone) {
+        if self.zone == Some(zone) {
             scene.retain_interaction_from(&self.scene);
         }
-        self.scene = scene;
-        let size = self.scene.desired_size();
+        let size = scene.desired_size();
         let physical = NonZeroPhysicalSize::new(size.width(), size.height())
             .ok_or(AppError::ZeroSizedSurface)?;
 
         dock.place_status_window(&self.window, physical, zone, settings)?;
+        self.window
+            .set_auto_hide_progress(self.auto_hide_progress)?;
         lotus_windows::backdrop::apply_dock_settings(self.window.handle(), settings);
 
         if let Some(surface) = &mut self.surface {
@@ -103,6 +110,11 @@ impl StatusZone {
                 self.window.handle(),
                 surface_size(size),
             )?));
+        }
+        self.scene = scene;
+        self.zone = Some(zone);
+        if self.window.is_fullscreen_occluded() != dock.is_fullscreen_occluded() {
+            self.set_fullscreen_occluded(dock.is_fullscreen_occluded())?;
         }
         self.window.set_visible(dock.is_visible());
         Ok(())
@@ -119,7 +131,9 @@ impl StatusZone {
         }
     }
 
-    pub(super) fn set_auto_hide_progress(&self, progress: f32) -> Result<(), AppError> {
+    pub(super) fn set_auto_hide_progress(&mut self, progress: f32) -> Result<(), AppError> {
+        // Remember the current slide even while the HWND has no content.
+        self.auto_hide_progress = progress;
         if self.zone.is_some() {
             self.window.set_auto_hide_progress(progress)?;
         }
@@ -173,8 +187,14 @@ impl StatusZone {
     pub(super) fn handle_event(
         &mut self,
         event: StatusEvent,
+        dock: &DockWindow,
+        settings: &DockSettings,
+        media: Option<&MediaItem>,
         graphics: &mut DeviceState,
     ) -> Result<Option<(ZoneAction, WindowHandle)>, AppError> {
+        if self.zone.is_none() {
+            return Ok(None);
+        }
         let (action, scene_changed) = match event {
             StatusEvent::Pointer(pointer) => match pointer {
                 PointerEvent::Moved { x, y } => {
@@ -194,16 +214,13 @@ impl StatusZone {
                 }
                 PointerEvent::Cancelled => (None, self.scene.set_pressed(None)),
             },
-            StatusEvent::Resized { width, height } => {
-                if let (Some(surface), Some(size)) =
-                    (&mut self.surface, SurfaceSize::new(width, height))
-                {
-                    resize_surface(graphics, surface.value_mut(), size)?;
-                }
-                (None, true)
+            StatusEvent::DpiChanged { .. } => {
+                self.sync(dock, self.zone, settings, media, graphics)?;
+                return Ok(None);
             }
-            StatusEvent::DpiChanged { dpi } => (None, self.scene.set_dpi(dpi)),
-            StatusEvent::RenderRequested => (None, true),
+            // sync owns the surface size. A queued WM_SIZE can describe an
+            // intermediate DPI suggestion from before the final placement.
+            StatusEvent::Resized { .. } | StatusEvent::RenderRequested => (None, true),
         };
         if scene_changed {
             self.invalidate();
@@ -219,12 +236,6 @@ impl StatusZone {
         pass: &mut FramePass,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        if self.zone.is_none() {
-            if let Some(surface) = &mut self.surface {
-                surface.stop_animation();
-            }
-            return Ok(());
-        }
         let Some(surface) = &mut self.surface else {
             return Ok(());
         };

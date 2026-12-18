@@ -123,10 +123,16 @@ impl MonitorDocks {
         maximized: &lotus_windows::window_tracker::MaximizedDisplays,
     ) -> Result<bool, AppError> {
         let mut changed = false;
+        let mut refresh = false;
         for dock in &mut self.docks {
             changed |= dock.sync_auto_hide(enabled, popup_open, maximized)?;
+            refresh |= dock.display_refresh_pending();
         }
-        Ok(changed)
+        if refresh {
+            // Recheck fullscreen even if the foreground didn't change again.
+            self.request_display_sync();
+        }
+        Ok(changed || refresh)
     }
 
     pub(super) const fn new(fullscreen_occlusion_allowed: bool) -> Self {
@@ -204,14 +210,16 @@ impl MonitorDocks {
             return Err(error);
         }
 
-        if self.reservation_revision != dock.reservation_revision() {
-            if !recreating {
-                for replica in &self.docks {
+        if !recreating {
+            let reservation_changed =
+                self.reservation_revision != dock.reservation_revision();
+            for replica in &mut self.docks {
+                if reservation_changed || replica.display_refresh_pending() {
                     replica.reposition(dock, &settings)?;
                 }
             }
-            self.reservation_revision = dock.reservation_revision();
         }
+        self.reservation_revision = dock.reservation_revision();
         self.rendered_revision = revision;
         self.sync_visibility(&settings, tracker)?;
         Ok(())
@@ -229,6 +237,17 @@ impl MonitorDocks {
 
     pub(super) fn mark_topology_dirty(&mut self) {
         self.topology_dirty = true;
+        self.request_display_sync();
+    }
+
+    fn request_display_sync(&mut self) {
+        // A suggested move at unchanged DPI only needs its placement restored.
+        if !self.topology_dirty {
+            self.topology_dirty = self
+                .docks
+                .iter()
+                .any(|dock| dock.display_refresh_pending() && dock.dpi_changed());
+        }
         self.topology_generation = self.topology_generation.wrapping_add(1);
     }
 
@@ -293,11 +312,9 @@ impl MonitorDocks {
         settings: &DockSettings,
         tracker: &WindowTracker,
     ) -> Result<(), AppError> {
+        let hide = self.fullscreen_occlusion_allowed && settings.hide_when_fullscreen;
         for replica in &mut self.docks {
-            let fullscreen = self.fullscreen_occlusion_allowed
-                && tracker.fullscreen_on_same_monitor(replica.handle());
-            let occluded = settings.hide_when_fullscreen && fullscreen;
-            replica.set_fullscreen_occluded(occluded)?;
+            replica.sync_visibility(hide, tracker)?;
         }
         Ok(())
     }
@@ -322,10 +339,11 @@ impl MonitorDocks {
             } = replica.drain_events_up_to(graphics, remaining)?;
             actions.extend(replica_actions);
             drained += replica_drained;
-            refresh |= topology_refresh_requested;
+            self.topology_dirty |= topology_refresh_requested;
+            refresh |= topology_refresh_requested || replica.display_refresh_pending();
         }
         if refresh {
-            self.mark_topology_dirty();
+            self.request_display_sync();
         }
         Ok(MonitorDockEventDrain {
             actions,
@@ -413,6 +431,9 @@ impl MonitorDocks {
     }
 
     fn record_recovery_failure<E: std::error::Error + 'static>(&mut self, error: &E) {
+        // The previous HWNDs belong to a superseded topology. Windows can move
+        // them onto the primary screen when their displays disappear.
+        self.docks.clear();
         self.health = MonitorIntegrationHealth::Degraded;
         lotus_windows::diagnostics::record_error("monitors.recovery_failed", error);
     }

@@ -1,11 +1,10 @@
 use lotus_ui::frame::ScheduledSurface;
-use lotus_windows::graphics::{
-    CompositionSurfaceState, DeviceState, SurfaceError, SurfaceSize,
-};
+use lotus_windows::graphics::{CompositionSurfaceState, DeviceState, SurfaceSize};
 use lotus_windows::window::{DockEvent, DockWindow};
 
 use crate::app::AppError;
 use crate::app::dock::DockRuntime;
+use crate::app::runtime::resize_surface;
 use crate::app::surface_render::frame_outcome;
 use crate::app::visuals::surface_size;
 
@@ -55,7 +54,7 @@ impl PrimaryDock {
         let size = model.scene().desired_size();
         self.window
             .resize_content(size.width(), size.height(), model.settings())?;
-        self.resize_surface(graphics, surface_size(size))
+        self.apply_surface_size(graphics, surface_size(size))
     }
 
     pub(super) fn resize_surface(
@@ -63,15 +62,21 @@ impl PrimaryDock {
         graphics: &mut DeviceState,
         size: SurfaceSize,
     ) -> Result<(), AppError> {
-        self.presentation_ready = false;
-        match self.surface.value_mut().resize(size) {
-            Ok(()) => Ok(()),
-            Err(SurfaceError::DeviceLost(loss)) => {
-                graphics.mark_lost(loss);
-                Ok(())
-            }
-            Err(error) => Err(error.into()),
+        // A queued WM_SIZE can describe the suggested DPI rectangle even
+        // after the dock model has placed the window at its final size.
+        if self.window.client_size()? != (size.width(), size.height()) {
+            return Ok(());
         }
+        self.apply_surface_size(graphics, size)
+    }
+
+    fn apply_surface_size(
+        &mut self,
+        graphics: &mut DeviceState,
+        size: SurfaceSize,
+    ) -> Result<(), AppError> {
+        self.presentation_ready = false;
+        resize_surface(graphics, self.surface.value_mut(), size)
     }
 
     pub(super) fn render_in_frame(
