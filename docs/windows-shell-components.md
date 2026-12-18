@@ -1,5 +1,9 @@
 # Windows shell components under Lotus
 
+Start with the [Explorer lifecycle comparison](explorer-parity.md) when
+investigating a missing behavior. The component list alone omits work done
+by the desktop browser, taskbar and sign-in coordinator.
+
 For current behavior see [Application Manager](application-manager-startup.md) and [native Snap](native-snap.md). The inventory below records the early limited controller and isolated probes. In particular, the status of slots 4, 6 and 44 below predates the embedded host. The Lotus tiler has since been retired.
 
 ## Embedded desktop checks
