@@ -228,6 +228,10 @@ fn excluded_window_class(class_name: &str) -> bool {
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
             | "XamlExplorerHostIslandWindow"
+            // The embedded Windows Application Manager owns these infrastructure
+            // windows in the supervisor, outside the dock's own PID filter.
+            | "ApplicationManager_DesktopShellWindow"
+            | "ApplicationManager_ImmersiveShellWindow"
             // Windows creates these visible helper windows in the focused
             // process on a secondary desktop. They are not application tasks.
             | "UAC_InputIndicatorOverlayWnd"
