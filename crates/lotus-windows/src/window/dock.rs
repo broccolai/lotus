@@ -279,7 +279,13 @@ impl DockWindow {
         self.corner_radius.set(settings.corner_radius);
         let dpi = DpiScale::from_system(self.dpi());
         let display = primary_display()?;
-        let reservation = self.reservation.get();
+        // A display broadcast can arrive before the work-area lease is
+        // renewed. Do not position against a strip left by the old display.
+        let reservation = self
+            .reservation
+            .get()
+            .filter(|area| current_reservation(*area, display.bounds, display.work_area));
+        self.reservation.set(reservation);
         let reserved_gutter = dpi.physical_i32(settings.bottom_offset);
         let bottom_offset = if reservation.is_some() {
             centered_bottom_offset(reserved_gutter)
@@ -487,6 +493,13 @@ impl ContentSize {
         })?;
         Ok(Self { width, height })
     }
+}
+
+fn current_reservation(area: ScreenArea, bounds: ScreenArea, work: ScreenArea) -> bool {
+    area.left == bounds.left
+        && area.right == bounds.right
+        && area.bottom == bounds.bottom
+        && area.top == work.bottom
 }
 
 fn normal_position(

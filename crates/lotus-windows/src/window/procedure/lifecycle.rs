@@ -7,9 +7,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetWindowRect, HTCLIENT, MA_NOACTIVATE, PostMessageW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_SETCURSOR, WM_SIZE,
+    DestroyWindow, GetWindowRect, HTCLIENT, MA_NOACTIVATE, PostMessageW, SPI_SETWORKAREA,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE,
 };
 
 use super::{
@@ -53,19 +54,19 @@ pub(super) fn dispatch(
             push_context_request(hwnd, context_request(hwnd, lparam));
             Some(LRESULT(0))
         }
-        WM_DISPLAYCHANGE if is_dock_window(hwnd) => {
-            // Windows sends this directly to the procedure. Queue placement recovery
-            // for the main loop after the display broadcast has unwound.
-            // SAFETY: the receiving dock owns this HWND. No borrowed data is posted.
-            let _ = unsafe {
-                PostMessageW(
-                    Some(hwnd),
-                    crate::messages::DISPLAY_REFRESH,
-                    WPARAM(0),
-                    LPARAM(0),
-                )
-            };
+        crate::messages::DISPLAY_REFRESH if is_dock_window(hwnd) => {
+            with_window_state(hwnd, |state| state.display_refresh_pending.set(false));
             Some(LRESULT(0))
+        }
+        WM_DISPLAYCHANGE if is_dock_window(hwnd) => {
+            request_display_refresh(hwnd, message);
+            Some(LRESULT(0))
+        }
+        WM_SETTINGCHANGE
+            if wparam.0 == SPI_SETWORKAREA.0 as usize && is_dock_window(hwnd) =>
+        {
+            request_display_refresh(hwnd, message);
+            None
         }
         WM_SIZE => {
             apply_configured_region(hwnd);
@@ -73,7 +74,13 @@ pub(super) fn dispatch(
             push_resize_event(hwnd, width, height);
             Some(LRESULT(0))
         }
-        WM_DPICHANGED => Some(apply_dpi_change(hwnd, wparam, lparam)),
+        WM_DPICHANGED => {
+            let result = apply_dpi_change(hwnd, wparam, lparam);
+            if is_dock_window(hwnd) {
+                request_display_refresh(hwnd, message);
+            }
+            Some(result)
+        }
         WM_CLOSE => Some(dispatch_close_message(hwnd)),
         WM_DESTROY => {
             stop_animation_timer(hwnd);
@@ -84,6 +91,28 @@ pub(super) fn dispatch(
         }
         _ => None,
     }
+}
+
+// Sent broadcasts never pass through the queued message loop. Collapse
+// changes into one recovery after the DPI and resize events have drained.
+fn request_display_refresh(hwnd: HWND, cause: u32) {
+    with_window_state(hwnd, |state| {
+        if state.display_refresh_pending.replace(true) {
+            return;
+        }
+        // SAFETY: This dock owns the HWND and no borrowed data is posted.
+        let posted = unsafe {
+            PostMessageW(
+                Some(hwnd),
+                crate::messages::DISPLAY_REFRESH,
+                WPARAM(cause as usize),
+                LPARAM(0),
+            )
+        };
+        if posted.is_err() {
+            state.display_refresh_pending.set(false);
+        }
+    });
 }
 
 fn is_nonactivating_window(hwnd: HWND) -> bool {

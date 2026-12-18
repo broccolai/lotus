@@ -3,9 +3,8 @@ use windows::Win32::System::RemoteDesktop::{
     WTSUnRegisterSessionNotification,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SPI_SETWORKAREA, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
-    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, WM_DPICHANGED, WM_POWERBROADCAST,
+    WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 use crate::WindowHandle;
@@ -102,13 +101,16 @@ impl SystemLifecycleObserver {
         parameter: usize,
     ) -> Option<SystemLifecycleEvent> {
         match message {
-            WM_DISPLAYCHANGE | crate::messages::DISPLAY_REFRESH => {
-                Some(SystemLifecycleEvent::DisplayChanged)
-            }
-            WM_DPICHANGED => Some(SystemLifecycleEvent::DpiChanged),
-            WM_SETTINGCHANGE if parameter == SPI_SETWORKAREA.0 as usize => {
-                Some(SystemLifecycleEvent::WorkAreaChanged)
-            }
+            // The dock queues one notification after handling the sent broadcast.
+            crate::messages::DISPLAY_REFRESH => Some(match parameter {
+                value if value == WM_DPICHANGED as usize => {
+                    SystemLifecycleEvent::DpiChanged
+                }
+                value if value == WM_SETTINGCHANGE as usize => {
+                    SystemLifecycleEvent::WorkAreaChanged
+                }
+                _ => SystemLifecycleEvent::DisplayChanged,
+            }),
             WM_POWERBROADCAST if parameter == PBT_APMSUSPEND as usize => {
                 Some(SystemLifecycleEvent::Suspending)
             }

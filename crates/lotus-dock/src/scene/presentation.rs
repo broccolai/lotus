@@ -58,7 +58,8 @@ impl DockPresenter {
                 .sample(now, scene.interaction(), &layout.items)
         };
         let (offsets, reorder_animating) =
-            self.reorder.sample(now, scene.drag(), &layout.items);
+            self.reorder
+                .sample(now, scene.drag(), &layout.items, (width, height));
         let (chrome_width, chrome_animating) = self.chrome.sample(now, width, scene.dpi());
         let exit_animating = layout.items.iter().any(|item| {
             item.exit_started.is_some_and(|started| {
@@ -77,9 +78,8 @@ impl DockPresenter {
             scene,
             &layout.items,
             visuals,
-            offsets,
+            &offsets,
             now,
-            width,
             height,
         );
         present_divider(
@@ -124,45 +124,39 @@ impl DockPresenter {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn present_items<Asset: Clone>(
     output: &mut Presentation<Asset>,
     scene: &DockScene<Asset>,
     items: &[LaidOutItem<Asset>],
     visuals: Vec<ItemVisual>,
-    offsets: Vec<f32>,
+    offsets: &[ReorderOffset],
     now: Instant,
-    width: u32,
     height: u32,
 ) {
     let mut draws = items
         .iter()
-        .zip(visuals.into_iter().zip(offsets))
-        .map(|(item, (mut visual, offset))| {
-            let dragged = scene
-                .drag()
-                .is_some_and(|drag| drag.source_index == item.source_index);
+        .zip(visuals)
+        .enumerate()
+        .map(|(index, (item, mut visual))| {
+            let offset = offsets.get(index).copied().unwrap_or_default();
             if item.exiting {
                 visual.opacity *= item
                     .exit_started
                     .map_or(1.0, |started| 1.0 - progress(now, started, EXIT_DURATION));
             }
-            let bounds = scene.drag().filter(|_| dragged).map_or_else(
-                || {
-                    transformed(
-                        item.bounds,
-                        visual.scale,
-                        if matches!(item.icon, Icon::Raster(_)) {
-                            offset.round()
-                        } else {
-                            offset
-                        },
-                        scaled(visual.translate_y, scene.dpi()),
-                    )
-                },
-                |drag| dragged_rect(drag, item.bounds.width, width, height),
+            let mut x = offset.x;
+            let mut y = offset.y;
+            if matches!(item.icon, Icon::Raster(_)) && scene.drag().is_none() {
+                x = x.round();
+                y = y.round();
+            }
+            let bounds = transformed(
+                item.bounds,
+                visual.scale,
+                x,
+                y + scaled(visual.translate_y, scene.dpi()),
             );
-            (item, visual, bounds, dragged)
+            (item, visual, bounds, offset.lifted)
         })
         .collect::<Vec<_>>();
     draws.sort_by_key(|(_, _, _, dragged)| *dragged);
@@ -728,10 +722,18 @@ impl Track {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct ReorderOffset {
+    x: f32,
+    y: f32,
+    lifted: bool,
+}
+
 #[derive(Default)]
 struct ReorderAnimator {
     items: HashMap<DockItemIdentity, OffsetMotion>,
-    was_dragging: bool,
+    extent: Option<(u32, u32)>,
+    released: Option<Instant>,
 }
 
 impl ReorderAnimator {
@@ -740,33 +742,78 @@ impl ReorderAnimator {
         now: Instant,
         drag: Option<DockDragState>,
         items: &[LaidOutItem<Asset>],
-    ) -> (Vec<f32>, bool) {
+        extent: (u32, u32),
+    ) -> (Vec<ReorderOffset>, bool) {
+        // A new size has a different coordinate system. Never animate across it.
+        if self.extent != Some(extent) {
+            self.items.clear();
+            self.released = None;
+            self.extent = Some(extent);
+        }
+        let Some(drag) = drag else {
+            if !self.items.is_empty() {
+                let start = *self.released.get_or_insert(now);
+                let remaining = 1.0 - eased(progress(now, start, REORDER_DURATION));
+                if remaining > 0.0 {
+                    let offsets = items
+                        .iter()
+                        .map(|item| {
+                            self.items
+                                .get(&item.identity)
+                                .map_or_else(ReorderOffset::default, |motion| {
+                                    motion.settle(item.bounds, remaining)
+                                })
+                        })
+                        .collect();
+                    return (offsets, true);
+                }
+                self.items.clear();
+                self.released = None;
+            }
+            return (Vec::new(), false);
+        };
+
+        if self.released.take().is_some() {
+            self.items.clear();
+        }
         self.items
             .retain(|identity, _| items.iter().any(|item| item.identity == *identity));
-        let targets = drag.map_or_else(
-            || vec![0.0; items.len()],
-            |drag| reorder_targets(items, drag),
-        );
-        let released = self.was_dragging && drag.is_none();
         let mut animating = false;
         let offsets = items
             .iter()
-            .zip(targets)
+            .zip(reorder_targets(items, drag))
             .map(|(item, target)| {
                 let motion = self
                     .items
                     .entry(item.identity.clone())
                     .or_insert_with(|| OffsetMotion::new(now));
-                if released {
-                    motion.snap(target, now);
-                } else {
-                    motion.retarget(target, now);
-                }
+                motion.retarget(target, now);
                 animating |= motion.animating(now);
-                motion.sample(now)
+                let lifted = item.source_index == drag.source_index;
+                let mut x = motion.sample(now);
+                if matches!(item.icon, Icon::Raster(_)) {
+                    x = x.round();
+                }
+                let offset = if lifted {
+                    let bounds = dragged_rect(drag, item.bounds.width, extent.0, extent.1);
+                    ReorderOffset {
+                        x: bounds.left - as_f32(item.bounds.left),
+                        y: bounds.top - as_f32(item.bounds.top),
+                        lifted,
+                    }
+                } else {
+                    ReorderOffset { x, y: 0.0, lifted }
+                };
+                // Remember what actually reached the screen, including unfinished
+                // neighbour movement. The model can change indices before release.
+                motion.last = ReorderOffset {
+                    x: as_f32(item.bounds.left) + offset.x,
+                    y: as_f32(item.bounds.top) + offset.y,
+                    lifted,
+                };
+                offset
             })
             .collect();
-        self.was_dragging = drag.is_some();
         (offsets, animating)
     }
 }
@@ -807,6 +854,7 @@ fn reorder_targets<Asset>(items: &[LaidOutItem<Asset>], drag: DockDragState) -> 
 }
 
 struct OffsetMotion {
+    last: ReorderOffset,
     from: f32,
     target: f32,
     started: Instant,
@@ -814,8 +862,9 @@ struct OffsetMotion {
 }
 
 impl OffsetMotion {
-    const fn new(started: Instant) -> Self {
+    fn new(started: Instant) -> Self {
         Self {
+            last: ReorderOffset::default(),
             from: 0.0,
             target: 0.0,
             started,
@@ -831,11 +880,12 @@ impl OffsetMotion {
         self.started = now;
         self.moving = true;
     }
-    fn snap(&mut self, target: f32, now: Instant) {
-        self.from = target;
-        self.target = target;
-        self.started = now;
-        self.moving = false;
+    fn settle(&self, bounds: PixelRect, remaining: f32) -> ReorderOffset {
+        ReorderOffset {
+            x: (self.last.x - as_f32(bounds.left)) * remaining,
+            y: (self.last.y - as_f32(bounds.top)) * remaining,
+            lifted: self.last.lifted,
+        }
     }
     fn sample(&self, now: Instant) -> f32 {
         if self.moving {
