@@ -16,10 +16,10 @@ use windows::Win32::UI::Shell::PropertiesSystem::{
     IPropertyStore, SHGetPropertyStoreForWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetParent, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible,
+    EnumChildWindows, EnumWindows, FindWindowW, GetClassNameW, GetParent,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
 };
-use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, PWSTR};
+use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, w};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Window {
@@ -32,8 +32,9 @@ fn windows() -> Vec<(Window, bool)> {
         let mut name = [0u16; 128];
         // SAFETY: Windows validates the HWND and the output buffers are writable.
         let length = unsafe { GetClassNameW(hwnd, &mut name) }.max(0) as usize;
-        let name = String::from_utf16_lossy(&name[..length]);
-        if name == "ApplicationFrameWindow" || name == "Windows.UI.Core.CoreWindow" {
+        let matches = |class: &str| name[..length].iter().copied().eq(class.encode_utf16());
+        let is_frame = matches("ApplicationFrameWindow");
+        if is_frame || matches("Windows.UI.Core.CoreWindow") {
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
             // SAFETY: EnumWindows/EnumChildWindows invoke synchronously with this Vec.
@@ -42,7 +43,7 @@ fn windows() -> Vec<(Window, bool)> {
                     hwnd: hwnd.0 as usize,
                     pid,
                 },
-                name == "ApplicationFrameWindow",
+                is_frame,
             ));
         }
         BOOL(1)
@@ -323,12 +324,45 @@ impl AutoPresent {
     }
 
     pub fn tick(&mut self) {
+        // Hosted apps need a top-level frame. Keep the same discovery cadence
+        // when the dock is down, without walking every app's child windows.
+        if self.complete.is_empty()
+            && self.pending.is_empty()
+            && unsafe { FindWindowW(w!("ApplicationFrameWindow"), PCWSTR::null()) }.is_err()
+        {
+            return;
+        }
         let all = windows();
         let live: HashSet<_> = all.iter().map(|(w, _)| *w).collect();
-        self.complete
-            .retain(|(frame, core)| live.contains(frame) && live.contains(core));
+        let now = Instant::now();
+        self.complete.retain(|(frame, core)| {
+            if !live.contains(frame) || !live.contains(core) {
+                return false;
+            }
+            // Windows can detach content while minimized. Do not start the
+            // slow-app retry clock until the frame is actually restored.
+            let hwnd = HWND(frame.hwnd as *mut c_void);
+            // SAFETY: User32 validates both handles from this enumeration.
+            if unsafe { IsIconic(hwnd) }.as_bool()
+                || unsafe { GetParent(HWND(core.hwnd as *mut c_void)) } == Ok(hwnd)
+            {
+                return true;
+            }
+            // Closing also detaches the client. Let destruction messages drain
+            // before attempting to present a previously settled frame again.
+            let mut pending = Pending::new(now);
+            pending.retry(now);
+            self.pending.insert(*frame, pending);
+            false
+        });
         self.pending.retain(|frame, _| live.contains(frame));
         self.preexisting_cores.retain(|w| live.contains(w));
+        // Skip process opens and property-store COM calls for settled frames.
+        if !all.iter().any(|(window, frame)| {
+            *frame && !self.complete.iter().any(|(done, _)| done == window)
+        }) {
+            return;
+        }
         let cores: Vec<_> = all
             .iter()
             .filter(|(_, frame)| !frame)

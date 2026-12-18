@@ -218,12 +218,21 @@ impl Supervisor {
         };
         use windows::core::w;
         static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-        let Some(target) = self.owned_shell() else {
+        let Some(shell) = self.owned_shell() else {
             return;
         };
-        // SAFETY: Only forward scalar lifecycle data to this supervisor's shell STA.
+        // SAFETY: The desktop and controller can have different windows. A window
+        // property alone is not proof of ownership. Check the receiver on each send.
         // Destruction notifications can refer to a window that no longer exists.
         unsafe {
+            let target = HWND(GetPropW(shell, nickel_uwu::VIEW_EVENT_RECEIVER).0);
+            let mut owner = 0;
+            if target.is_invalid()
+                || GetWindowThreadProcessId(target, Some(&raw mut owner)) == 0
+                || owner != self.pid
+            {
+                return;
+            }
             let msg =
                 *MESSAGE.get_or_init(|| RegisterWindowMessageW(w!("Lotus.Lab.ViewEvent")));
             if msg != 0 {

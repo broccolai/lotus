@@ -127,15 +127,67 @@ return to landscape. The dock followed the bottom edge. A right-click opened
 the classic Windows desktop menu and an outside click restored the image
 under it exactly. Application Manager ran throughout both comparisons.
 
-One routing issue remains in the combined fixture. The dock's
-[view event sender](../crates/lotus-windows/src/desktop/host.rs) targets
-GetShellWindow, now Progman. The [controller loop](../vendor/nickel-uwu/src/host.rs)
-checks its own separate window. Verify delivery to the actual controller
-before relying on packaged window behavior in this configuration.
+### Window events and hosted apps (18 December)
+
+The combined guest revealed two independent failures. With the Windows
+desktop active, GetShellWindow returns Progman. The [controller](../vendor/nickel-uwu/src/host.rs)
+processes view events on a different window. It now publishes that window on
+the shell while the service is available. The [dock](../crates/lotus-windows/src/desktop/host.rs)
+checks that both windows belong to its supervisor on every send. Update the
+dock and supervisor together.
+
+In desk18aj all 28 observed events went to the desktop. In desk18ak all 28
+reached the controller and returned S_OK. After rotating from 1280 to 800
+pixels wide, the Windows top-edge input window resized from 1265 to 785
+pixels wide. That first comparison verified the input region only.
+
+Separately, a restored app frame could show stale pixels while its live
+CoreWindow was detached and cloaked. The [presenter](../vendor/nickel-uwu/src/auto_present.rs)
+now rechecks the parent relationship before treating a pair as settled.
+In desk18am, following a supervised dock restart, Settings regained focus
+but ignored a click on its navigation button. In desk18an the client was
+attached and uncloaked after restore, and the same click opened the menu.
+Disabling presentation in desk18al left Settings on the splash screen with
+Application Manager still running. That isolates the helper. Removing
+Application Manager remains untested here.
+
+The daily arrangement, with the controller owning the shell window, needed
+its own check. In desk18as event delivery passed but the second Settings
+window still froze. A minimized frame can legitimately lose its client.
+The presenter now waits until restore to start recovery and gives a closing
+frame one retry interval to disappear. In desk18au both launches accepted
+the navigation click across a dock replacement. All 31 controller events
+returned S_OK. This used an instrumented supervisor in an offline VM with
+startup apps disabled, not a normal sign-in.
+
+Desk18ax repeated the second launch with four additional minimize intervals
+(550, 1700, 4200 and 860 ms). Each restore sample had a foreground frame
+and client child. Both menu images matched the working reference. The guest
+also logged one Application Error 1000 with status 0xc0000710. The two PE
+timestamps match svchost.exe and ntdll.dll on the corresponding local build.
+The log retained neither the image names nor a service identity. Attribution
+and any relationship to the gestures remain unknown.
+
+In desk18aw the combined desktop stayed registered while the dock was
+replaced. The second Settings launch was minimized for 18.7 seconds, beyond
+the presenter's 15-second slow-launch threshold. Its client was attached
+at the 1.8-second restore sample and the menu opened. A separate resizable
+test window went from IsWindowArranged false to true on a left-edge drag.
+The visible window occupied the left 640 by 736 pixels above the dock.
+It was no longer foreground at sampling time. This run did not identify
+the foreground owner.
+
+Desk18ay rotated the combined desktop to 800 by 1280 after replacing the
+dock. Dragging to (0, 910) arranged the window at y=608, the bottom half
+of the 1216-pixel work area. With a second window available, ForegroundStaging
+in the supervisor owned focus through the sample 1.9 seconds after Escape.
+The screenshots did not demonstrate a usable second-window picker.
+Recheck focus after animations settle before claiming Snap Assist or
+introducing any focus override. Neither edge test exercised a real sign-in.
 
 Keep desktop extensions out of the daily supervisor. The same-process guest
-fixture tests ownership and dock recovery only. Before enabling this at sign-in,
-verify isolated desktop process recovery, a real sign-in and multiple monitors.
+fixture does not establish desktop process isolation. Before enabling this
+at sign-in, verify isolated desktop recovery, a real sign-in and multiple monitors.
 Keep Ctrl + right-click available as an independent route to Lotus recovery.
 Do not forward arbitrary private messages between processes or store a
 parallel desktop layout.

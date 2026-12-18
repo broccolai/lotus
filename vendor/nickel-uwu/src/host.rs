@@ -519,7 +519,10 @@ fn run_host_with_parent(
         let lifecycle =
             unsafe { RegisterWindowMessageW(windows::core::w!("Lotus.Lab.ViewEvent")) };
         let events = lifecycle_service();
-        let enabled = lifecycle != 0 && events.is_ok();
+        let route = (lifecycle != 0 && events.is_ok())
+            .then(|| ViewEventRoute::publish(shell_window.window))
+            .flatten();
+        let enabled = route.is_some();
         println!(
             "phase=life-start enabled={enabled} error={:?}",
             events.as_ref().err()
@@ -826,6 +829,7 @@ fn run_host_with_parent(
                 DispatchMessageW(&message);
             }
         }
+        drop(route);
         drop(events);
         // SAFETY: Cancel the timer before the window guard destroys its HWND.
         let _ = unsafe { KillTimer(Some(shell_window.window), 0x71) };
@@ -956,7 +960,55 @@ fn switch_settings_view_in_host() -> windows::core::Result<()> {
     unsafe { switch_to(switcher.as_raw(), view.as_raw()) }.ok()
 }
 
-// Disposable guest comparison using Nickel 51a4f9ce's lifecycle service contract.
+// Progman can own the desktop while this STA owns the controller. Publish only
+// the controller's message destination, never a cross-process pointer.
+#[cfg(target_os = "windows")]
+pub const VIEW_EVENT_RECEIVER: windows::core::PCWSTR =
+    windows::core::w!("Lotus.ViewEventReceiver");
+
+#[cfg(target_os = "windows")]
+struct ViewEventRoute {
+    shell: windows::Win32::Foundation::HWND,
+    receiver: windows::Win32::Foundation::HWND,
+}
+
+#[cfg(target_os = "windows")]
+impl ViewEventRoute {
+    fn publish(receiver: windows::Win32::Foundation::HWND) -> Option<Self> {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetShellWindow, GetWindowThreadProcessId, SetPropW,
+        };
+        // SAFETY: The caller owns the receiver until after this guard drops.
+        // A competing desktop must never receive our property.
+        unsafe {
+            let shell = GetShellWindow();
+            let mut pid = 0;
+            if GetWindowThreadProcessId(shell, Some(&mut pid)) == 0
+                || pid != std::process::id()
+            {
+                return None;
+            }
+            SetPropW(shell, VIEW_EVENT_RECEIVER, Some(HANDLE(receiver.0))).ok()?;
+            Some(Self { shell, receiver })
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ViewEventRoute {
+    fn drop(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::{GetPropW, RemovePropW};
+        // SAFETY: Withdraw just our registration before releasing the receiver.
+        unsafe {
+            if GetPropW(self.shell, VIEW_EVENT_RECEIVER).0 == self.receiver.0 {
+                let _ = RemovePropW(self.shell, VIEW_EVENT_RECEIVER);
+            }
+        }
+    }
+}
+
+// Nickel 51a4f9ce's lifecycle service contract.
 fn lifecycle_service() -> windows::core::Result<windows::core::IUnknown> {
     use windows::Win32::System::Com::{
         CLSCTX_LOCAL_SERVER, CoCreateInstance, IServiceProvider,
