@@ -57,6 +57,8 @@ fn run() -> Result<()> {
         Some("--check-native-services") => return host::check_native_services(),
         #[cfg(debug_assertions)]
         Some("--check-native-snap") => return host::check_native_snap(),
+        #[cfg(debug_assertions)]
+        Some("--check-native-desktop") => return host::check_native_desktop(),
         Some("--try-native-once") => return permission::arm_native(&executable, false),
         Some("--enable-native-sign-in") => {
             return permission::arm_native(&executable, true);

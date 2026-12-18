@@ -1,5 +1,9 @@
 //! The standalone desktop stays responsive independently of the dock process.
 mod background;
+#[cfg(debug_assertions)]
+mod desktop_view;
+#[cfg(debug_assertions)]
+pub use desktop_view::check_native_desktop;
 mod material;
 mod native_trial;
 #[cfg(debug_assertions)]

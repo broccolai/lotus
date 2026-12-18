@@ -15,7 +15,7 @@ pub(super) fn components() -> &'static [Component] {
     TRIAL.get().map_or(&COMPONENTS, Vec::as_slice)
 }
 
-pub(super) fn is_disposable_guest() -> Result<bool> {
+pub(in crate::desktop::host) fn is_disposable_guest() -> Result<bool> {
     let root = Path::new(r"C:\LotusLab");
     if !root.join("guest-only").is_file() {
         return Ok(false);

@@ -20,6 +20,34 @@ These checks used Windows 11 Enterprise LTSC 26100.8875 on 18 December 2026. Eac
 
 For future comparisons, measure dock targets from the current right edge after other windows have settled. Verify the window under the pointer belongs to the test dock. Compare the actual panel against a direct activation and confirm the same supervisor and dock survived the entire action.
 
+## Desktop view and wallpaper
+
+An offline guest on 26100.8875 ran Lotus with the embedded controller, no Explorer process and a separate interactive desktop helper. Three synthetic text files identified the intended desktop. The guest used one virtual display. The results concern the Windows desktop view, independently of window snapping.
+
+| Host | Observed result |
+| --- | --- |
+| ExplorerBrowser with desktop flags | Rendered the folder on a white background and included extra namespace items such as drives and Libraries. |
+| Direct IShellView with an IShellBrowser site | Transparent drawing, a real selection rectangle and multiple selected items. The namespace still included unwanted items. |
+| Shell32 desktop host | Creating the host left it hidden. Showing the window alone gave a blank view. Completing the visual startup step produced Recycle Bin and exactly the three files, native selection and the classic Windows background menu. |
+
+The USER32 PaintDesktop call returned success with only black samples on a real, visible test window before Lotus started, after shell readiness and after setting a two-colour BMP. The Lotus fallback displayed the two colours. The Windows wallpaper service returned the correct path and accepted a change. Neither success code establishes that an image reached the desktop.
+
+On this build the renderer lives behind shell32's CDesktopBrowser and CDesktopWallpaper. The inspected Explorer startup calls SHCreateDesktop and SHDesktopMessageLoop and requests the desktop visuals separately. No new immersive slot was enabled. This comparison kept Application Manager running throughout the native desktop tests.
+
+The integrated Rust run on 18 December used the updated dock, a separate debug desktop helper and the existing guest supervisor. The monitor property came from the dock. With the Lotus wallpaper hidden, samples on opposite sides of the desktop matched the coral and midnight-blue bitmap. A drag selected multiple items. A right-click showed the classic menu and an outside click dismissed it. Dragging Apple.txt onto Basket showed a move cue, removed the desktop icon and created Basket\Apple.txt. The original supervisor and dock remained present, with no Explorer process at either checkpoint.
+
+The [debug-only probe](../crates/lotus-windows/src/desktop/host/desktop_view.rs) runs in its own STA process. It checks for the disposable guest, an inherited supervisor, a responsive Lotus dock and its sole tray, no existing Progman, and the inspected shell32 digest. The private callback layout, exports and visual request are specific to the inspected build. The helper does not change system binaries, the user's wallpaper setting or sign-in configuration.
+
+Three details mattered in the guest.
+
+1. CDesktopBrowser::PaintWallpaper reads TaskbarMonitor from the tray window. The [Lotus receiver](../crates/lotus-windows/src/desktop/notification_area.rs) publishes the monitor of the actual dock. Without that property even selection repaints were black.
+2. IDesktopWallpaper::GetWallpaper reaches CDesktopWallpaper::_EnsureImagesInitialized. A control with repeated repaints alone remained black. A read followed by a repaint drew the two expected colours with the Lotus wallpaper window hidden. No wallpaper write was necessary to initialize the renderer.
+3. The icon list must repaint after the read. An earlier repaint of the outer window alone left most of the background black. A selection gesture could then expose the image only in the newly invalidated area.
+
+Use a separate debug supervisor binary with `--check-native-desktop` in the supervised guest after dock readiness. Supply the same supervisor environment as the dock. Keep the helper running for gestures and end the disposable guest after the trial. Verify that the original shell owner, dock and absence of Explorer hold before and after. The normal sign-in path never starts the probe.
+
+Before daily use, verify a live wallpaper switch, monitor changes and saved icon positions, preserve direct recovery access and tie teardown to supervisor and tray replacement. A separate setter experiment accepted a new JPEG but still showed the previous image. The built-in context menu observed here was the classic Windows menu. The modern Windows 11 presenter remains unverified.
+
 ## Historical decision for Windows 11 25H2, build 26200.8875
 
 1. **Keep the trial limited. The original six-class run is recorded below. Slot 21 was subsequently verified for synthetic clipboard delivery in the VM and added to the one-sign-in trial.** It restored monitor discovery for capture and enabled acrylic. Before making it the daily path, repeat cold sign-in, display changes, sleep, dock restart and return to Explorer. Keep the smaller material helper as fallback.

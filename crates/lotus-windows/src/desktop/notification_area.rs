@@ -8,16 +8,17 @@ use std::cell::{Cell, RefCell};
 use lotus_dock::popup::TrayGesture;
 use lotus_ui::geometry::PhysicalUnsignedPoint;
 use lotus_ui::icon::RasterIcon;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromWindow};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::StationsAndDesktops::{EnumDesktopWindows, GetThreadDesktop};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW,
+    CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetPropW, GetWindowLongPtrW,
     GetWindowThreadProcessId, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-    SPI_SETLOGICALDPIOVERRIDE, SPI_SETWORKAREA, SetWindowLongPtrW, UnregisterClassW,
-    WM_APP, WM_CLOSE, WM_COPYDATA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCCREATE,
-    WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    RemovePropW, SPI_SETLOGICALDPIOVERRIDE, SPI_SETWORKAREA, SetPropW, SetWindowLongPtrW,
+    UnregisterClassW, WM_APP, WM_CLOSE, WM_COPYDATA, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_NCCREATE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -45,6 +46,19 @@ impl Drop for ReceiverClass {
 }
 
 const ANNOUNCE: u32 = WM_APP + 1;
+
+// Shell32 checks the tray's monitor before painting the desktop. The receiver
+// itself is a zero-size window, so use the dock's actual display.
+fn publish_monitor(receiver: HWND, dock: HWND) {
+    let key = w!("TaskbarMonitor");
+    // The property borrows a system monitor handle until the next layout.
+    unsafe {
+        let monitor = HANDLE(MonitorFromWindow(dock, MONITOR_DEFAULTTOPRIMARY).0);
+        if !monitor.is_invalid() && GetPropW(receiver, key) != monitor {
+            let _ = SetPropW(receiver, key, Some(monitor));
+        }
+    }
+}
 
 #[derive(Default)]
 struct Receiver {
@@ -110,6 +124,7 @@ impl NotificationArea {
             lotus_dock::scene::PixelRect,
         )>,
     ) {
+        publish_monitor(self.window.hwnd(), dock.raw());
         if self.minimize.is_some() {
             self.window
                 .state()
@@ -256,6 +271,7 @@ unsafe extern "system" fn receive(
             };
         }
         WM_NCDESTROY => {
+            let _ = unsafe { RemovePropW(hwnd, w!("TaskbarMonitor")) };
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         }
         WM_CLOSE => return LRESULT(0),
