@@ -44,12 +44,36 @@ The following RVAs are lookup aids for this build only.
   on the current desktop. The named event could not be opened in the sampled
   session. A limited literal search found no second consumer of that exact
   name. This does not exclude dynamically constructed names or other clients.
+* **Application taskbar requests.** The local TaskbarList COM registration
+  points to ExplorerFrame.dll. On this build TaskbarList::_HwndGetTaskbarList
+  (0x8974c) finds Shell_TrayWnd and reads its TaskbandHWND property.
+  SetOverlayIcon and MarkFullscreenWindow use that helper. SetProgressValue
+  has an inline lookup. Lotus publishes TaskbarMonitor for wallpaper but has
+  no TaskbandHWND receiver. This is a concrete missing route for app progress
+  and badges. Geometry-based fullscreen detection is separate. Do not
+  advertise support until the receiving window handles the relevant requests.
+  Check one inert window with a changing progress value, overlay removal,
+  close and reopen, then dock restart. Do not infer toast delivery from this.
 * **Desktop switch.** _FireDesktopSwitchIfReady (0x85598) separately signals
   ShellDesktopSwitchEvent. Its object existed in the sampled session. The
   check never waited on it or changed its state. References include Winlogon,
   Userinit, assigned access, Start, dashboard prelaunch and boot presentation.
   This is not a general indication that notification banners are available.
   Do not signal either event speculatively.
+* **Notification delivery.** Explorer's
+  CLogonTaskFramework::NotifyShellCompletionIfNecessary (0x87090)
+  publishes two distinct states. On this build the session-specific
+  WNF_SHEL_SESSION_LOGON_COMPLETE at 0x87228 is the one referenced by
+  twinui.pcshell's CToastCenterExperienceManager::SubscribeToShellReadyWnf
+  (0x21cfe4) and the Action Center counterpart (0x10627c). The toast callback
+  posts to the UI thread. OnShellReady (0x5aa80) obtains the Action Center
+  experience before its call at 0x5ae02 to subscribe to WNF_SHEL_TOAST_PUBLISHED.
+  OnShellReady sets the readiness flag at 0x5aab3. The launch path tests
+  that flag at 0xa1f37 and branches to NoOp_ShellNotReady when clear.
+  Its separate Shell_TrayWnd property lookup checks IsExplorerShuttingDown.
+  A missing readiness step could therefore leave the app's Show call successful
+  with no presenter listening. This path is distinct from the tray icon
+  message, legacy balloon payloads and the Local\TaskbarCreated event.
 * **Saved apps.** _StartRestartSavedApps (0x7cf30) consults AppSaver,
   including IsAppRestartEnabled (0x7cf9c) and the Winlogon RestartApps
   preference. _StartDesktopStartupApps (0xcc30) is separate. Compare with
@@ -60,6 +84,29 @@ The following RVAs are lookup aids for this build only.
   and conditionally broadcasts a settings change. See the
   [desktop experiments](windows-shell-components.md#desktop-view-and-wallpaper)
   for what the guest actually demonstrated.
+
+## Notification comparison, 18 December
+
+Three fresh offline 26100.8875 guests used the same experimental desktop,
+embedded controller and synthetic notification app. No Explorer process
+was in the shell receipt. The older Explorer control had shown the same
+fixture and accepted both a body click and an explicit dismissal on separate
+runs. These observations cover modern app notifications only.
+
+| Guest run | What changed | Result |
+| --- | --- | --- |
+| desk18ab | First send with a zero session completion stamp, then one session completion publication and another send | Both sends returned. No observation callback in the first 30 seconds. Stamp advanced to one. The second send received TimedOut after 25.7 seconds. |
+| desk18ac | Completion before the first send on a fresh boot | TimedOut after 26.1 seconds. Earlier setup captures delayed the sampling loop, so do not rely on frame labels for timing. |
+| desk18ad | Same order with sampling anchored to the send | ShellExperienceHost was absent before send and running by the 3.5-second sample. TimedOut after 26.1 seconds. Nine samples from 0.7 to 27 seconds contained no banner. Win + N after cleanup showed no panel. |
+
+The app's ApplicationHidden callback during cleanup is unrelated to delivery.
+The comparison does not prove that the timeout requires this signal, that a
+toast was visible between frames or that the host had an attached view.
+The installed ShellExperienceHost manifest contains ActionCenter.ToastCenterView
+and ActionCenter.NotificationCenterView in Windows.UI.ActionCenter.dll.
+Compare the stock and Lotus host's view creation, visibility, bounds and
+display assignment next. Keep the session signal guest-only until the other
+consumers and correct sign-in timing are understood. No live change was made.
 
 For each follow-up record the stock control, the Lotus difference, the
 smallest change, visible outcome, failure behavior and whether Application
