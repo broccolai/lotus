@@ -22,6 +22,7 @@ use crate::NativeError;
 use crate::interaction::{FocusClaim, activate_exact_window};
 
 mod force_close;
+pub(crate) mod packaged;
 mod shell_launch;
 
 pub use force_close::ForceCloseFailure;
@@ -277,12 +278,22 @@ fn launch(item: &DockItem) -> Result<LaunchTicket, ActivationError> {
     launch_target(&item.launch_target, item.arguments.as_deref())
 }
 
-/// Queues a shell launch; poll completions before treating it as successful.
+/// Starts a bounded shell launch; poll completions before treating it as successful.
 pub fn launch_target(
     target: &str,
     arguments: Option<&str>,
 ) -> Result<LaunchTicket, ActivationError> {
     measure_activation(|| shell_launch::request(LaunchRequest::new(target, arguments)?))
+}
+
+/// Ask the registered Windows handler for a rectangular snip. Completion only
+/// confirms that the shell accepted the request, not that the overlay appeared.
+pub fn request_screen_clip() -> Result<LaunchTicket, ActivationError> {
+    // Snipping Tool 11.2307 uses the legacy capture URI and its shell open verb.
+    launch_target(
+        "ms-screenclip:capture?mode=default&clippingMode=Rectangle",
+        None,
+    )
 }
 
 pub fn take_launch_completions() -> Vec<LaunchCompletion> {
@@ -297,6 +308,14 @@ pub fn take_force_close_failures() -> Vec<ForceCloseFailure> {
     force_close::take_failures()
 }
 
+/// Only for dedicated sign-in workers. Native activation may block.
+pub(crate) fn launch_startup(
+    target: &str,
+    arguments: Option<&str>,
+) -> Result<(), ActivationError> {
+    launch_request(LaunchRequest::new(target, arguments)?)
+}
+
 fn launch_request(request: LaunchRequest) -> Result<(), ActivationError> {
     // Shell handlers can require an STA. Complete their work before its teardown;
     // this thread has no COM objects to service while waiting for the next job.
@@ -306,7 +325,17 @@ fn launch_request(request: LaunchRequest) -> Result<(), ActivationError> {
             source,
         }
     })?;
-    let file = wide_null(&request.target);
+    let alias = request
+        .arguments
+        .is_none()
+        .then(|| request.target.strip_prefix(r"shell:AppsFolder\"))
+        .flatten()
+        .filter(|_| {
+            crate::desktop::host::Supervisor::inherited()
+                .is_some_and(|s| s.active_sign_in())
+        })
+        .and_then(packaged::application_alias);
+    let file = wide_null(alias.as_deref().unwrap_or(&request.target));
     let parameters = request.arguments.as_deref().map(wide_null);
     let mut execute = SHELLEXECUTEINFOW {
         cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>())
@@ -336,7 +365,7 @@ pub fn reveal_in_file_explorer(path: &Path) -> Result<LaunchTicket, ActivationEr
     launch_target("explorer.exe", Some(&arguments))
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct LaunchRequest {
     target: String,
     arguments: Option<String>,

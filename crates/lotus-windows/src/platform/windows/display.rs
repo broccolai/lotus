@@ -95,6 +95,10 @@ pub struct Display {
 }
 
 impl Display {
+    pub(crate) const fn monitor(self) -> HMONITOR {
+        self.handle
+    }
+
     pub(crate) const fn is_primary(self) -> bool {
         self.is_primary
     }

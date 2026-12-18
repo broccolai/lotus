@@ -35,7 +35,7 @@ thread_local! {
 
 type Result<T> = std::result::Result<T, NativeError>;
 
-pub(super) use crate::messages::SEARCH_OUTSIDE_CLICK as SEARCH_OUTSIDE_CLICK_MESSAGE;
+pub(super) use crate::messages::OUTSIDE_CLICK as OUTSIDE_CLICK_MESSAGE;
 pub(super) const ANIMATION_TIMER: WindowTimer = WindowTimer::new(0x4C4F_5455, 16);
 pub(super) const MASCOT_ANIMATION_TIMER: WindowTimer = WindowTimer::new(0x4C4F_544D, 1);
 pub(super) const DOCK_STATUS_TIMER: WindowTimer = WindowTimer::new(0x4C4F_5453, 30_000);
@@ -59,6 +59,7 @@ pub struct WindowState {
     pending: EventQueue,
     interaction_generation: Rc<Cell<usize>>,
     corner_radius: Cell<u32>,
+    pub(super) sliding_dock_top: Cell<Option<i32>>,
     pub(super) tracking_mouse_leave: Cell<bool>,
     pub(super) left_button_pressed: Cell<bool>,
     pub(super) animation_active: Cell<bool>,
@@ -100,6 +101,7 @@ impl WindowState {
             pending,
             interaction_generation: Rc::new(Cell::new(0)),
             corner_radius: Cell::new(0),
+            sliding_dock_top: Cell::new(None),
             tracking_mouse_leave: Cell::new(false),
             left_button_pressed: Cell::new(false),
             animation_active: Cell::new(false),

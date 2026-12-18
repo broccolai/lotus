@@ -125,6 +125,7 @@ impl ContextMenuSurface {
             return Ok(());
         }
 
+        self.window.update_tray_tips(scene);
         let surface = self
             .surface
             .as_mut()

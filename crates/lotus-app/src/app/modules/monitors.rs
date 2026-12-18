@@ -42,6 +42,23 @@ impl ModuleHost {
         graphics: &mut DeviceState,
         window_tracker: &WindowTracker,
     ) -> Result<(), AppError> {
+        if let Some(tray) = self.desktop.tray() {
+            tray.sync_buttons(dock.handle(), dock_model.revision(), || {
+                let scene = dock_model.scene();
+                let size = scene.desired_size();
+                let mut slots = Vec::new();
+                for item in scene.layout(size.width(), size.height()).items {
+                    if !item.exiting
+                        && let Some(app) = dock_model.items().get(item.source_index)
+                    {
+                        slots.extend(
+                            app.windows.iter().map(|window| (window.key(), item.bounds)),
+                        );
+                    }
+                }
+                slots
+            });
+        }
         let mut request =
             self.monitors
                 .begin_sync(dock, dock_model.settings(), dock_model.revision())?;

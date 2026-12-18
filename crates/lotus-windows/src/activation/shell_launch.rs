@@ -1,11 +1,18 @@
-use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+//! Interactive requests are never queued behind an unrelated shell handler.
+//! Bound both native concurrency and undelivered replies. The sign-in batch
+//! has its own workers and cannot exhaust these slots.
+use std::sync::Mutex;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{ActivationError, LaunchRequest};
 
 const MAX_OUTSTANDING: usize = 64;
-static WORKER: OnceLock<Arc<Shared>> = OnceLock::new();
+static REQUESTS: Mutex<Requests> = Mutex::new(Requests {
+    next: 0,
+    active: Vec::new(),
+    completed: Vec::new(),
+});
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct LaunchTicket(u64);
@@ -15,132 +22,112 @@ pub struct LaunchCompletion {
     pub result: Result<(), ActivationError>,
 }
 
-struct Job {
-    ticket: LaunchTicket,
-    request: LaunchRequest,
-}
-
-#[derive(Default)]
 struct Requests {
-    next_ticket: u64,
-    pending: VecDeque<Job>,
-    in_flight: Option<LaunchTicket>,
-    completed: VecDeque<LaunchCompletion>,
-    running: bool,
+    next: u64,
+    active: Vec<(LaunchTicket, LaunchRequest)>,
+    completed: Vec<LaunchCompletion>,
 }
 
-#[derive(Default)]
-struct Shared {
-    requests: Mutex<Requests>,
-    wake: Condvar,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Protocol,
+    Control,
+    Application,
+}
+
+impl Kind {
+    fn of(target: &str) -> Self {
+        if target
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.len() > 1)
+        {
+            return Self::Protocol;
+        }
+        let name = target.rsplit(['\\', '/']).next().unwrap_or(target);
+        if [
+            "control.exe",
+            "sndvol.exe",
+            "SnippingTool.exe",
+            "rundll32.exe",
+        ]
+        .iter()
+        .any(|file| name.eq_ignore_ascii_case(file))
+        {
+            Self::Control
+        } else {
+            Self::Application
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Protocol | Self::Control => 3,
+            Self::Application => 6,
+        }
+    }
 }
 
 pub(super) fn request(request: LaunchRequest) -> Result<LaunchTicket, ActivationError> {
-    enqueue(WORKER.get_or_init(|| Arc::new(Shared::default())), request)
-}
-
-fn enqueue(
-    shared: &Arc<Shared>,
-    request: LaunchRequest,
-) -> Result<LaunchTicket, ActivationError> {
-    let mut requests = shared
-        .requests
-        .lock()
-        .map_err(|_| ActivationError::LaunchBusy)?;
-    let outstanding = requests.pending.len()
-        + requests.completed.len()
-        + usize::from(requests.in_flight.is_some());
-    if outstanding >= MAX_OUTSTANDING {
+    let mut state = REQUESTS.lock().map_err(|_| ActivationError::LaunchBusy)?;
+    if let Some((ticket, _)) = state.active.iter().find(|(_, item)| *item == request) {
+        return Ok(*ticket);
+    }
+    let kind = Kind::of(&request.target);
+    if state.active.len() + state.completed.len() >= MAX_OUTSTANDING
+        || state
+            .active
+            .iter()
+            .filter(|(_, item)| Kind::of(&item.target) == kind)
+            .count()
+            >= kind.limit()
+    {
         return Err(ActivationError::LaunchBusy);
     }
-    let next = requests
-        .next_ticket
+    state.next = state
+        .next
         .checked_add(1)
         .ok_or(ActivationError::LaunchBusy)?;
-    if !requests.running {
-        requests.running = true;
-        let worker_shared = Arc::clone(shared);
-        if let Err(error) = thread::Builder::new()
-            .name("lotus-shell-launch".into())
-            .spawn(move || run_worker(&worker_shared))
-        {
-            requests.running = false;
-            return Err(ActivationError::LaunchWorker(error));
-        }
-    }
-    requests.next_ticket = next;
-    let ticket = LaunchTicket(next);
-    requests.pending.push_back(Job { ticket, request });
-    shared.wake.notify_one();
+    let ticket = LaunchTicket(state.next);
+    let operation = request.clone();
+    // Publish the slot under the same lock used by completion, even when
+    // Windows returns before spawn does. Spawn failure reserves no slot.
+    thread::Builder::new()
+        .name("lotus-shell-launch".into())
+        .spawn(move || run(ticket, operation))
+        .map_err(ActivationError::LaunchWorker)?;
+    state.active.push((ticket, request));
     Ok(ticket)
 }
 
+fn run(ticket: LaunchTicket, request: LaunchRequest) {
+    let started = Instant::now();
+    let result = std::panic::catch_unwind(|| super::launch_request(request))
+        .unwrap_or(Err(ActivationError::LaunchWorkerStopped));
+    if started.elapsed() >= Duration::from_secs(2) {
+        crate::diagnostics::record_diagnostic(
+            "activation.slow_launch",
+            &format!(
+                "elapsed_ms={} success={}",
+                started.elapsed().as_millis(),
+                result.is_ok()
+            ),
+        );
+    }
+    if let Ok(mut state) = REQUESTS.lock() {
+        state.active.retain(|(id, _)| *id != ticket);
+        state.completed.push(LaunchCompletion { ticket, result });
+    }
+}
+
 pub(super) fn pending() -> bool {
-    WORKER.get().is_some_and(|shared| {
-        shared.requests.lock().is_ok_and(|requests| {
-            !requests.pending.is_empty()
-                || requests.in_flight.is_some()
-                || !requests.completed.is_empty()
-        })
-    })
+    REQUESTS
+        .lock()
+        .is_ok_and(|state| !state.active.is_empty() || !state.completed.is_empty())
 }
 
 pub(super) fn take_completions() -> Vec<LaunchCompletion> {
-    WORKER
-        .get()
-        .map_or_else(Vec::new, |shared| drain_completions(shared))
-}
-
-fn drain_completions(shared: &Shared) -> Vec<LaunchCompletion> {
-    shared.requests.lock().map_or_else(
+    REQUESTS.lock().map_or_else(
         |_| Vec::new(),
-        |mut requests| requests.completed.drain(..).collect(),
+        |mut state| std::mem::take(&mut state.completed),
     )
-}
-
-struct WorkerLifetime<'a>(&'a Shared);
-
-impl Drop for WorkerLifetime<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut requests) = self.0.requests.lock() {
-            requests.running = false;
-            let abandoned = requests
-                .in_flight
-                .take()
-                .into_iter()
-                .chain(requests.pending.drain(..).map(|job| job.ticket))
-                .collect::<Vec<_>>();
-            for ticket in abandoned {
-                requests.completed.push_back(LaunchCompletion {
-                    ticket,
-                    result: Err(ActivationError::LaunchWorkerStopped),
-                });
-            }
-        }
-    }
-}
-
-fn run_worker(shared: &Shared) {
-    let _lifetime = WorkerLifetime(shared);
-    while let Some(job) = take_request(shared) {
-        let result = super::launch_request(job.request);
-        if let Ok(mut requests) = shared.requests.lock() {
-            requests.in_flight = None;
-            requests.completed.push_back(LaunchCompletion {
-                ticket: job.ticket,
-                result,
-            });
-        }
-    }
-}
-
-fn take_request(shared: &Shared) -> Option<Job> {
-    let mut requests = shared.requests.lock().ok()?;
-    loop {
-        if let Some(job) = requests.pending.pop_front() {
-            requests.in_flight = Some(job.ticket);
-            return Some(job);
-        }
-        requests = shared.wake.wait(requests).ok()?;
-    }
 }

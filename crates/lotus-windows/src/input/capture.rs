@@ -9,8 +9,8 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL,
-    VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
+    VK_MENU, VK_RCONTROL, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, KillTimer, LLKHF_EXTENDED, MSG,
@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::mailbox::{self, CyclePush};
 use super::state::{
-    HookDecision, InputSequence, KeyEvent, PressedKeys, SequenceEffect,
+    HookDecision, InputSequence, KeyEvent, PressedKeys, SequenceEffect, Transition,
     is_physical_keyboard_key, transition_from_message,
 };
 use super::{
@@ -256,6 +256,13 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
         let Some(state) = borrowed.as_mut() else {
             return HookOutcome::Pass;
         };
+        if state.standalone
+            && key == VK_ESCAPE.0
+            && transition == Transition::Down
+            && !event.self_injected
+        {
+            crate::desktop::Tiling::cancel_drag();
+        }
         if let Some(delivery) = &mut state.alt_delivery {
             delivery.observe_key(event);
         } else if let Some(replay) = &mut state.alt_fallback {
@@ -284,8 +291,11 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
 
         let readiness =
             InputReadiness::from_bits(state.shared.readiness.load(Ordering::Acquire));
-        let shortcut =
-            state.standalone && state.sequence.pressed_keys().windows_chord(event);
+        let pressed = state.sequence.pressed_keys();
+        let shift = state.standalone
+            && (key == crate::desktop::SNIP || key == VK_LEFT.0 || key == VK_RIGHT.0)
+            && pressed.windows_chord(event, true);
+        let shortcut = state.standalone && (shift || pressed.windows_chord(event, false));
         let (decision, win_disqualified) =
             state
                 .sequence
@@ -293,7 +303,7 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
         // Always advance the bare-Windows-key state before handling the chord.
         if shortcut
             && matches!(decision, HookDecision::Pass)
-            && crate::desktop::post_shortcut(state.ui_thread, key)
+            && crate::desktop::post_shortcut(state.ui_thread, key, shift)
         {
             return HookOutcome::Suppress;
         }

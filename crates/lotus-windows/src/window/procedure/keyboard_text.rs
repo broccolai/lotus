@@ -8,7 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    ContextMenuEvent, CursorMove, DismissReason, SEARCH_OUTSIDE_CLICK_MESSAGE, SearchEdit,
+    ContextMenuEvent, CursorMove, DismissReason, OUTSIDE_CLICK_MESSAGE, SearchEdit,
     SearchEvent, SelectionDirection, is_context_menu_window, is_search_window, low_word,
     push_event, request_dismiss, with_window_state,
 };
@@ -29,7 +29,7 @@ pub(super) fn dispatch(
         WM_ACTIVATE if is_search_window(hwnd) => {
             Some(dispatch_search_activation(hwnd, wparam, lparam))
         }
-        SEARCH_OUTSIDE_CLICK_MESSAGE if is_search_window(hwnd) => {
+        OUTSIDE_CLICK_MESSAGE if is_search_window(hwnd) || is_context_menu_window(hwnd) => {
             if OutsideClickObserver::is_current_message(hwnd, wparam.0) {
                 request_dismiss(hwnd, DismissReason::OutsideClick);
             }

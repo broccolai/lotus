@@ -1,5 +1,6 @@
 [package]
 name = "lotus-settings-window"
+build = "../windows-resource.rs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +17,16 @@ image.workspace = true
 lotus-framework-ui.workspace = true
 lotus-settings-protocol.workspace = true
 lotus-window-material.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[package.metadata.winresource]
+ProductName = "Lotus"
+FileDescription = "Lotus Settings"
+CompanyName = "broccolai"
+InternalName = "Lotus Settings"
+OriginalFilename = "lotus-settings.exe"
 
 [lints]
 workspace = true

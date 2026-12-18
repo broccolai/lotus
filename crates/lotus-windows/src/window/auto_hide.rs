@@ -1,5 +1,17 @@
-use crate::NativeError;
+use super::procedure::{WindowState, with_window_state};
 use crate::platform::windows::native_window::{NativeWindow, WindowLayer, WindowPlacement};
+use crate::{NativeError, WindowHandle};
+
+impl WindowHandle {
+    /// A popup outlives the slide. Leave room for the fully revealed dock.
+    pub fn dock_popup_y(self, visible_top: i32, dpi: u32) -> i32 {
+        let mut top = visible_top;
+        with_window_state(self.raw(), |state| {
+            top = state.sliding_dock_top.get().unwrap_or(visible_top);
+        });
+        top.saturating_sub(lotus_dock::popup::dock_gap(dpi))
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct RestingPlacement {
@@ -8,9 +20,9 @@ pub(super) struct RestingPlacement {
 }
 
 impl RestingPlacement {
-    pub(super) fn apply<State>(
+    pub(super) fn apply(
         self,
-        window: &NativeWindow<State>,
+        window: &NativeWindow<WindowState>,
         layer: WindowLayer,
         radius: u32,
         progress: f32,
@@ -29,6 +41,10 @@ impl RestingPlacement {
         // Clip before moving so a stacked monitor never receives the sliding surface.
         super::procedure::apply_auto_hide_region(window.hwnd(), radius, visible_height);
         window.place_at_layer(layer, placement)?;
+        window
+            .state()
+            .sliding_dock_top
+            .set((offset > 0).then_some(self.placement.y));
         super::procedure::apply_auto_hide_region(window.hwnd(), radius, visible_height);
         Ok(())
     }

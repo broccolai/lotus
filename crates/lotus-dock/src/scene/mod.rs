@@ -29,19 +29,11 @@ pub enum DockItemIdentity {
     Named(Arc<str>),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DockBadge {
-    Dot,
-    Count(u32),
-    AtLeast(u32),
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DockItem<Asset> {
     source_index: usize,
     identity: DockItemIdentity,
     pub icon: DockIcon<Asset>,
-    pub badge: Option<DockBadge>,
     running: bool,
     exit_started: Option<Instant>,
 }
@@ -136,7 +128,6 @@ impl<Asset> DockItem<Asset> {
             source_index: 0,
             identity: DockItemIdentity::Source(0),
             icon: DockIcon::Embedded(icon),
-            badge: None,
             running: false,
             exit_started: None,
         }
@@ -147,7 +138,6 @@ impl<Asset> DockItem<Asset> {
             source_index,
             identity: DockItemIdentity::Source(source_index),
             icon,
-            badge: None,
             running: false,
             exit_started: None,
         }
@@ -187,10 +177,6 @@ impl<Asset> DockItem<Asset> {
 
     pub const fn identity(&self) -> &DockItemIdentity {
         &self.identity
-    }
-
-    pub fn set_badge(&mut self, badge: Option<DockBadge>) {
-        self.badge = badge;
     }
 
     pub fn set_running(&mut self, running: bool) {
@@ -510,7 +496,6 @@ pub struct LaidOutItem<Asset> {
     pub source_index: usize,
     pub identity: DockItemIdentity,
     pub icon: DockIcon<Asset>,
-    pub badge: Option<DockBadge>,
     pub running: bool,
     pub exiting: bool,
     pub exit_started: Option<Instant>,

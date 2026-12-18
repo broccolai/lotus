@@ -1,12 +1,14 @@
 //! The Windows Pro Custom User Interface policy skips Explorer's startup pass.
 //! Read Windows' existing selections once. Never maintain a second preference list.
+mod packaged;
+
 use std::collections::HashSet;
 use std::path::Path;
 
 use windows::Win32::UI::Shell::{FOLDERID_CommonStartup, FOLDERID_Startup};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
-use crate::activation::launch_target;
+use crate::activation::launch_startup;
 use crate::launch::expand_environment_variables;
 use crate::search_catalog::known_folder;
 
@@ -18,23 +20,61 @@ pub fn launch_startup_apps() {
     // Keep file and registry reads off the supervisor's watchdog thread.
     if let Err(error) = std::thread::Builder::new()
         .name("lotus-startup".into())
-        .spawn(|| {
-            for (target, args) in collect() {
-                if super::ending_session() || super::desktop_present() || !super::running()
-                {
-                    break;
-                }
-                if launch_target(&target, args.as_deref()).is_err() {
-                    crate::diagnostics::record_message(
-                        "desktop.startup",
-                        "Could not queue a Windows startup item",
-                    );
-                }
-            }
-        })
+        .spawn(run_batch)
     {
         crate::diagnostics::record_error("desktop.startup", &error);
     }
+}
+
+fn run_batch() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let items = collect();
+    let selected = items.len();
+    let next = AtomicUsize::new(0);
+    let accepted = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(0);
+    let dispatch = || {
+        while let Some((target, args)) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if !active() {
+                break;
+            }
+            let result = launch_startup(target, args.as_deref());
+            if result.is_ok() {
+                accepted.fetch_add(1, Ordering::Relaxed);
+            } else {
+                failed.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    };
+    // Keep activation off the watchdog and cap parallel I/O at sign-in.
+    std::thread::scope(|scope| {
+        // An unresponsive packaged activation must not hold up Run or Startup.
+        let packaged = std::thread::Builder::new()
+            .name("lotus-packaged-startup".into())
+            .spawn_scoped(scope, || launch_packaged(&items));
+        for _ in 1..selected.min(2) {
+            if std::thread::Builder::new()
+                .name("lotus-startup".into())
+                .spawn_scoped(scope, dispatch)
+                .is_err()
+            {
+                break;
+            }
+        }
+        dispatch();
+        if packaged.is_err() {
+            launch_packaged(&items);
+        }
+    });
+    let accepted = accepted.into_inner();
+    let failed = failed.into_inner();
+    let skipped = selected - accepted - failed;
+    crate::diagnostics::record_diagnostic(
+        "desktop.startup",
+        &format!(
+            "selected={selected} accepted={accepted} failed={failed} skipped={skipped}"
+        ),
+    );
 }
 
 fn collect() -> Vec<(String, Option<String>)> {
@@ -98,6 +138,36 @@ fn collect() -> Vec<(String, Option<String>)> {
     let mut seen = HashSet::new();
     items.retain(|(path, args)| seen.insert((path.to_lowercase(), args.clone())));
     items
+}
+
+fn active() -> bool {
+    !super::ending_session() && !super::competing_desktop() && super::running()
+}
+
+fn launch_packaged(classic: &[(String, Option<String>)]) {
+    const LOG: &str = "desktop.startup.packaged";
+    if !active() {
+        return;
+    }
+    let Err(error) = packaged::run(classic) else {
+        return;
+    };
+    if !active() {
+        return;
+    }
+    crate::diagnostics::record_diagnostic(LOG, &format!("using startup aliases: {error}"));
+    let mut seen: HashSet<_> = classic
+        .iter()
+        .map(|(path, _)| path.to_lowercase())
+        .collect();
+    for alias in crate::activation::packaged::startup_aliases() {
+        if !active() {
+            break;
+        }
+        if seen.insert(alias.to_lowercase()) && launch_startup(&alias, None).is_err() {
+            crate::diagnostics::record_diagnostic(LOG, "startup alias failed");
+        }
+    }
 }
 
 fn enabled(root: &Key, group: &str, name: &str) -> bool {

@@ -101,10 +101,8 @@ pub(super) enum Edit {
     DockZone(DockZone),
     MediaZone(DockZone),
     StatusZone(DockZone),
-    Startup(bool),
     Fullscreen(bool),
     WindowsKey(bool),
-    ReplaceTaskbar(bool),
     AllMonitors(bool),
 }
 
@@ -164,10 +162,8 @@ impl Wizard {
             Edit::DockZone(value) => self.value.dock_zone = value,
             Edit::MediaZone(value) => self.value.media_zone = value,
             Edit::StatusZone(value) => self.value.system_status_zone = value,
-            Edit::Startup(value) => self.value.start_with_windows = value,
             Edit::Fullscreen(value) => self.value.hide_when_fullscreen = value,
             Edit::WindowsKey(value) => self.value.search_open_with_windows_key = value,
-            Edit::ReplaceTaskbar(value) => self.value.set_replacement(value),
             Edit::AllMonitors(value) => self.value.show_on_all_monitors = value,
         }
     }
@@ -398,11 +394,6 @@ fn windows(value: SetupOptions) -> Element<'static, Event> {
     };
     super::workspace::rows([
         toggle(
-            "Start lotus when you sign in",
-            value.start_with_windows,
-            Edit::Startup,
-        ),
-        toggle(
             "Hide the dock in fullscreen apps",
             value.hide_when_fullscreen,
             Edit::Fullscreen,
@@ -411,11 +402,6 @@ fn windows(value: SetupOptions) -> Element<'static, Event> {
             "Open Lotus Search with the Windows key",
             value.search_open_with_windows_key,
             Edit::WindowsKey,
-        ),
-        toggle(
-            "Replace the Windows taskbar",
-            value.replace_windows_taskbar,
-            Edit::ReplaceTaskbar,
         ),
         toggle(
             "Show the dock on all monitors",

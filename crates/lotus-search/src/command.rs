@@ -7,6 +7,7 @@ pub enum CommandId {
     OpenNotificationArea,
     ShowDesktop,
     LockComputer,
+    SignOut,
     RestartComputer,
     ShutDownComputer,
     QuitLotus,
@@ -25,7 +26,7 @@ pub enum CommandSet {
     Standalone,
 }
 
-const COMMANDS: [CommandEntry; 10] = [
+const COMMANDS: [CommandEntry; 11] = [
     command(
         CommandId::OpenFiles,
         "Open Files",
@@ -53,6 +54,7 @@ const COMMANDS: [CommandEntry; 10] = [
     ),
     command(CommandId::ShowDesktop, "Show Desktop", "minimize windows"),
     command(CommandId::LockComputer, "Lock PC", "screen security"),
+    command(CommandId::SignOut, "Sign out", "log off logout logoff"),
     command(CommandId::RestartComputer, "Restart PC", "reboot power"),
     command(CommandId::ShutDownComputer, "Shut Down PC", "power off"),
     command(CommandId::QuitLotus, "Quit Lotus", "exit close dock"),

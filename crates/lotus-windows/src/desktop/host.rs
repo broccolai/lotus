@@ -1,11 +1,21 @@
 //! The standalone desktop stays responsive independently of the dock process.
 mod background;
+mod material;
+mod native_trial;
+#[cfg(debug_assertions)]
+pub use native_trial::check_native_snap;
+mod verified;
+pub use native_trial::{NativeTrial, check_native_services, verify_native_trial};
 mod menu;
+mod policy;
 mod startup;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 
 pub use background::{Action, DesktopHost};
+pub use material::run_material_helper;
 pub use menu::show_desktop_menu;
+pub use policy::SessionProbe;
 pub use startup::launch_startup_apps;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -18,8 +28,18 @@ use windows::core::{PCWSTR, w};
 use crate::{NativeError, WindowHandle};
 
 const CLASS: PCWSTR = w!("Lotus.DesktopHost");
+const RESPONSIVE_DOCK: PCWSTR = w!("Lotus.Standalone.ResponsiveDock");
 const READY: PCWSTR = w!("Lotus.Standalone.Ready");
 const RESTART: u32 = WM_APP + 52;
+
+/// The folder predates daily sign-in. Keep the live profile and its launch
+/// permission together across upgrades, including upgrades from the trial.
+pub fn profile_directory() -> Option<std::path::PathBuf> {
+    Some(
+        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join(r"Lotus\standalone-lab"),
+    )
+}
 
 fn host() -> Option<HWND> {
     unsafe { FindWindowW(CLASS, PCWSTR::null()) }.ok()
@@ -28,9 +48,11 @@ fn host() -> Option<HWND> {
 /// The child owns exactly one primary tray receiver and no secondary taskbars.
 /// Check beyond that receiver in case Explorer starts behind it in the Z order.
 pub fn another_desktop(dock_pid: u32) -> bool {
-    if desktop_present()
-        || unsafe { FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) }.is_ok()
-    {
+    competing_desktop() || another_tray(dock_pid)
+}
+
+fn another_tray(dock_pid: u32) -> bool {
+    if unsafe { FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) }.is_ok() {
         return true;
     }
     let Ok(first) = (unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }) else {
@@ -41,6 +63,23 @@ pub fn another_desktop(dock_pid: u32) -> bool {
     (owner != 0 && owner != dock_pid)
         || unsafe { FindWindowExW(None, Some(first), w!("Shell_TrayWnd"), PCWSTR::null()) }
             .is_ok()
+}
+
+// Absolute presence matters for launch and recovery. Only the supervisor
+// and its verified children may treat this trial's desktop as their own.
+pub(super) fn competing_desktop() -> bool {
+    let shell = unsafe { windows::Win32::UI::WindowsAndMessaging::GetShellWindow() };
+    if shell.is_invalid() {
+        return false;
+    }
+    if host() != Some(shell) {
+        return true;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(shell, Some(&raw mut pid)) };
+    pid != std::process::id()
+        && !Supervisor::inherited()
+            .is_some_and(|parent| parent.sign_in && parent.pid == pid)
 }
 
 pub fn desktop_present() -> bool {
@@ -63,6 +102,7 @@ pub fn attach(command: &mut std::process::Command, rehearsal: bool) {
 pub struct Supervisor {
     pid: u32,
     last_check: Option<std::time::Instant>,
+    process: Option<OwnedHandle>,
     sign_in: bool,
 }
 
@@ -71,6 +111,7 @@ impl Supervisor {
         Some(Self {
             pid: std::env::var(SUPERVISOR).ok()?.parse().ok()?,
             last_check: None,
+            process: None,
             sign_in: std::env::var_os(SIGN_IN).as_deref()
                 == Some(std::ffi::OsStr::new("1")),
         })
@@ -91,12 +132,53 @@ impl Supervisor {
         {
             return false;
         }
+        let attached = self.window().is_some();
+        if self.last_check.is_none() && attached {
+            use windows::Win32::System::Threading::{
+                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            };
+            // Hold the original supervisor's process object across unexpected exits.
+            // Only the dock watchdog needs this handle. Never reopen a recycled PID.
+            self.process =
+                unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, self.pid) }
+                    .ok()
+                    .map(|handle| unsafe { OwnedHandle::from_raw_handle(handle.0) });
+        }
         self.last_check = Some(std::time::Instant::now());
-        self.window().is_none()
+        if !attached
+            && !ending_session()
+            && let Some(process) = self.process.take()
+        {
+            use windows::Win32::System::Threading::GetExitCodeProcess;
+            let mut code = 0;
+            // Borrow the query handle without delaying Explorer recovery.
+            if unsafe { GetExitCodeProcess(HANDLE(process.as_raw_handle()), &raw mut code) }
+                .is_ok()
+            {
+                crate::diagnostics::record_diagnostic(
+                    "shell.supervisor",
+                    &format!("Desktop lost, pid={} process status={code:#010x}", self.pid),
+                );
+            }
+        }
+        !attached
+    }
+
+    pub fn is_attached(&self) -> bool {
+        self.window().is_some()
+    }
+
+    pub fn confirmed_sign_in_ready(&self) -> bool {
+        self.sign_in
+            && !ending_session()
+            && !another_desktop(std::process::id())
+            && self.window().is_some_and(|window| unsafe {
+                GetPropW(window, RESPONSIVE_DOCK).0.addr() == std::process::id() as usize
+            })
     }
 
     pub fn active_sign_in(&self) -> bool {
-        self.sign_in && self.window().is_some() && !desktop_present()
+        self.sign_in && self.window().is_some() && !competing_desktop()
     }
 
     pub fn needs_recovery(&self) -> bool {
@@ -165,7 +247,28 @@ pub fn can_arm_trial() -> bool {
     };
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(tray, Some(&raw mut pid)) };
-    pid != 0 && !another_desktop(pid) && responsive(pid)
+    // This command runs outside the supervisor's inherited environment.
+    let shell = unsafe { windows::Win32::UI::WindowsAndMessaging::GetShellWindow() };
+    pid != 0
+        && (shell.is_invalid() || host() == Some(shell))
+        && !another_tray(pid)
+        && responsive(pid)
+}
+
+const MATERIAL: u32 = WM_APP + 58;
+const MATERIAL_READY: u32 = WM_APP + 59;
+
+pub fn request_material(enable: bool) -> Result<(), NativeError> {
+    let window = unsafe { FindWindowW(CLASS, PCWSTR::null())? };
+    unsafe {
+        PostMessageW(
+            Some(window),
+            MATERIAL,
+            WPARAM(usize::from(enable)),
+            LPARAM(0),
+        )?;
+    }
+    Ok(())
 }
 
 pub fn request_return() -> Result<(), NativeError> {
@@ -247,6 +350,22 @@ pub fn responsive(pid: u32) -> bool {
             )
             .0 != 0
     }
+}
+
+/// Called by the supervisor only after a successful response from its child.
+pub fn confirm_dock_ready(pid: u32) -> Result<(), NativeError> {
+    let window = unsafe { FindWindowW(CLASS, PCWSTR::null())? };
+    let mut owner = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&raw mut owner)) };
+    if owner != std::process::id() {
+        return Err(windows::core::Error::from_hresult(
+            windows::Win32::Foundation::E_ACCESSDENIED,
+        )
+        .into());
+    }
+    let marker = HANDLE(std::ptr::without_provenance_mut(pid as usize));
+    unsafe { SetPropW(window, RESPONSIVE_DOCK, Some(marker))? };
+    Ok(())
 }
 
 pub fn close_dock(pid: u32) {

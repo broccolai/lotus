@@ -1,0 +1,4 @@
+# The sign-in supervisor must start on a clean Windows installation, before
+# any installer or desktop can offer to install a missing VC runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

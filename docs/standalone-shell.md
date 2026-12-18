@@ -1,8 +1,40 @@
 # Standalone Lotus experiment
 
-Lotus can run a dock, notification area and wallpaper on a desktop without an Explorer taskbar. Windows still handles window creation, sizing, composition and ordinary app activation. The standalone dock delegates folder windows to Windows. The ordinary Explorer-backed installation remains the default.
+The [Windows shell component catalogue](windows-shell-components.md) lists the roles and sign-in status of the controller components on the inspected Windows build. The [isolated Snap diagnostic](native-snap.md) traces the missing application management dependency.
 
-**Status.** A Windows 11 Pro sign-in on build 26200 started the standalone supervisor and dock without an Explorer desktop. That first trial exposed wallpaper, startup, tray and window placement gaps. The updated dock was exercised in the same session. The revised supervisor still needs a fresh sign-in, including verification of startup and return to Explorer. No Lotus installer, settings action or launcher command writes a shell policy.
+Lotus can run a dock, notification area and wallpaper on a desktop without an Explorer taskbar. Windows still handles window creation, sizing, composition and ordinary app activation. The standalone dock delegates folder windows to Windows. Use the standalone supervisor for sign-in and rehearsals.
+
+**Status.** A Windows 11 Pro sign-in on build 26200 started the standalone supervisor and dock without an Explorer desktop. That first trial exposed wallpaper, startup, tray and window placement gaps. The updated dock was exercised in the same session. A second sign-in started the revised supervisor. After removing the per-user policy, the return command ended both trial processes and Explorer registered its desktop and taskbar without a sign-out. Per-entry startup still needs verification. No Lotus installer, settings action or launcher command writes a shell policy.
+
+## Recurring sign-in
+
+Select the stable per-user launcher with Windows custom shell policy, then run that exact launcher with --enable-sign-in from Explorer or a healthy supervised session. Each launch consumes permission before startup and restores it only after the dock responds. A failed startup leaves the next login on the Explorer recovery path. An intentional Quit returns to Windows for the session. Use --cancel to clear both recurring and one-use permission, then remove the per-user shell policy to restore ordinary Windows sign-in.
+
+## Native shell services
+
+The December 16 trial used the default Windows shell component list. Windows reported an Unknown Hard Error 15 ms after the supervisor logged entry into Start. Winlogon restarted the shell. A separate inactive desktop reproduced a fatal startup error when the Windows application manager initialized. The shared Windows failure record then identified appmanager.cpp line 4999, access denied during fallback window creation. This undated record cannot identify the exact fault in the earlier sign-in.
+
+The revised trial explicitly selects Windows message handling, monitor management, settings cache, windowing environment, monitor notifications, acrylic and the immersive shell broker host for delayed WinRT image delivery. See [the paired clipboard trials](native-clipboard.md). The monitor component privately publishes the Windows hook service without subscribing it to Classic Window Manager. Lotus supplies classic desktop mode and listener lifetimes. Edge UI and projection are optional on this verified build and return E_NOTIMPL. The component list omits the application manager and Multitasking View. All private activations require matching system registrations and DLL hashes.
+
+On an inactive desktop, the revised monitor group returned three connected monitors with unique, valid Win32 handles and the expected coordinates through the same object array used by the Windows capture picker. Subscription, completion and reverse teardown passed. Acrylic was excluded from this test to avoid changing session policy. The separate acrylic helper has previously been tested during sign-in. The Windows controller itself still requires a real session test. It checks the process owning the desktop window and can take down that desktop if it fails.
+
+### One-time and recurring native services
+
+The seven-component trial restored rectangle selection and paste on the tested PC. Recurring startup still needs a sign-in and clean shutdown test.
+
+Use the policy-selected launcher with `--try-native-once` for one sign-in or `--enable-native-sign-in` for recurring service startup. Both require a healthy recurring Lotus setup. Either choice supersedes the other. Use `--cancel-native` to clear both without changing ordinary Lotus sign-in or interrupting a running controller.
+
+At sign-in Lotus consumes the request before starting the dock. A failure before the first responsive frame leaves Explorer recovery selected. After that frame, ordinary Lotus permission is restored independently. The recurring request moves from `native-daily` to `native-running`. Only a passed external check and clean controller shutdown restore `native-daily`. An interrupted session or unverified Windows build leaves the next sign-in on ordinary Lotus. Inspect markers and recent failures with `scripts/diagnostics/read-shell-startup.ps1`.
+
+The external `--check-native-services` command checks the monitor count against Win32, then asks Microsoft for a graphics capture item and its size per display. It does not open a capture session or read any pixels. Check `shell.native_trial` in the log. On the Explorer baseline all three items succeeded. Earlier standalone capture returned 0x80070057 on each display and external shell activation returned 0x80040154.
+
+Win+Shift+S asks Windows to open `ms-screenclip:capture?mode=default&clippingMode=Rectangle` through the registered protocol handler. On Snipping Tool 11.2307 this opened Microsoft's rectangle selector across all three monitors in the native trial. Explicit packaged activation rejected the contract or timed out. To check the shortcut, press it once, verify the overlay spans the displays, and cancel with Escape. A successful launch alone does not establish that the selector appeared.
+
+## Install and update
+
+Setup stages the three executables and adds a Start menu link to setup and recovery instructions. Follow the sign-in trial instructions below if you choose to use Lotus at sign-in.
+
+Automatic updates are unavailable. Return to Windows and run Setup manually to update. Restore the previous policy and verify a normal sign-in before moving, deleting or updating the launcher. Setup and uninstall refuse while Lotus is running, and uninstall also refuses while the per-user Shell policy selects Lotus. The first responsive supervised sign-in from the installed location completes the pending installation health check.
 
 ## Supervised rehearsal
 
@@ -20,30 +52,96 @@ The supervisor monitors the dock. The dock publishes readiness after its first f
 
 The dock checks for loss of its own supervisor. If it disappears, the dock exits and releases the notification area. In a sign-in trial only, it asks the policy-selected launcher to recover Windows. This depends on the dock still processing messages. Keep a separate recovery path for loss of both processes.
 
-The lab uses %LOCALAPPDATA%\Lotus\standalone-lab for settings and search history. Updates, login registration, the Explorer guardian, badge reader and AppBar reservations stay off. Rehearsals share an existing logon's work area and use edge reveal on maximized displays.
+The sign-in profile uses %LOCALAPPDATA%\Lotus\standalone-lab for settings, search history and permission. Rehearsals and explicit diagnostics use isolated settings and history under that directory. Rehearsals share the existing logon's work area and use edge reveal on maximized displays.
 
 ## Real sign-in behavior
 
-Only the supervised sign-in dock reserves space. When auto-hide is off, Lotus uses the existing AppBar geometry to set a session-only Windows work area on displays with a dock. It releases its reservation when auto-hide is enabled or the dock exits normally, provided the work area still matches. A real fullscreen application remains distinct from a maximized window. Edge dragging supports halves and corners. Windows-key arrows tile, maximize, restore and minimize eligible foreground windows. Win+D and Win+E use the existing Show Desktop and Files actions. These are basic window placements. The Windows 11 hover picker, snap groups and the suggested second window are outside this implementation.
+Right-click the wallpaper and choose **Lotus > Sign out** or choose **Power > Sign out** in the dock. Search also accepts `> sign out`. The confirmation defaults to No. Windows handles the sign-out request without forcing apps to close. Signing out consumes no new trial permission. Only one-use sign-in permissions need re-arming.
 
-The supervisor reads Windows startup selections once after a responsive dock, never during rehearsal or on dock restarts. It reads Run registrations for the current user and machine, the machine's 32-bit Run view, and shortcuts or executables in the user and common Startup folders. It consults StartupApproved, skips disabled and unknown explicit states and excludes the ordinary Lotus executable. StartupApproved is an implementation detail. Missing entries are treated as ordinary registrations. Only local absolute EXE commands are accepted from Run. No startup preferences are written. RunOnce, packaged startup tasks and policy-specific startup processing are not replayed.
+The primary dock supplies screen-space minimize and restore targets for tracked windows, including grouped apps. Only the supervised sign-in dock takes an empty taskman slot and sets the session-only ARW_HIDE flag. It releases that flag on normal exit if it changed it and still owns the slot. Both native integration points are version-dependent. On Windows 11 build 26200 the taskman message consumed signed 16-bit coordinates. A disposable window animated toward its icon and back. Secondary dock targets have not been implemented.
 
-The trial's startup discovery dry run selected six ordinary entries and omitted the disabled programs and ordinary Lotus. Actual launches still need sign-in verification. Do not infer startup coverage from a process already running.
+On the second sign-in, Windows reported the configured wallpaper path but PaintDesktop returned success with a black client area. The desktop falls back to a cached fill image. The legacy accent policy rendered an opaque tint even over white. A clear tint passed colours through without blurring them and was removed.
+
+In the December 15 standalone trial the desktop registered successfully and all three displays used decoded wallpaper. All six selected startup entries were queued. Transparency policy stayed empty for 30 seconds. Hosting the two Windows components changed it to Enabled in 27 ms. Settings and Petal blurred immediately. Both dock sections still showed sharp content with DWMSBT_TRANSIENTWINDOW. Switching those same windows to the explicit acrylic accent restored visible blur, confirmed by the user. The dock and popups now use this same accent.
+
+Only the supervised sign-in dock reserves space. When auto-hide is off, Lotus uses the existing AppBar geometry to set a session-only Windows work area on displays with a dock. It releases its reservation when auto-hide is enabled or the dock exits normally, provided the work area still matches. A real fullscreen application remains distinct from a maximized window. Edge dragging previews halves, corners and top-edge maximize. Escape cancels the preview. On portrait displays the upper and lower thirds of either side target full-width stacked halves. The center third keeps left and right tiles, and the corners still target quarters. The bottom edge also targets the lower half. Win+Shift+Left/Right moves a resizable window to the adjacent display, keeping its relative placement within the available work area. Windows-key arrows tile, maximize, restore and minimize eligible foreground windows. Win+D and Win+E use the existing Show Desktop and Files actions. These are basic window placements. The Windows 11 hover picker, snap groups and the suggested second window are outside this implementation.
+
+The supervisor reads Windows startup selections once after a responsive dock, never during rehearsal or on dock restarts. It reads Run registrations for the current user and machine, the machine's 32-bit Run view, and shortcuts or executables in the user and common Startup folders. It consults StartupApproved, skips disabled and unknown explicit states and excludes the ordinary Lotus executable. StartupApproved is an implementation detail. Missing entries are treated as ordinary registrations. Only local absolute EXE commands are accepted from Run. No startup preferences are written. RunOnce and policy-specific startup processing are not replayed.
+
+On the verified Windows build, Lotus requests enabled packaged startup tasks and activates them through Windows so apps receive their sign-in context. This runs alongside classic startup. Only enabled and policy-enabled tasks qualify. Lotus skips duplicate task identities and matching classic alias paths. If registration, DLL verification or enumeration fails before dispatch, Lotus falls back to desktop aliases with explicit per-user State 2 and a matching manifest task. Once dispatch begins, Lotus never retries via aliases. Manual search launches remain interactive. Enumeration was verified locally. Actual startup activation still needs a sign-in test.
+
+The notification receiver accepts an omitted callback window for updates to an existing live GUID registration. ADD still needs a valid owner. A disposable Shell_NotifyIconW client verified version negotiation, hiding, showing, focus, deletion, mismatched owners, stale GUIDs and legacy numeric IDs.
+
+## Wallpaper and acrylic investigation
+
+Static inspection of the installed x64 Windows 11 binaries (user32 version 10.0.26100.8875) with matching Microsoft public symbols identified three separate paths. These are implementation observations for this build, not public API contracts.
+
+- **Wallpaper pixels.** In user32, [PaintDesktop](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-paintdesktop) gets the shell window and its bounds. It requests a bitmap from that window through a shared mapping named `Local\Microsoft-Windows-DesktopBackground`. In shell32, `CDesktopBrowser::_WndProcBS` handles the request by calling `CDesktopBrowser::PaintWallpaper` into the mapping. Without a shell window, user32 goes straight to `NtUserPaintDesktop`. This matches the trial's null shell window and successful black paint. Registering an empty window cannot supply the missing renderer. A handler that delegates straight back to PaintDesktop would risk recursion.
+- **Blurred wallpaper.** In shell32, `CWallpaperRenderer::UpdateBlurredWallpaper` prepares per-monitor content. `PaintBatch::SubmitVisuals` creates a shared compositor surface, commits it and calls the private `DwmpSetBlurredWallpaperSurface`. That is a separate operation from copying wallpaper into a DC. Neither a successful PaintDesktop call nor a visible wallpaper proves the surface is available.
+- **Permission to render transparency.** In twinui.pcshell, `AcrylicPolicyManager::SubscribeToServices` evaluates power saving, composition capabilities, high contrast and the transparency preference. `UpdateAcrylicState` publishes the resulting policy through `WNF_IMSN_TRANSPARENCYPOLICY`. In uDWM, `CWindowList::RegisterTransparencySystemPolicyChangeEvent` queries and subscribes to that state. `OnTransparencyPolicyChanged` updates accent state. `CAccent::_AnyTransparentBackground` accepts a clear gradient directly but checks this policy for blur and acrylic. System backdrop code also checks it. This explains how clear tint can work with opaque acrylic. The first two trials did not measure this policy.
+
+For the next authorised test, compare the effective policy read-only in an Explorer sign-in and a fresh Lotus sign-in with the same settings. Distinguish missing data, denied queries, disabled and enabled. Test a moving edge behind Desktop Acrylic separately from a desktop wallpaper change behind Mica. If policy is enabled in both sessions, investigate the compositor surface separately. If it differs, investigate shell service initialization first. Do not force a policy value or ship private compositor calls.
+
+### Which Windows services could Lotus reuse?
+
+Offline inspection of the x64 10.0.26100.8875 shell DLLs and their matching Microsoft public symbols confirmed a narrower candidate than starting all of Explorer. The subsequent live trial activated only the first two components below.
+
+| Windows component | Evidence on this build | Implication for Lotus |
+| --- | --- | --- |
+| Immersive Window Message Service | `twinui.dll` creates a worker window during service publication and supplies notification registrations. | The supervisor owns the helper across dock restarts. |
+| Acrylic Policy Manager | `twinui.pcshell.dll` registers a component factory. Its subscription method requests the window message service and returns on failure. It then registers for composition, transparency and energy changes before evaluating policy. | The pair published policy successfully on this build. Construction alone skips the subscription that evaluates policy. |
+| Shell hooks, hotkeys, snap and app transitions | Separate entries in the built-in component table. | Later trials should test one owner per action. Lotus already handles shell hook requests, arrow shortcuts and edge snapping. Verify native behaviour before removing any of them. |
+| Audio flyout and notification managers | Separate entries in that table, distinct from the Win32 tray receiver. | Investigate independently. Keep Lotus's notification-area receiver and app menu callbacks. |
+| Wallpaper and desktop rendering | Explorer's `CreateDesktopAndTray` calls shell32's `SHCreateDesktop` with a tray object. The desktop browser handles wallpaper requests. | Starting the immersive controller alone does not demonstrate desktop rendering, Mica or a valid wallpaper provider. |
+
+**Why the full controller is a poor first experiment.** [CustomShell](https://github.com/MishaProductions/CustomShell/blob/master/CustomShell/CustomShell.cpp) and [Explorer7](https://github.com/WindowsShell/explorer7/blob/main/explorerwrapper/ImmersiveShell.cpp) use a shell builder and controller. The installed builder consults a Winlogon configuration and has a built-in table of 148 candidate entries, subject to component filtering. The installed controller in `Windows.ImmersiveShell.ServiceProvider.dll` creates a dispatcher, initializes components, announces immersive shell startup to the session and runs a message loop. Even a filtered controller can advertise a service set that Lotus does not supply. Avoid that side effect in a material-only experiment.
+
+The controller exposes Start, Stop and SetCreationBehavior. The [older Explorer7 behaviour interface](https://github.com/WindowsShell/explorer7/blob/main/explorerwrapper/ImmersiveShell.h) omits the installed implementation's OnImmersiveShellCreated callback before GetMaximumComponentCount and the per-monitor methods. Its method positions and numeric exclusions are unsuitable for this build. Component indices are evidence about this one table only. No private offsets, component IDs or activation code belong in the normal dock.
+
+### Sign-in ownership and service experiment
+
+Only the real sign-in supervisor attempts to register its wallpaper window with Windows. It checks for a vacant slot, calls `SetShellWindow` and compares the resulting handle with its own. The dock accepts that exact host from its parent. An unrelated desktop or tray still blocks startup. The host window lives across dock restarts and is destroyed before Explorer recovery. Rehearsals leave shell registration alone. Registration supplies neither a wallpaper mapping nor a Mica surface.
+
+The supervisor writes `shell.material` samples to `%LOCALAPPDATA%\Lotus\logs\lotus.log` before and after desktop creation, at dock readiness, on changes during the first 30 seconds and at settling. Look for `shell.desktop` and `shell.wallpaper` to distinguish registration, native paint and image decoding. [The observer](../scripts/diagnostics/observe-desktop-shell.ps1) with `-IncludeTransparency -Seconds 15` also reports whether Lotus owns the shell window.
+
+1. Compare with Explorer under the same settings. If policy is enabled, test a moving edge behind the dock. If disabled, check high contrast and power settings. Denied queries or unfamiliar data are inconclusive.
+2. On a real standalone sign-in with missing or empty policy, the supervisor starts the helper once alongside the dock. Rehearsals never do so. The selected `lotus-shell.exe --try-acrylic` can request a manual retry during a responsive standalone sign-in if policy remains absent. Check the log for actual activation. The helper verifies both COM registrations and exact DLL hashes, creates its own STA dispatcher and hosts only the message service and acrylic manager. Windows evaluates policy. Lotus never forces a value or announces immersive shell startup.
+3. Compare `before-components`, `components-ready` and `components-settled` with visible blur. Run `lotus-shell.exe --stop-acrylic` to unsubscribe and withdraw services in reverse order. A stopped helper does not guarantee Windows reset its last published state. The supervisor gives startup 15 seconds and shutdown two seconds. It never automatically retries. Closing the supervisor pipe requests shutdown even after parent loss.
+
+The installed build's `CShellSnapComponent::SubscribeToServices` references monitor, multitasking view, raw input, window message and shell hook services. `CAudioFlyoutController::SubscribeToServices` references shell hooks, virtual desktop notifications and multitasking view visibility. The acrylic pair cannot supply those dependencies. Leave native Snap and flyout activation off to avoid competing for input or installing a partial UI.
+
+### Native Snap investigation, December 15
+
+The first disposable probe could create Snap but failed when creating the Privileged Operations Service with E_ACCESSDENIED. Repeating the test inside the process that owned the shell window on a separate, noninteractive desktop succeeded at normal user privilege. Keep this distinction when testing future builds. A separate helper like the one for acrylic cannot assume the host process's role.
+
+On this build Snap subscribed successfully with a process-local service provider publishing the following Microsoft components. The order below records the successful probe. It does not establish a working startup order for the full service set.
+
+1. Immersive Window Message Service, Application View Manager, Immersive Monitor Manager and Immersive Settings Cache.
+2. Tablet Mode Controller, Multitasking View, Window Management Events, Tablet Mode Positioner Manager and Privileged Operations Service.
+3. Snap Component, Raw Input Provider, Immersive Shell Hook Service and View Presentation Mediator.
+
+The unregistered positioner manager and operations service came from the installed twinui.pcshell COM class factory. No copied Windows binaries, patched components or synthetic services were used. The WindowsUdk layout route also asks the shell for its extension when called outside the desktop owner.
+
+Snap subscription is only a dependency check. Monitor Manager and the hook service still need system mode and Classic Window Manager. Both follow the application manager initialization path. Creating Immersive Application Manager terminated a disposable probe (0x80270233), and subscribing Multitasking View terminated another (0xc0000409). Keep both experiments off the sign-in desktop. No native picker, groups or Snap Assist have been verified. Lotus still owns its existing arrow and edge placements.
+
+### Updating a running trial
+
+Build with `cargo build --release --locked -p lotus-app -p lotus-settings-window`. Close Settings, then run `scripts/diagnostics/update-dock.ps1` for a dry run. Add `-Apply` to refresh the dock and Settings through the running supervisor. The script checks readiness and attempts rollback on failure. Supervisor changes require a fresh sign-in.
 
 ## Sign-in trial contract
 
 The separate sign-in path requires the [per-user Custom User Interface policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-winlogon#customshell) to already point to the full launcher path, with no arguments. Only use a recoverable test account with an independent administrator and a known way to restore the previous policy. Keep the executable at a stable path outside Cargo build output. Before any trial, record the original policy and verify access to Task Manager and policy recovery.
 
-- Run `lotus-shell.exe --arm-once` from Explorer or from a supervised Lotus session on the default desktop with a responsive dock and its own tray. It checks the policy and both companion files, then creates `next-sign-in` in the lab directory for this executable only. Check the process exit code. Zero means success.
+- Run `lotus-shell.exe --arm-once` from Explorer or from a supervised Lotus session on the default desktop with a responsive dock and its own tray. It checks the policy and verifies that the dock and Settings executables exist, then creates `next-sign-in` in the sign-in profile for this executable only. Check the process exit code. Zero means success.
 - `lotus-shell.exe --cancel` removes that permission. It does not change policy.
 - At sign-in the launcher consumes permission **before** starting the dock. Missing, mismatched, undeletable or hour-old permission means it should start Windows instead. When Lotus exits or exhausts its retries, the launcher attempts to start the system Explorer and checks for a registered desktop for up to ten seconds. It requests Task Manager if the desktop fails to appear. It skips recovery during sign-out.
-- To leave a running trial, choose **Lotus ? Return to Windows** on the wallpaper or run `lotus-shell.exe --return`. If both Lotus processes are unavailable, use Ctrl+Shift+Esc or Ctrl+Alt+Delete to reach Task Manager and restore the previous policy through the independent recovery path. A folder window alone is not proof that the Windows shell is back.
+- To leave a running trial, choose **Lotus > Return to Windows** on the wallpaper or run `lotus-shell.exe --return`. If both Lotus processes are unavailable, use Ctrl+Shift+Esc or Ctrl+Alt+Delete to reach Task Manager and restore the previous policy through the independent recovery path. A folder window alone is not proof that the Windows shell is back.
 
 **The policy persists.** One use applies to the permission file only. Restore the previous policy and verify a normal sign-in before moving, deleting or updating the launcher. If Windows cannot start the launcher, its fallback cannot run.
 
 ## Verified on a separate Win32 desktop
 
-On Windows 11 Pro build 26200, an alternate desktop created with CreateDesktopW had no shell or taskbar. The test launched the branch executable there with a temporary local app data directory, a test profile folder, and auto-hide disabled. The lab has a separate single-instance mutex so the installed Lotus process can stay on the ordinary desktop.
+On Windows 11 Pro build 26200, an alternate desktop created with CreateDesktopW had no shell or taskbar. The test launched the branch executable there with a temporary local app data directory, a test profile folder, and auto-hide disabled. The test used a separate desktop so the ordinary desktop could remain available.
 
 Two launches produced a visible dock. Window messages addressed to the lab dock and Search invoked **> files** three times. Each opened a visible CabinetWClass window on the alternate desktop. The repeat run verified the test folder title twice and exited via **> quit**. No shell or taskbar was observed there, and the original desktop shell and taskbar handles were unchanged.
 
@@ -55,13 +153,13 @@ This checks folder delegation within one existing Windows logon. The original Ex
 
 ## Notification area
 
-The standalone session owns one invisible, zero-size `Shell_TrayWnd` named `Lotus Notification Area`. Windows routes `Shell_NotifyIconW` calls to it. This is a compatibility endpoint, not a visible taskbar, work-area reservation or registered desktop shell. The ordinary session continues to ask Explorer for its flyout. The observer reports Lotus receivers separately using the hidden window title as a diagnostic hint.
+The standalone session owns one invisible, zero-size `Shell_TrayWnd` named `Lotus Notification Area`. Windows routes `Shell_NotifyIconW` calls to it. This is a compatibility endpoint, not a visible taskbar, work-area reservation or registered desktop shell. Lotus provides its own notification area. The observer reports Lotus receivers separately using the hidden window title as a diagnostic hint.
 
 Use **> tray** or the background apps control. Both open the same Lotus popup. The list is a snapshot taken when opened. Closed, hidden and replaced registrations cannot receive a stale row action. The registry owns copies of icon handles, rasterizes visible icons on demand and caps storage at 256 registrations. No file paths, balloon contents or icon history are stored. A desktop-local TaskbarCreated announcement lets already-running apps register again.
 
 The private Shell32 envelope was observed on this Windows build. Registration uses the validated 1,484-byte layout. Geometry uses a separate 40-byte request. Unsupported messages and sizes are rejected. This is not a complete Explorer tray implementation. Balloon notifications, hover events, double-click gestures, elevated clients and other Windows builds remain unverified or unsupported. The receiver does not relax Windows message filtering.
 
-Disposable client windows used the actual Shell32 API on the alternate desktop. Checks covered startup re-registration, add, duplicate rejection, modify, hide, show, delete, version negotiation, two GUIDs with the same numeric ID, keyboard selection beyond the first six rows, pointer and context callbacks, stale selection and process-window cleanup. With the receiver active, two more folder opens produced File Explorer windows and no registered shell. The Lotus settings companion also opened and closed, then the tray still accepted input.
+Disposable client windows used the actual Shell32 API on the alternate desktop. Checks covered startup re-registration, add, duplicate rejection, modify, hide, show, delete, version negotiation, two GUIDs with the same numeric ID, keyboard selection beyond the first six rows, pointer and context callbacks, stale selection and process-window cleanup. With the receiver active, two more folder opens produced File Explorer windows and no registered shell. The Lotus Settings window also opened and closed, then the tray still accepted input.
 
 ### Application compatibility on the inactive test desktop
 
@@ -92,4 +190,4 @@ Use **> files** and the **Lotus** wallpaper submenu to open the profile folder. 
 
 On the sign-in desktop, maximized Zen occupied the 2560 ? 1376 work area above the 64-pixel dock strip. A disposable window verified keyboard halves, quarter, restore, maximize-to-half placement and mouse edge snapping. In a separate host rehearsal, wallpaper pixels were present on all three monitors before and after refresh. Windows supplied the desktop menu entries and the recovery submenu was available.
 
-Still verify fresh sign-in with the new supervisor, real startup launches, return to Explorer, physical Alt+Tab routing, fullscreen games, monitor hot-plug, sleep and resume. Test the mixer, network and time settings in that session. Keep ordinary desktop integration available.
+Still verify fresh sign-in with the new supervisor, real startup launches, return to Explorer, physical Alt+Tab routing, fullscreen games, monitor hot-plug, sleep and resume. Test the mixer, network and time settings in that session.

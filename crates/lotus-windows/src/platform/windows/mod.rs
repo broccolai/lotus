@@ -1,4 +1,3 @@
-pub mod appbar;
 pub mod backdrop;
 pub mod dialog;
 pub mod display;

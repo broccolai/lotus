@@ -5,7 +5,7 @@ use lotus_media::MediaHitTarget;
 use lotus_ui::frame::FramePass;
 use lotus_windows::WindowHandle;
 use lotus_windows::graphics::{DeviceState, GraphicsDevice};
-use lotus_windows::window::{DockWindow, SignedPoint, StatusEvent, StatusWindow};
+use lotus_windows::window::{DockWindow, StatusEvent, StatusWindow};
 
 use self::zone::StatusZone;
 use crate::app::AppError;
@@ -22,6 +22,10 @@ pub(super) struct StatusRuntime {
 }
 
 impl StatusRuntime {
+    pub(super) fn status_owner(&self) -> Option<WindowHandle> {
+        self.zones.iter().find_map(StatusZone::status_owner)
+    }
+
     pub(super) fn diagnostic_surface_masks(&self) -> (bool, bool, bool) {
         self.zones
             .iter()
@@ -133,7 +137,7 @@ impl StatusRuntime {
         settings: &DockSettings,
         media: Option<&MediaItem>,
         graphics: &mut DeviceState,
-    ) -> Result<Option<(ZoneAction, WindowHandle, Option<SignedPoint>)>, AppError> {
+    ) -> Result<Option<(ZoneAction, WindowHandle)>, AppError> {
         let Some(zone) = self.zones.get_mut(zone_index) else {
             return Ok(None);
         };

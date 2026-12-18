@@ -147,11 +147,6 @@ impl Session {
             || self.apps.is_dirty()
     }
 
-    fn requires_restart(&self) -> bool {
-        self.saved.general.requires_restart_to(self.general)
-            || self.saved.taskbar.requires_restart_to(self.taskbar)
-    }
-
     fn can_apply(&self) -> bool {
         self.pending.is_none() && !self.draft.editing_color() && self.has_changes()
     }
@@ -164,11 +159,8 @@ impl Session {
         use general::Edit;
 
         match edit {
-            Edit::StartWithWindows(value) => self.general.start_with_windows = value,
             Edit::UnpinnedApps(value) => self.general.show_unpinned_running_apps = value,
             Edit::AltTab(value) => self.general.alt_tab_enabled = value,
-            Edit::Badges(value) => self.general.notification_badge_style = value,
-            Edit::Channel(value) => self.general.update_channel = value,
             Edit::RestoreImage => self.mascot = MascotSelection::Default,
             Edit::ChooseImage => {
                 self.pending = Some(Pending::PickMascot);

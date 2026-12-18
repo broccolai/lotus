@@ -2,8 +2,7 @@ use lotus_core::application::{
     PinnedApplicationAssignment, RegisteredApplication, WindowApplicationAssignments,
 };
 use lotus_core::dock::DockItem;
-use lotus_core::notification::{NotificationSource, count_for_item};
-use lotus_core::settings::{DockSettings, DockZone, NotificationBadgeStyle};
+use lotus_core::settings::{DockSettings, DockZone};
 use lotus_core::window::WindowInfo;
 use lotus_dock::model::project_snapshot;
 use lotus_media::{MediaSessionId, MediaSnapshot};
@@ -14,8 +13,8 @@ use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 use super::SceneDockItem;
 use crate::app::AppError;
 use crate::app::visuals::{
-    DockAnchor, DockBadge, DockIcon, DockMetrics, MediaItem, MediaSymbols,
-    SystemStatusItem, SystemStatusKind,
+    DockAnchor, DockIcon, DockMetrics, MediaItem, MediaSymbols, SystemStatusItem,
+    SystemStatusKind,
 };
 
 pub(in crate::app) struct StatusSnapshot {
@@ -29,8 +28,6 @@ pub(in crate::app) fn scene_items(
     items: &[DockItem],
     icons: &[Option<RasterIcon>],
     settings: &DockSettings,
-    notifications: &[NotificationSource],
-    catalog: &ApplicationCatalogSnapshot,
 ) -> Vec<SceneDockItem> {
     if !settings.show_app_dock {
         return Vec::new();
@@ -45,24 +42,6 @@ pub(in crate::app) fn scene_items(
                 DockIcon::Raster(icon.clone()?),
             );
             item.set_identity(source.id.as_str());
-            let notification_count = count_for_item(
-                source,
-                notifications,
-                &settings.notification_disabled_apps,
-                |identifier| catalog.key_for_external_identifier(identifier),
-            );
-            let count = notification_count.value;
-            let badge = match (settings.notification_badge_style, count) {
-                (_, 0) | (NotificationBadgeStyle::Off, _) => None,
-                (NotificationBadgeStyle::Dot, _) => Some(DockBadge::Dot),
-                (NotificationBadgeStyle::Count, count)
-                    if notification_count.is_lower_bound =>
-                {
-                    Some(DockBadge::AtLeast(count))
-                }
-                (NotificationBadgeStyle::Count, count) => Some(DockBadge::Count(count)),
-            };
-            item.set_badge(badge);
             item.set_running(source.is_running() && settings.show_running_indicators);
             Some(item)
         })
@@ -177,29 +156,4 @@ pub(in crate::app) const fn dock_anchor(zone: DockZone) -> DockAnchor {
         DockZone::Center => DockAnchor::Center,
         DockZone::Right => DockAnchor::Right,
     }
-}
-
-pub(in crate::app) fn popup_overlap(dpi: u32) -> i32 {
-    i32::try_from((u64::from(dpi) * 6 + 48) / 96).unwrap_or(6)
-}
-
-pub(in crate::app) fn status_popup_center<Asset>(
-    items: &[lotus_dock::scene::LaidOutStatusItem<Asset>],
-) -> Option<u32> {
-    if let Some(item) = items
-        .iter()
-        .find(|item| item.kind == SystemStatusKind::BackgroundApps)
-    {
-        return Some(
-            item.hit_bounds
-                .left
-                .saturating_add(item.hit_bounds.width / 2),
-        );
-    }
-    let left = items.iter().map(|item| item.hit_bounds.left).min()?;
-    let right = items
-        .iter()
-        .map(|item| item.hit_bounds.left.saturating_add(item.hit_bounds.width))
-        .max()?;
-    Some(left.saturating_add(right.saturating_sub(left) / 2))
 }

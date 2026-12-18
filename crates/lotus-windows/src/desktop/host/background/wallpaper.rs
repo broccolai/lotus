@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Gdi::{
     SetDIBitsToDevice,
 };
 
+use crate::diagnostics::record_diagnostic;
 use crate::platform::windows::display::{ScreenArea, all_displays};
 
 #[derive(Default)]
@@ -78,7 +79,12 @@ impl Wallpaper {
             }
             return false;
         }
-        self.frames.replace(result.unwrap_or_default());
+        let frames = result.unwrap_or_default();
+        record_diagnostic(
+            "shell.wallpaper",
+            &format!("decoded frames={}", frames.len()),
+        );
+        self.frames.replace(frames);
         true
     }
 
@@ -91,10 +97,17 @@ impl Wallpaper {
             if unsafe { PaintDesktop(dc) }.as_bool()
                 && (source == Source::Native || has_detail(dc))
             {
+                if source == Source::Probe {
+                    record_diagnostic("shell.wallpaper", "PaintDesktop supplied detail");
+                }
                 self.source.set(Source::Native);
                 self.frames.borrow_mut().clear();
                 return;
             }
+            record_diagnostic(
+                "shell.wallpaper",
+                "No native detail, requesting wallpaper image",
+            );
             self.source.set(Source::Image);
             self.reload();
         }

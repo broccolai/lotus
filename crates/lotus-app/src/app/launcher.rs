@@ -379,7 +379,7 @@ const fn command_icon(command: CommandId) -> DockIcon {
         CommandId::LockComputer => EmbeddedIcon::FluentLock,
         CommandId::RestartComputer => EmbeddedIcon::FluentRestart,
         CommandId::ShutDownComputer => EmbeddedIcon::FluentPower,
-        CommandId::QuitLotus => EmbeddedIcon::FluentDismiss,
+        CommandId::SignOut | CommandId::QuitLotus => EmbeddedIcon::FluentDismiss,
     };
     DockIcon::Embedded(asset)
 }

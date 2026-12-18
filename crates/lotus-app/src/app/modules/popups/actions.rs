@@ -174,6 +174,7 @@ impl ModuleHost {
 
 fn execute_power_action(action: PowerAction, owner: WindowHandle) {
     let action = match action {
+        PowerAction::SignOut => SystemAction::SignOut,
         PowerAction::Lock => SystemAction::LockComputer,
         PowerAction::Restart => SystemAction::RestartComputer {
             confirmation: Confirmation::AlreadyConfirmed,

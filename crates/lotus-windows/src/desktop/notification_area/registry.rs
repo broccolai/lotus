@@ -19,6 +19,7 @@ const MAX_REGISTRATIONS: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Registry {
+    pub(super) buttons: super::minimize::Targets,
     entries: Vec<Registration>,
     next_token: u64,
 }
@@ -114,12 +115,6 @@ impl Registry {
     }
 
     pub(super) fn apply(&mut self, request: Request) -> bool {
-        let mut process = 0;
-        let thread =
-            unsafe { GetWindowThreadProcessId(request.owner, Some(&raw mut process)) };
-        if thread == 0 || process == 0 {
-            return false;
-        }
         // Frequent icon changes should not query every other app's window.
         if request.operation == NIM_ADD {
             self.entries.retain(Registration::live);
@@ -134,8 +129,16 @@ impl Registry {
         match (request.operation, index) {
             (NIM_ADD, None)
                 if self.entries.len() < MAX_REGISTRATIONS
+                    && !request.owner.is_invalid()
                     && on_current_desktop(request.owner) =>
             {
+                let mut process = 0;
+                let thread = unsafe {
+                    GetWindowThreadProcessId(request.owner, Some(&raw mut process))
+                };
+                if thread == 0 || process == 0 {
+                    return false;
+                }
                 self.next_token += 1;
                 let mut item = Registration {
                     token: self.next_token,
@@ -156,10 +159,10 @@ impl Registry {
             }
             (operation, Some(index)) => {
                 let item = &mut self.entries[index];
-                if item.owner != request.owner
-                    || item.process != process
-                    || item.thread != thread
-                {
+                // GUID-based clients can omit hWnd after ADD. Keep the original
+                // callback window and reject stale or conflicting identities.
+                let guid_only = request.guid.is_some() && request.owner.0.is_null();
+                if (!guid_only && item.owner != request.owner) || !item.live() {
                     return false;
                 }
                 match operation {

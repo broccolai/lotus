@@ -7,6 +7,11 @@ pub(super) fn decode_compatible_value(source: &str) -> Result<Value, SettingsDec
     let compatible_json = strip_json_comments_and_trailing_commas(source);
     let mut value: Value = serde_json::from_str(&compatible_json)?;
     if let Some(object) = value.as_object_mut() {
+        object.retain(|key, _| {
+            !RETIRED_PROPERTIES
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(key))
+        });
         canonicalize_properties(object, PROPERTY_NAMES)?;
         for property in COLLECTION_PROPERTIES {
             if object.get(*property).is_some_and(Value::is_null) {
@@ -216,9 +221,16 @@ fn integer_range_error(property: &str) -> SettingsDecodeError {
     ))
 }
 
+const RETIRED_PROPERTIES: &[&str] = &[
+    "startWithWindows",
+    "replaceWindowsTaskbar",
+    "exclusiveTaskbarReplacement",
+    "notificationBadgeStyle",
+    "notificationDisabledApps",
+];
+
 const COLLECTION_PROPERTIES: &[&str] = &[
     "hiddenExecutables",
-    "notificationDisabledApps",
     "itemOrder",
     "pinnedApps",
     "applicationIconOverrides",
@@ -272,18 +284,13 @@ const PROPERTY_NAMES: &[&str] = &[
     "showMediaControls",
     "showMediaMetadata",
     "mediaZone",
-    "startWithWindows",
     "updateChannel",
     "hideWhenFullscreen",
     "autoHideDock",
-    "replaceWindowsTaskbar",
-    "exclusiveTaskbarReplacement",
     "searchEnabled",
     "searchOpenWithWindowsKey",
     "altTabEnabled",
     "windowPickerStyle",
-    "notificationBadgeStyle",
-    "notificationDisabledApps",
     "searchResultLimit",
     "applicationNameOverrides",
     "applicationIconOverrides",

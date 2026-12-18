@@ -7,9 +7,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetWindowRect, HTCLIENT, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetWindowPos, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_MOUSEACTIVATE,
-    WM_NCCREATE, WM_NCDESTROY, WM_SETCURSOR, WM_SIZE,
+    DestroyWindow, GetWindowRect, HTCLIENT, MA_NOACTIVATE, PostMessageW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_SETCURSOR, WM_SIZE,
 };
 
 use super::{
@@ -53,6 +53,20 @@ pub(super) fn dispatch(
             push_context_request(hwnd, context_request(hwnd, lparam));
             Some(LRESULT(0))
         }
+        WM_DISPLAYCHANGE if is_dock_window(hwnd) => {
+            // Windows sends this directly to the procedure. Queue placement recovery
+            // for the main loop after the display broadcast has unwound.
+            // SAFETY: the receiving dock owns this HWND. No borrowed data is posted.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(hwnd),
+                    crate::messages::DISPLAY_REFRESH,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+            Some(LRESULT(0))
+        }
         WM_SIZE => {
             apply_configured_region(hwnd);
             let (width, height) = size_from_lparam(lparam);
@@ -60,12 +74,6 @@ pub(super) fn dispatch(
             Some(LRESULT(0))
         }
         WM_DPICHANGED => Some(apply_dpi_change(hwnd, wparam, lparam)),
-        message
-            if is_dock_window(hwnd)
-                && crate::appbar::queue_taskbar_created_recovery(hwnd, message) =>
-        {
-            Some(LRESULT(0))
-        }
         WM_CLOSE => Some(dispatch_close_message(hwnd)),
         WM_DESTROY => {
             stop_animation_timer(hwnd);

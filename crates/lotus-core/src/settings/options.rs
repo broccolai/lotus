@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{DockSettings, DockZone, NotificationBadgeStyle, UpdateChannel};
+use super::{DockSettings, DockZone, UpdateChannel};
 
 // Use the persisted field names so each projection can only modify its own settings.
 macro_rules! options {
@@ -43,19 +43,11 @@ options!(
     GeneralOptions,
     general_options,
     set_general_options {
-        start_with_windows: bool,
         show_unpinned_running_apps: bool,
         alt_tab_enabled: bool,
-        notification_badge_style: NotificationBadgeStyle,
         update_channel: UpdateChannel,
     }
 );
-
-impl GeneralOptions {
-    pub fn requires_restart_to(self, next: Self) -> bool {
-        self.notification_badge_style != next.notification_badge_style
-    }
-}
 
 options!(
     TaskbarOptions,
@@ -74,8 +66,6 @@ options!(
         vertical_padding: u32,
         bottom_offset: u32,
         screen_edge_inset: u32,
-        replace_windows_taskbar: bool,
-        exclusive_taskbar_replacement: bool,
     }
 );
 
@@ -85,21 +75,6 @@ impl TaskbarOptions {
     pub const HORIZONTAL_PADDING: (u32, u32) = (4, 48);
     pub const VERTICAL_PADDING: (u32, u32) = (4, 32);
     pub const EDGE_OFFSET: (u32, u32) = (0, 96);
-
-    /// A user toggle changes both replacement modes, matching native Settings.
-    pub const fn set_replacement(&mut self, enabled: bool) {
-        self.replace_windows_taskbar = enabled;
-        self.exclusive_taskbar_replacement = enabled;
-    }
-
-    pub const fn requires_restart_to(self, next: Self) -> bool {
-        self.replace_windows_taskbar != next.replace_windows_taskbar
-            || self.exclusive_taskbar_replacement != next.exclusive_taskbar_replacement
-            || (next.replace_windows_taskbar
-                && (self.icon_size != next.icon_size
-                    || self.vertical_padding != next.vertical_padding
-                    || self.bottom_offset != next.bottom_offset))
-    }
 }
 
 options!(
@@ -147,18 +122,8 @@ options!(
         dock_zone: DockZone,
         media_zone: DockZone,
         system_status_zone: DockZone,
-        start_with_windows: bool,
         hide_when_fullscreen: bool,
         search_open_with_windows_key: bool,
-        replace_windows_taskbar: bool,
-        exclusive_taskbar_replacement: bool,
         show_on_all_monitors: bool,
     }
 );
-
-impl SetupOptions {
-    pub const fn set_replacement(&mut self, enabled: bool) {
-        self.replace_windows_taskbar = enabled;
-        self.exclusive_taskbar_replacement = enabled;
-    }
-}

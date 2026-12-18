@@ -143,7 +143,7 @@ impl ContextMenuRuntime {
             PopupSession {
                 owner: PopupOwner::Dock,
                 anchor,
-                alignment: PopupAlignment::Center,
+                alignment: PopupAlignment::End,
             },
             graphics,
         )

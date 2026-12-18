@@ -8,7 +8,15 @@ use lotus_ui::theme::Theme;
 
 mod entries;
 mod presentation;
+mod tray;
 
+/// Distance from the visible dock edge to a popup, in physical pixels.
+pub fn dock_gap(dpi: u32) -> i32 {
+    DpiScale::from_system(dpi).physical_i32(6)
+}
+
+// Keep the notification registry's reported icon rectangle at this same size.
+const ICON_DIP: u32 = 20;
 const PADDING_DIP: u32 = 4;
 const GAP_DIP: u32 = 4;
 const APP_WIDTH_DIP: u32 = 196;
@@ -70,6 +78,7 @@ pub enum AppMenuAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PowerAction {
     Lock,
+    SignOut,
     Restart,
     ShutDown,
     Cancel,
@@ -499,11 +508,12 @@ impl<Asset: Clone> DockPopup<Asset> {
         let Some((visible, total)) = self.picker_extent() else {
             return false;
         };
-        let maximum = total.saturating_sub(visible);
+        let maximum = self.maximum_offset(visible, total);
+        let step = self.scroll_step();
         let next_offset = if next {
-            self.offset.saturating_add(1).min(maximum)
+            self.offset.saturating_add(step).min(maximum)
         } else {
-            self.offset.saturating_sub(1)
+            self.offset.saturating_sub(step)
         };
         if next_offset == self.offset {
             return false;
@@ -533,6 +543,9 @@ impl<Asset: Clone> DockPopup<Asset> {
         let Some((previous, next)) = self.picker_navigation() else {
             return [None, None];
         };
+        if matches!(self.kind, PopupKind::Tray(_)) {
+            return self.tray_navigation(previous, next);
+        }
         let size = self.desired_size();
         let diameter = self.scale.physical(28);
         let top = size.height().saturating_sub(diameter) / 2;
@@ -583,9 +596,10 @@ const fn system_entries() -> [(SystemAction, &'static str, PopupSymbol); 3] {
     ]
 }
 
-const fn power_entries() -> [(PowerAction, &'static str, PopupSymbol); 4] {
+const fn power_entries() -> [(PowerAction, &'static str, PopupSymbol); 5] {
     [
         (PowerAction::Lock, "Lock", PopupSymbol::Lock),
+        (PowerAction::SignOut, "Sign out", PopupSymbol::Quit),
         (PowerAction::Restart, "Restart", PopupSymbol::Restart),
         (PowerAction::ShutDown, "Shut down", PopupSymbol::Power),
         (PowerAction::Cancel, "Cancel", PopupSymbol::Close),

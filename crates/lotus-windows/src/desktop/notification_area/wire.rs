@@ -41,12 +41,17 @@ impl Request {
         let word = |start| u32::from_le_bytes(std::array::from_fn(|i| bytes[start + i]));
         if word(0) != SIGNATURE
             || word(8) != PAYLOAD_SIZE
-            || word(12) == 0
             || usize::try_from(word(12)).ok()? != sender.0
         {
             return None;
         }
         let flags = NOTIFY_ICON_DATA_FLAGS(word(20));
+        let guid = flags
+            .contains(NIF_GUID)
+            .then(|| std::array::from_fn(|i| bytes[944 + i]));
+        if guid == Some([0; 16]) || (sender.0 == 0 && guid.is_none()) {
+            return None;
+        }
         let title = (flags.contains(NIF_TIP)).then(|| {
             let units = bytes[32..288]
                 .chunks_exact(2)
@@ -62,8 +67,7 @@ impl Request {
             operation: NOTIFY_ICON_MESSAGE(word(4)),
             owner: HWND(std::ptr::with_exposed_provenance_mut(sender.0)),
             id: word(16),
-            guid: (flags.contains(NIF_GUID))
-                .then(|| std::array::from_fn(|i| bytes[944 + i])),
+            guid,
             message: (flags.contains(NIF_MESSAGE)).then(|| word(24)),
             icon: (flags.contains(NIF_ICON))
                 .then(|| HICON(std::ptr::with_exposed_provenance_mut(word(28) as usize))),

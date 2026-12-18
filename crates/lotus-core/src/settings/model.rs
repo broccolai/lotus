@@ -18,27 +18,6 @@ const DEFAULT_BACKGROUND_OPACITY: f64 = 0.56;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum NotificationBadgeStyle {
-    #[default]
-    Off,
-    Dot,
-    Count,
-}
-
-impl NotificationBadgeStyle {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Dot, Self::Count];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Dot => "Dot",
-            Self::Count => "Number",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub enum WindowPickerStyle {
     Compact,
     #[default]
@@ -98,16 +77,13 @@ impl InterfaceFont {
     #[must_use]
     pub fn system(name: &str) -> Self {
         let name = name.trim();
+        if name.eq_ignore_ascii_case("segoe") {
+            return Self::System("Segoe UI Variable Text".to_owned());
+        }
         if !is_valid_font_family(name)
-            || [
-                FAMILY,
-                "instrumentSans",
-                "segoe",
-                "Segoe UI Variable Text",
-                "Fraunces",
-            ]
-            .iter()
-            .any(|family| name.eq_ignore_ascii_case(family))
+            || [FAMILY, "instrumentSans", "Fraunces"]
+                .iter()
+                .any(|family| name.eq_ignore_ascii_case(family))
         {
             Self::InstrumentSans
         } else {
@@ -192,18 +168,13 @@ pub struct DockSettings {
     pub show_media_controls: bool,
     pub show_media_metadata: bool,
     pub media_zone: DockZone,
-    pub start_with_windows: bool,
     pub update_channel: UpdateChannel,
     pub hide_when_fullscreen: bool,
     pub auto_hide_dock: bool,
-    pub replace_windows_taskbar: bool,
-    pub exclusive_taskbar_replacement: bool,
     pub search_enabled: bool,
     pub search_open_with_windows_key: bool,
     pub alt_tab_enabled: bool,
     pub window_picker_style: WindowPickerStyle,
-    pub notification_badge_style: NotificationBadgeStyle,
-    pub notification_disabled_apps: Vec<String>,
     pub search_result_limit: u32,
     pub application_name_overrides: BTreeMap<String, String>,
     pub application_icon_overrides: Vec<ApplicationIconOverride>,
@@ -252,18 +223,13 @@ impl Default for DockSettings {
             show_media_controls: true,
             show_media_metadata: true,
             media_zone: DockZone::Center,
-            start_with_windows: true,
             update_channel: UpdateChannel::Stable,
             hide_when_fullscreen: true,
             auto_hide_dock: false,
-            replace_windows_taskbar: true,
-            exclusive_taskbar_replacement: true,
             search_enabled: true,
             search_open_with_windows_key: true,
             alt_tab_enabled: false,
             window_picker_style: WindowPickerStyle::Thumbnails,
-            notification_badge_style: NotificationBadgeStyle::Off,
-            notification_disabled_apps: Vec::new(),
             search_result_limit: 5,
             application_name_overrides: BTreeMap::new(),
             application_icon_overrides: Vec::new(),
@@ -287,8 +253,6 @@ impl DockSettings {
 
     #[must_use]
     pub fn retaining_externally_managed(mut self, current: &Self) -> Self {
-        self.notification_disabled_apps
-            .clone_from(&current.notification_disabled_apps);
         self.application_name_overrides
             .clone_from(&current.application_name_overrides);
         self.hidden_executables
@@ -343,9 +307,6 @@ impl DockSettings {
     }
 
     fn normalize_collections(&mut self) {
-        self.notification_disabled_apps =
-            normalized_unique_strings(std::mem::take(&mut self.notification_disabled_apps));
-
         self.pinned_apps.retain(PinnedApp::is_launchable);
         self.pinned_apps.iter_mut().for_each(PinnedApp::normalize);
 

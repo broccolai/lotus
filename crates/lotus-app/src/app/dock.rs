@@ -12,7 +12,6 @@ use std::time::Instant;
 use assets::DockAssets;
 use lotus_core::application::{ApplicationKey, PinnedApplicationAssignment};
 use lotus_core::dock::DockItem;
-use lotus_core::notification::NotificationSource;
 use lotus_core::settings::DockSettings;
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
 use lotus_dock::interaction::DockInteraction;
@@ -25,7 +24,7 @@ use lotus_windows::icon_hydrator::{DockIconClient, HydratedDockIcon};
 use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 use mascot::Mascot;
 use projection::projected_items;
-pub(super) use projection::{dock_anchor, metrics, popup_overlap, status_popup_center};
+pub(super) use projection::{dock_anchor, metrics};
 pub(super) use status_observation::{docked_status_items, status_items};
 
 use crate::app::AppError;
@@ -47,7 +46,6 @@ pub(super) struct DockRuntime {
     model: DockModel,
     scene: DockScene,
     assets: DockAssets,
-    notifications: Vec<NotificationSource>,
     interaction: DockInteraction,
     media: Option<MediaItem>,
     recent_windows: HashMap<String, Vec<TrackedWindowKey>>,
@@ -86,7 +84,6 @@ impl DockRuntime {
             model: DockModel::new(settings, items),
             scene,
             assets: DockAssets::default(),
-            notifications: Vec::new(),
             interaction: DockInteraction::new(drag_threshold),
             media: None,
             recent_windows: HashMap::new(),
@@ -225,13 +222,7 @@ impl DockRuntime {
             self.model.settings(),
             pixel_size,
         );
-        projection::scene_items(
-            self.model.items(),
-            &icons,
-            self.model.settings(),
-            &self.notifications,
-            self.applications.catalog(),
-        )
+        projection::scene_items(self.model.items(), &icons, self.model.settings())
     }
 
     pub(super) fn advance_departure(&mut self, now: Instant) -> bool {
@@ -304,10 +295,6 @@ impl DockRuntime {
 
     fn mark_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-    }
-    pub(super) fn set_notifications(&mut self, notifications: Vec<NotificationSource>) {
-        self.notifications = notifications;
-        self.refresh_scene_items();
     }
     pub(super) const fn settings(&self) -> &DockSettings {
         self.model.settings()
@@ -382,10 +369,7 @@ impl DockRuntime {
         let dpi = self.scene.dpi();
         let retained_items = self.model.items().to_vec();
         let Some(change) = self.model.prepare_settings(next, retained_items) else {
-            return Ok(SettingsImpact {
-                changed: false,
-                restart_required: false,
-            });
+            return Ok(SettingsImpact { changed: false });
         };
         let impact = self.model.commit_settings(change);
         if impact.changed {

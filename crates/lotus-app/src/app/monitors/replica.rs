@@ -14,7 +14,6 @@ use lotus_windows::window::{
 };
 
 use crate::app::AppError;
-use crate::app::dock::{popup_overlap, status_popup_center};
 use crate::app::monitors::DockAction;
 use crate::app::runtime::{AutoHideTransition, resize_surface};
 use crate::app::surface_render::frame_outcome;
@@ -310,7 +309,7 @@ impl MonitorDock {
                         interaction_revision: self.interaction_revision,
                         target,
                         owner: self.window.handle(),
-                        anchor: self.activation_anchor(target, x, y),
+                        anchor: self.window.client_to_screen(SignedPoint { x, y }).ok(),
                     })
                 } else {
                     None
@@ -323,34 +322,6 @@ impl MonitorDock {
             self.surface.invalidate();
         }
         action
-    }
-
-    fn activation_anchor(
-        &self,
-        target: DockHitTarget,
-        pointer_x: i32,
-        pointer_y: i32,
-    ) -> Option<SignedPoint> {
-        let (x, y) = if let DockHitTarget::SystemStatus(kind) = target {
-            let size = self.scene.desired_size();
-            let started = Instant::now();
-            let layout = self.scene.layout(size.width(), size.height());
-            METRICS.record_layout(LayoutOperation::MonitorPopup, started.elapsed());
-            let bounds = layout
-                .status_items
-                .iter()
-                .find(|item| item.kind == kind)?
-                .hit_bounds;
-            (
-                i32::try_from(status_popup_center(&layout.status_items)?).ok()?,
-                i32::try_from(bounds.top)
-                    .ok()?
-                    .saturating_add(popup_overlap(self.scene.dpi())),
-            )
-        } else {
-            (pointer_x, pointer_y)
-        };
-        self.window.client_to_screen(SignedPoint { x, y }).ok()
     }
 
     fn popup_target_anchor(
@@ -387,17 +358,14 @@ impl MonitorDock {
             ),
         };
         let anchor_x = i32::try_from(anchor_x).ok()?;
-        let overlap = i32::try_from((u64::from(self.scene.dpi()) * 6 + 48) / 96).ok()?;
-        let top = i32::try_from(bounds.top).ok()?;
         Some((
             target,
             SignedPoint {
                 x: screen.x.saturating_sub(client.x).saturating_add(anchor_x),
-                y: screen
-                    .y
-                    .saturating_sub(client.y)
-                    .saturating_add(top)
-                    .saturating_add(overlap),
+                y: self
+                    .window
+                    .handle()
+                    .dock_popup_y(screen.y.saturating_sub(client.y), self.scene.dpi()),
             },
             alignment,
         ))

@@ -10,11 +10,13 @@ use super::{
 impl<Asset: Clone> DockPopup<Asset> {
     pub fn desired_size(&self) -> NonZeroPhysicalSize {
         match &self.kind {
-            PopupKind::Tray(items) => {
-                self.picker_size(WindowPickerStyle::Compact, items.len())
-            }
+            PopupKind::Tray(items) => self.tray_grid(items.len()).size,
             PopupKind::System => self.vertical_size(APP_WIDTH_DIP, APP_ROW_DIP, 3),
-            PopupKind::Power => self.vertical_size(POWER_WIDTH_DIP, POWER_ROW_DIP, 4),
+            PopupKind::Power => self.vertical_size(
+                POWER_WIDTH_DIP,
+                POWER_ROW_DIP,
+                u32::try_from(power_entries().len()).unwrap_or(u32::MAX),
+            ),
             PopupKind::FileLocation(_) => self.vertical_size(APP_WIDTH_DIP, APP_ROW_DIP, 1),
             PopupKind::App { entries, .. } => self.vertical_size(
                 APP_WIDTH_DIP,
@@ -29,34 +31,7 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub fn entries(&self) -> Vec<PopupEntry<Asset>> {
         match &self.kind {
-            PopupKind::Tray(items) => items
-                .iter()
-                .skip(self.offset)
-                .take(MAX_COMPACT_ROWS)
-                .enumerate()
-                .map(|(row, item)| {
-                    let bounds = self.vertical_row(row, COMPACT_WIDTH_DIP, COMPACT_ROW_DIP);
-                    let inset = bounds.height().saturating_sub(self.scale.physical(20)) / 2;
-                    PopupEntry {
-                        action: PopupAction::Tray {
-                            token: item.token,
-                            origin: PhysicalUnsignedPoint::new(
-                                bounds.min_x() + inset,
-                                bounds.min_y() + inset,
-                            ),
-                            gesture: super::TrayGesture::Click,
-                        },
-                        label: item.title.clone(),
-                        icon: PopupIcon::Artwork(item.icon.clone()),
-                        bounds,
-                        preview: None,
-                        close: None,
-                        active: false,
-                        highlighted: self.highlighted(row + self.offset),
-                        close_highlighted: false,
-                    }
-                })
-                .collect(),
+            PopupKind::Tray(items) => self.tray_entries(items),
             PopupKind::System => system_entries()
                 .into_iter()
                 .enumerate()
@@ -272,7 +247,7 @@ impl<Asset: Clone> DockPopup<Asset> {
         .expect("popup dimensions are nonzero")
     }
 
-    fn highlighted(&self, index: usize) -> bool {
+    pub(super) fn highlighted(&self, index: usize) -> bool {
         self.hovered.is_some_and(|hovered| hovered.0 == index)
             || self.selected.index() == Some(index)
     }
@@ -298,7 +273,7 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub(super) fn picker_extent(&self) -> Option<(usize, usize)> {
         if let PopupKind::Tray(items) = &self.kind {
-            return Some((MAX_COMPACT_ROWS, items.len()));
+            return Some((super::tray::CAPACITY, items.len()));
         }
         let PopupKind::Picker { style, entries, .. } = &self.kind else {
             return None;
@@ -319,11 +294,12 @@ impl<Asset: Clone> DockPopup<Asset> {
         let Some(selected) = self.selected.index() else {
             return;
         };
+        let step = self.scroll_step();
         if selected < self.offset {
-            self.offset = selected;
+            self.offset = selected / step * step;
         } else if selected >= self.offset + visible {
-            self.offset = selected + 1 - visible;
+            self.offset = (selected + 1 - visible).div_ceil(step) * step;
         }
-        self.offset = self.offset.min(total.saturating_sub(visible));
+        self.offset = self.offset.min(self.maximum_offset(visible, total));
     }
 }

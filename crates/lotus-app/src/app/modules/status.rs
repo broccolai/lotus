@@ -2,7 +2,7 @@ use lotus_core::module::ModuleId;
 use lotus_core::settings::DockSettings;
 use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
-use lotus_windows::window::{DockWindow, PointerEvent, SignedPoint, StatusEvent};
+use lotus_windows::window::{DockWindow, PointerEvent, StatusEvent};
 
 use super::ModuleHost;
 use crate::app::AppError;
@@ -77,8 +77,8 @@ impl ModuleHost {
                 dock_model.media(),
                 graphics,
             ) {
-                Ok(Some((action, owner, anchor))) => {
-                    self.activate_zone(action, owner, anchor, dock_model, graphics)?;
+                Ok(Some((action, owner))) => {
+                    self.activate_zone(action, owner, dock_model, graphics)?;
                 }
                 Ok(None) => {}
                 Err(error) if error.defer_for_graphics_recovery(graphics) => {}
@@ -92,7 +92,6 @@ impl ModuleHost {
         &mut self,
         action: ZoneAction,
         owner: WindowHandle,
-        anchor: Option<SignedPoint>,
         dock_model: &mut DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
@@ -101,7 +100,7 @@ impl ModuleHost {
                 self.media.activate(target, dock_model, owner);
             }
             ZoneAction::Status(kind) => {
-                let outcome = self.activate_status(kind, owner, anchor, graphics)?;
+                let outcome = self.activate_status(kind, owner, graphics)?;
                 if outcome.advanced_color_changed {
                     dock_model.advanced_color_changed();
                     self.status.refresh(dock_model.settings());

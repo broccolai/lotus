@@ -3,9 +3,15 @@
 #[cfg(not(target_os = "windows"))]
 compile_error!("Lotus is a native Windows application.");
 
+use std::process::ExitCode;
+
 mod app;
 
-fn main() {
+fn main() -> ExitCode {
+    if let Err(error) = lotus_windows::update::reject_automatic_update() {
+        lotus_windows::dialog::show_unowned_error("Lotus Update", &error.to_string());
+        return ExitCode::FAILURE;
+    }
     lotus_windows::diagnostics::install_panic_hook();
     lotus_windows::diagnostics::record_diagnostic(
         "process.started",
@@ -15,25 +21,6 @@ fn main() {
             cfg!(debug_assertions)
         ),
     );
-    match lotus_windows::update::run_helper_if_requested() {
-        Ok(true) => return,
-        Ok(false) => {}
-        Err(error) => {
-            lotus_windows::dialog::show_unowned_error(
-                "Lotus Update",
-                &format!("Lotus could not install the update.\n\n{error}"),
-            );
-            return;
-        }
-    }
-    match lotus_windows::exclusive_taskbar::run_guardian_if_requested() {
-        Ok(true) => return,
-        Ok(false) => {}
-        Err(error) => {
-            lotus_windows::diagnostics::record_error("guardian.failed", &error);
-            return;
-        }
-    }
     let result = app::run();
     // The tray receiver must have been dropped before Explorer is allowed to start.
     if std::env::args_os().any(|arg| arg == "--standalone-shell")
@@ -62,11 +49,13 @@ fn main() {
             && lotus_windows::desktop::host::running()
         {
             lotus_windows::diagnostics::record_error("standalone.failed", &error);
-            std::process::exit(1);
+            return ExitCode::FAILURE;
         }
         lotus_windows::dialog::show_unowned_error(
             "Lotus",
             &format!("Lotus could not continue.\n\n{error}"),
         );
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }

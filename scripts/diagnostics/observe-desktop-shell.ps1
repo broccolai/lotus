@@ -1,7 +1,10 @@
 # Observe desktop ownership from the same interactive session as Lotus.
 # Never starts Explorer, enumerates file paths, or changes shell configuration.
 [CmdletBinding()]
-param([ValidateRange(0, 300)][int] $Seconds = 0)
+param(
+    [ValidateRange(0, 300)][int] $Seconds = 0,
+    [switch] $IncludeTransparency
+)
 
 $ErrorActionPreference = 'Stop'
 if (-not ('LotusLab.Desktop' -as [type])) {
@@ -18,6 +21,10 @@ namespace LotusLab {
         private static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetWindowText(IntPtr window, System.Text.StringBuilder title, int length);
+        public static bool OwnsDesktop(IntPtr shell) {
+            return shell != IntPtr.Zero &&
+                shell == FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Lotus.DesktopHost", null);
+        }
         public static int Count(string name, bool visibleOnly, bool lotusReceiver) {
             int count = 0;
             IntPtr window = IntPtr.Zero;
@@ -40,25 +47,75 @@ namespace LotusLab {
 "@
 }
 
+if ($IncludeTransparency -and -not ('LotusLab.Transparency' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace LotusLab {
+    public static class Transparency {
+        // Private Windows 11 diagnostic. Only read the state that uDWM queries.
+        // A successful query may return no data before the first publication.
+        [DllImport("ntdll.dll", ExactSpelling = true)]
+        private static extern uint NtQueryWnfStateData(
+            ref ulong name, IntPtr typeId, IntPtr scope, out uint stamp,
+            out uint value, ref uint size);
+
+        public static string Describe(uint status, uint size, uint value) {
+            if (status == 0xc0000022) return "AccessDenied";
+            if (status == 0xc0000034) return "NameNotFound";
+            if (status != 0) return "QueryFailed 0x" + status.ToString("X8");
+            if (size == 0) return "NoData";
+            if (size != 4 || value > 1) return "UnexpectedData";
+            return value == 1 ? "Enabled" : "Disabled";
+        }
+
+        public static string Read() {
+            // WNF_IMSN_TRANSPARENCYPOLICY in twinui.pcshell 10.0.26100.8875.
+            ulong name = 0x0F950324A3BC4035UL;
+            uint size = 4, stamp, value;
+            try {
+                uint status = NtQueryWnfStateData(ref name, IntPtr.Zero, IntPtr.Zero,
+                    out stamp, out value, ref size);
+                return Describe(status, size, value);
+            } catch (EntryPointNotFoundException) {
+                return "Unsupported";
+            }
+        }
+    }
+}
+'@
+}
+
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $last = ''
 do {
-    $desktop = [LotusLab.Desktop]::GetShellWindow() -ne [IntPtr]::Zero
+    $shellWindow = [LotusLab.Desktop]::GetShellWindow()
+    $desktop = $shellWindow -ne [IntPtr]::Zero
+    $lotusOwnsDesktop = [LotusLab.Desktop]::OwnsDesktop($shellWindow)
     $bars = [LotusLab.Desktop]::Count('Shell_TrayWnd', $false, $false) +
         [LotusLab.Desktop]::Count('Shell_SecondaryTrayWnd', $false, $false)
     $receivers = [LotusLab.Desktop]::Count('Shell_TrayWnd', $false, $true)
     $folders = [LotusLab.Desktop]::Count('CabinetWClass', $true, $false)
     $hosts = [LotusLab.Desktop]::Count('Lotus.DesktopHost', $false, $false)
-    $current = "$desktop/$bars/$receivers/$folders/$hosts"
+    $current = "$desktop/$lotusOwnsDesktop/$bars/$receivers/$folders/$hosts"
+    if ($IncludeTransparency) {
+        $policy = [LotusLab.Transparency]::Read()
+        $current += "/$policy"
+    }
     if ($current -ne $last) {
-        [pscustomobject]@{
+        $observation = [ordered]@{
             ElapsedMs = $timer.ElapsedMilliseconds
             ShellWindow = $desktop
+            LotusOwnsDesktop = $lotusOwnsDesktop
             TaskbarsIncludingHidden = $bars
             LotusTrayReceivers = $receivers
             LotusDesktopHosts = $hosts
             VisibleFolderWindows = $folders
         }
+        if ($IncludeTransparency) {
+            $observation.TransparencyPolicy = $policy
+        }
+        [pscustomobject] $observation
         $last = $current
     }
     if ($timer.Elapsed.TotalSeconds -ge $Seconds) { break }

@@ -9,9 +9,9 @@ use lotus_ui::presentation::{
 use lotus_ui::theme::Color;
 
 use super::{
-    DockAnchor, DockBadge, DockDragState, DockHitTarget, DockInteractionState,
-    DockItemIdentity, DockScene, EXIT_DURATION, LaidOutItem, LaidOutMedia,
-    LaidOutStatusItem, PixelRect, SystemStatusKind,
+    DockAnchor, DockDragState, DockHitTarget, DockInteractionState, DockItemIdentity,
+    DockScene, EXIT_DURATION, LaidOutItem, LaidOutMedia, LaidOutStatusItem, PixelRect,
+    SystemStatusKind,
 };
 
 const HOVER_DURATION: Duration = Duration::from_millis(145);
@@ -186,51 +186,6 @@ fn present_items<Asset: Clone>(
             ));
         }
     }
-    for (item, visual, bounds, _) in draws {
-        if let Some(badge) = item.badge {
-            present_badge(output, badge, bounds, scene, visual.opacity);
-        }
-    }
-}
-
-fn present_badge<Asset: Clone>(
-    output: &mut Presentation<Asset>,
-    badge: DockBadge,
-    icon: PresentationRect,
-    scene: &DockScene<Asset>,
-    opacity: f32,
-) {
-    let scale = scale_factor(scene.dpi());
-    let (width, height) = match badge {
-        DockBadge::Dot => (8.0 * scale, 8.0 * scale),
-        DockBadge::Count(count) if count < 10 => (18.0 * scale, 18.0 * scale),
-        DockBadge::Count(count) if count < 100 => (24.0 * scale, 18.0 * scale),
-        DockBadge::Count(_) | DockBadge::AtLeast(_) => (30.0 * scale, 18.0 * scale),
-    };
-    let bounds = PresentationRect::new(
-        icon.right - width + 3.0 * scale,
-        icon.top - 3.0 * scale,
-        icon.right + 3.0 * scale,
-        icon.top + height - 3.0 * scale,
-    );
-    output.push(fill(
-        bounds,
-        height * 0.5,
-        scene.theme().accent.with_alpha(opacity),
-    ));
-    if badge != DockBadge::Dot {
-        output.push(PresentationPrimitive::Text {
-            value: match badge {
-                DockBadge::AtLeast(count) => format!("{count}+"),
-                DockBadge::Count(count) if count > 99 => "99+".to_owned(),
-                DockBadge::Count(count) => count.to_string(),
-                DockBadge::Dot => String::new(),
-            },
-            bounds,
-            style: text_style(10.5 * scale, FontWeight::Semibold),
-            color: scene.theme().on_accent.with_alpha(opacity),
-        });
-    }
 }
 
 fn present_divider<Asset: Clone>(
@@ -326,6 +281,10 @@ fn present_status<Asset: Clone>(
         let opacity =
             target_opacity(scene.interaction(), DockHitTarget::SystemStatus(item.kind));
         if let Some(icon) = &item.icon {
+            if item.kind == SystemStatusKind::BackgroundApps {
+                present_tray_button(output, icon.bounds, scene, opacity);
+                continue;
+            }
             output.push(PresentationPrimitive::Icon {
                 icon: icon.icon.clone(),
                 bounds: rect(icon.bounds),
@@ -356,6 +315,46 @@ fn present_status<Asset: Clone>(
                 },
                 color: scene.theme().text.with_alpha(opacity),
             });
+        }
+    }
+}
+
+fn present_tray_button<Asset: Clone>(
+    output: &mut Presentation<Asset>,
+    bounds: PixelRect,
+    scene: &DockScene<Asset>,
+    opacity: f32,
+) {
+    let target = DockHitTarget::SystemStatus(SystemStatusKind::BackgroundApps);
+    let pressed = scene.interaction().pressed == Some(target);
+    let theme = scene.theme();
+    let area = rect(bounds);
+    let cx = f32::midpoint(area.left, area.right);
+    let cy = f32::midpoint(area.top, area.bottom);
+    if pressed || scene.interaction().hovered == Some(target) {
+        let half = scaled(14.0, scene.dpi());
+        output.push(fill(
+            PresentationRect::new(cx - half, cy - half, cx + half, cy + half),
+            scaled(theme.radii.control, scene.dpi()),
+            theme.text.with_alpha(if pressed {
+                0.16
+            } else {
+                0.10
+            }),
+        ));
+    }
+    // Echo the panel grid at status-icon weight, snapped to physical pixels.
+    let edge = scaled(5.5, scene.dpi()).round();
+    let gap = scaled(2.0, scene.dpi()).round();
+    for dx in [-edge - gap / 2.0, gap / 2.0] {
+        for dy in [-edge - gap / 2.0, gap / 2.0] {
+            let x = (cx + dx).round();
+            let y = (cy + dy).round();
+            output.push(fill(
+                PresentationRect::new(x, y, x + edge, y + edge),
+                edge * 0.32,
+                theme.text.with_alpha(opacity),
+            ));
         }
     }
 }

@@ -1,5 +1,4 @@
 use lotus_ui::frame::FrameTrigger;
-use lotus_windows::appbar::fullscreen_notification;
 use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth, SurfaceError};
 use lotus_windows::heartbeat::{HeartbeatCadence, UiHeartbeatTimer};
 use lotus_windows::interaction::{NativeMessage, next_message, take_priority_message};
@@ -23,11 +22,8 @@ use timing::MessageTiming;
 use wakes::{WakeEvents, is_input_wake};
 
 impl RuntimeServices<'_> {
-    fn requires_maintenance(&self, tracker: &WindowTracker) -> bool {
-        self.integration.requires_maintenance()
-            || self.badges.requires_maintenance()
-            || lotus_windows::activation::activation_requests_pending()
-            || !tracker.is_running()
+    fn requires_maintenance(tracker: &WindowTracker) -> bool {
+        lotus_windows::activation::activation_requests_pending() || !tracker.is_running()
     }
 }
 
@@ -119,12 +115,6 @@ impl MessageLoop<'_, '_> {
                     self.schedule_event_continuation();
                 }
 
-                if self.runtime.badges.reconcile(self.dock_model.settings()) {
-                    self.dock_model.set_notifications(Vec::new());
-                    self.primary_dock.invalidate();
-                    self.pending_frame = true;
-                    self.schedule_event_continuation();
-                }
                 self.refresh_heartbeat()?;
             }
             let total = started.elapsed();
@@ -135,7 +125,6 @@ impl MessageLoop<'_, '_> {
                 Err(AppError::Surface(SurfaceError::DeviceLost(loss))) => {
                     self.graphics.mark_lost(loss);
                     self.auxiliary.mark_presentations_unavailable();
-                    self.runtime.integration.report_ui_progress(false);
                     self.primary_dock.window().set_animation_active(false)?;
                     self.schedule_graphics_recovery();
                 }
@@ -143,7 +132,6 @@ impl MessageLoop<'_, '_> {
                     if self.graphics.health() == GraphicsDeviceHealth::Lost =>
                 {
                     self.auxiliary.mark_presentations_unavailable();
-                    self.runtime.integration.report_ui_progress(false);
                     self.primary_dock.window().set_animation_active(false)?;
                     self.schedule_graphics_recovery();
                 }
@@ -160,7 +148,7 @@ impl MessageLoop<'_, '_> {
             || self.runtime.session == crate::app::Session::Standalone
         {
             HeartbeatCadence::Interactive
-        } else if self.runtime.requires_maintenance(self.window_tracker) {
+        } else if RuntimeServices::requires_maintenance(self.window_tracker) {
             HeartbeatCadence::Maintenance
         } else {
             HeartbeatCadence::Idle
@@ -188,7 +176,12 @@ impl MessageLoop<'_, '_> {
     }
 
     fn complete_post_install_health_if_ready(&mut self) {
-        if !self.runtime_ready() {
+        if self.runtime.post_install_health.is_none()
+            || !self.supervisor.as_ref().is_some_and(
+                lotus_windows::desktop::host::Supervisor::confirmed_sign_in_ready,
+            )
+            || !self.runtime_ready()
+        {
             return;
         }
         let Some(health) = self.runtime.post_install_health.take() else {
@@ -219,9 +212,14 @@ impl MessageLoop<'_, '_> {
             let owner = self.primary_dock.window().handle();
             match action {
                 DesktopAction::ShowDesktop => self.auxiliary.toggle_desktop(owner),
-                DesktopAction::Files => {
+                DesktopAction::Files | DesktopAction::Snip => {
                     use crate::app::system_actions::{SystemAction, execute_system_action};
-                    execute_system_action(SystemAction::OpenFiles, owner);
+                    let action = if matches!(action, DesktopAction::Snip) {
+                        SystemAction::Snip
+                    } else {
+                        SystemAction::OpenFiles
+                    };
+                    execute_system_action(action, owner);
                 }
                 DesktopAction::Arranged => {}
             }
@@ -285,7 +283,6 @@ impl MessageLoop<'_, '_> {
                         RuntimeWork::WINDOW_EVENTS
                     }
                 });
-        self.handle_shell_fullscreen(message, &mut work);
 
         if self.pending_monitor_sync {
             work.insert(RuntimeWork::MONITOR_SYNC);
@@ -294,7 +291,7 @@ impl MessageLoop<'_, '_> {
             work.insert(RuntimeWork::FRAME);
         }
 
-        let wakes = WakeEvents::from_message(self.runtime, message.id());
+        let wakes = WakeEvents::from_message(message.id());
         if wakes.any() {
             work.insert(RuntimeWork::WAKES);
         }
@@ -361,7 +358,7 @@ impl MessageLoop<'_, '_> {
         if let Some(tiling) = self.tiling.as_mut() {
             tiling.finish_restore();
         }
-        crate::app::shell_launch::poll(self.primary_dock.window().handle(), self.auxiliary);
+        crate::app::shell_launch::poll(self.auxiliary);
         crate::app::activation::poll_close_failures(self.primary_dock.window().handle());
         let auto_hide_changed = self.sync_auto_hide()?;
         let input_maintenance = self.auxiliary.heartbeat_input(
@@ -369,26 +366,16 @@ impl MessageLoop<'_, '_> {
             self.dock_model,
             self.graphics,
         );
-        let integration_started = std::time::Instant::now();
-        let integration_changed = self
-            .runtime
-            .integration
-            .maintain(self.dock_model.settings(), self.primary_dock.window());
-        timing.record(UiMessagePhase::Integration, integration_started.elapsed());
         let started = std::time::Instant::now();
         let input_changed = self.handle_input_wake();
         // A due heartbeat can run before the current native message is dispatched.
         let persistence_changed = self.apply_pending_persistence(timing)?;
-        self.pending_monitor_sync |= integration_changed;
         let frame = input_maintenance.requests_frame()
             || auto_hide_changed
             || input_changed
-            || integration_changed
             || persistence_changed;
         timing.record(UiMessagePhase::Wake, started.elapsed());
         self.flush_pending_work(frame, timing)?;
-        let ready = self.runtime_ready();
-        self.runtime.integration.report_ui_progress(ready);
         Ok(())
     }
 
@@ -476,18 +463,6 @@ impl MessageLoop<'_, '_> {
         }
         if self.auxiliary.has_pending_monitor_events() {
             work.insert(RuntimeWork::MONITOR_EVENTS);
-        }
-    }
-
-    fn handle_shell_fullscreen(&mut self, message: &NativeMessage, work: &mut RuntimeWork) {
-        if let Some(fullscreen) = fullscreen_notification(
-            message.is_thread_message(),
-            message.id(),
-            message.parameter(),
-        ) && self.runtime.integration.shell_effects_allowed()
-        {
-            self.window_tracker.set_shell_fullscreen(fullscreen);
-            work.insert(RuntimeWork::MONITOR_SYNC);
         }
     }
 
@@ -636,7 +611,6 @@ impl MessageLoop<'_, '_> {
             integration: self.runtime.integration,
             settings_persistence: &self.runtime.settings_persistence,
             startup_mode: self.runtime.startup_mode,
-            startup_registration_allowed: self.runtime.startup_registration_allowed,
         }
     }
 

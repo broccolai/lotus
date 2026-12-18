@@ -4,7 +4,6 @@ use lotus_settings_protocol::SetupMode;
 use lotus_windows::dialog::show_error;
 use lotus_windows::interaction::request_exit;
 use lotus_windows::startup::StartupMode;
-use lotus_windows::{WindowHandle, startup as startup_registration};
 
 use super::presentation::{apply_fullscreen_visibility, present_dock_change};
 use super::settings_events::SettingsEventContext;
@@ -22,7 +21,6 @@ pub(super) fn apply_persisted_settings(
     }
 
     let impact = SettingsImpact::between(context.dock_model.settings(), &settings);
-    let start_with_windows = settings.start_with_windows;
     let applications = context.auxiliary.reconcile_application_view(
         context.window_tracker.current_windows(),
         &settings,
@@ -58,11 +56,6 @@ pub(super) fn apply_persisted_settings(
             context.dock_model,
         );
     }
-    synchronize_startup(
-        start_with_windows,
-        context.auxiliary.settings_owner(),
-        context.startup_registration_allowed,
-    );
     if !impact.changed {
         return Ok(());
     }
@@ -80,31 +73,7 @@ pub(super) fn apply_persisted_settings(
         return Ok(());
     }
 
-    if impact.restart_required {
-        let owner = context.auxiliary.settings_owner();
-        let startup_mode = context.startup_mode;
-        if let Err(error) = restart_current_process(startup_mode) {
-            show_restart_error(owner, &error);
-        }
-    }
     Ok(())
-}
-fn synchronize_startup(
-    start_with_windows: bool,
-    owner: WindowHandle,
-    startup_registration_allowed: bool,
-) {
-    if startup_registration_allowed
-        && let Err(error) = startup_registration::sync(start_with_windows)
-    {
-        show_error(
-            owner,
-            "Lotus Settings",
-            &format!(
-                "Lotus saved your preference but could not update Windows startup.\n\n{error}"
-            ),
-        );
-    }
 }
 
 fn apply_runtime_integration(
@@ -151,14 +120,6 @@ fn apply_runtime_presentation(
     }
 
     Ok(())
-}
-
-fn show_restart_error(owner: WindowHandle, error: &RestartError) {
-    show_error(
-        owner,
-        "Lotus Settings",
-        &format!("Lotus saved your settings but could not restart.\n\n{error}"),
-    );
 }
 
 pub(super) fn restart_current_process(mode: StartupMode) -> Result<(), RestartError> {

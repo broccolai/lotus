@@ -39,17 +39,6 @@ type SetWindowCompositionAttribute =
 
 pub(crate) fn apply(hwnd: HWND) {
     apply_common(hwnd, DWMWCP_ROUNDSMALL);
-
-    let border_color = DWMWA_COLOR_NONE;
-
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            (&raw const border_color).cast::<c_void>(),
-            value_size_u32(&border_color),
-        );
-    }
 }
 
 pub fn apply_dock_settings(window: WindowHandle, settings: &DockSettings) {
@@ -83,8 +72,7 @@ fn apply_common(
     hwnd: HWND,
     corner: windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE,
 ) {
-    apply_window_backdrop(hwnd, corner, DWMSBT_NONE, Some(DWMWA_COLOR_NONE));
-    let _ = apply_explicit_acrylic(hwnd, DEFAULT_ACRYLIC_TINT);
+    apply_material(hwnd, corner, Some(DEFAULT_ACRYLIC_TINT));
 }
 
 fn apply_unified_material(
@@ -92,20 +80,21 @@ fn apply_unified_material(
     corner: windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE,
     settings: &DockSettings,
 ) {
-    apply_window_backdrop(hwnd, corner, DWMSBT_NONE, Some(DWMWA_COLOR_NONE));
-    if settings.use_acrylic {
-        let _ = apply_explicit_acrylic(hwnd, acrylic_tint(settings));
-    } else {
-        let _ = disable_explicit_acrylic(hwnd);
-    }
+    apply_material(
+        hwnd,
+        corner,
+        settings.use_acrylic.then(|| acrylic_tint(settings)),
+    );
 }
 
-fn apply_window_backdrop(
+fn apply_material(
     hwnd: HWND,
     corner: windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE,
-    backdrop: windows::Win32::Graphics::Dwm::DWM_SYSTEMBACKDROP_TYPE,
-    border_color: Option<u32>,
+    tint: Option<u32>,
 ) {
+    // Match Petal and Settings. The explicit accent owns the blur on every host.
+    let backdrop = DWMSBT_NONE;
+    let border_color = DWMWA_COLOR_NONE;
     let dark_mode = 1_i32;
     let margins = MARGINS {
         cxLeftWidth: -1,
@@ -127,25 +116,28 @@ fn apply_window_backdrop(
             (&raw const corner).cast::<c_void>(),
             value_size_u32(&corner),
         );
-        let _ = DwmSetWindowAttribute(
+        if let Err(error) = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             (&raw const backdrop).cast::<c_void>(),
             value_size_u32(&backdrop),
-        );
-        if let Some(border_color) = border_color {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                (&raw const border_color).cast::<c_void>(),
-                value_size_u32(&border_color),
-            );
+        ) {
+            crate::diagnostics::record_error("desktop.backdrop", &error);
         }
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const border_color).cast::<c_void>(),
+            value_size_u32(&border_color),
+        );
         let _ = DwmExtendFrameIntoClientArea(hwnd, &raw const margins);
+    }
+    if !apply_accent(hwnd, tint) {
+        crate::diagnostics::record_message("desktop.backdrop", "Window accent rejected");
     }
 }
 
-fn apply_explicit_acrylic(hwnd: HWND, tint: u32) -> bool {
+fn apply_accent(hwnd: HWND, tint: Option<u32>) -> bool {
     let Ok(user32) = (unsafe { GetModuleHandleW(w!("user32.dll")) }) else {
         return false;
     };
@@ -158,35 +150,17 @@ fn apply_explicit_acrylic(hwnd: HWND, tint: u32) -> bool {
         unsafe { std::mem::transmute(procedure) };
 
     let mut policy = AccentPolicy {
-        state: ACCENT_ENABLE_ACRYLIC_BLUR_BEHIND,
-        flags: 2,
-        gradient_color: tint,
-        animation_id: 0,
-    };
-    let mut data = CompositionAttributeData {
-        attribute: WINDOW_COMPOSITION_ATTRIBUTE_ACCENT_POLICY,
-        data: (&raw mut policy).cast::<c_void>(),
-        size: size_of::<AccentPolicy>(),
-    };
-
-    unsafe { set_attribute(hwnd, &raw mut data) }.as_bool()
-}
-
-fn disable_explicit_acrylic(hwnd: HWND) -> bool {
-    let Ok(user32) = (unsafe { GetModuleHandleW(w!("user32.dll")) }) else {
-        return false;
-    };
-    let Some(procedure) =
-        (unsafe { GetProcAddress(user32, s!("SetWindowCompositionAttribute")) })
-    else {
-        return false;
-    };
-    let set_attribute: SetWindowCompositionAttribute =
-        unsafe { std::mem::transmute(procedure) };
-    let mut policy = AccentPolicy {
-        state: ACCENT_DISABLED,
-        flags: 0,
-        gradient_color: 0,
+        state: if tint.is_some() {
+            ACCENT_ENABLE_ACRYLIC_BLUR_BEHIND
+        } else {
+            ACCENT_DISABLED
+        },
+        flags: if tint.is_some() {
+            2
+        } else {
+            0
+        },
+        gradient_color: tint.unwrap_or_default(),
         animation_id: 0,
     };
     let mut data = CompositionAttributeData {

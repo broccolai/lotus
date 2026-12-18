@@ -1,5 +1,6 @@
 [package]
 name = "lotus-app"
+build = "../windows-resource.rs"
 default-run = "lotus"
 version.workspace = true
 description = "Lotus process lifecycle and feature composition"

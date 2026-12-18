@@ -32,7 +32,7 @@ pub fn confirm_restart(owner: WindowHandle) -> bool {
     confirm_power_action(owner, "Restart this PC now?")
 }
 
-fn confirm_power_action(owner: WindowHandle, message: &str) -> bool {
+pub(crate) fn confirm_power_action(owner: WindowHandle, message: &str) -> bool {
     let title = HSTRING::from("Lotus");
     let message = HSTRING::from(message);
     unsafe {

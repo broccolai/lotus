@@ -10,14 +10,10 @@ use lotus_windows::graphics::{
     CompositionSurfaceState, DeviceState, GraphicsDevice, SurfaceSize,
 };
 use lotus_windows::responsiveness::{LayoutOperation, METRICS};
-use lotus_windows::window::{
-    DockWindow, PointerEvent, SignedPoint, StatusEvent, StatusWindow,
-};
+use lotus_windows::window::{DockWindow, PointerEvent, StatusEvent, StatusWindow};
 
 use crate::app::AppError;
-use crate::app::dock::{
-    dock_anchor, metrics, popup_overlap, status_items, status_popup_center,
-};
+use crate::app::dock::{dock_anchor, metrics, status_items};
 use crate::app::runtime::resize_surface;
 use crate::app::status::ZoneAction;
 use crate::app::surface_render::frame_outcome;
@@ -46,6 +42,11 @@ impl StatusZone {
             zone: None,
             presenter: DockPresenter::default(),
         })
+    }
+
+    pub(super) fn status_owner(&self) -> Option<WindowHandle> {
+        (self.zone.is_some() && !self.scene.status_items().is_empty())
+            .then(|| self.window.handle())
     }
 
     pub(super) fn diagnostic_state(&self) -> (bool, bool, bool) {
@@ -173,7 +174,7 @@ impl StatusZone {
         &mut self,
         event: StatusEvent,
         graphics: &mut DeviceState,
-    ) -> Result<Option<(ZoneAction, WindowHandle, Option<SignedPoint>)>, AppError> {
+    ) -> Result<Option<(ZoneAction, WindowHandle)>, AppError> {
         let (action, scene_changed) = match event {
             StatusEvent::Pointer(pointer) => match pointer {
                 PointerEvent::Moved { x, y } => {
@@ -204,14 +205,13 @@ impl StatusZone {
             StatusEvent::DpiChanged { dpi } => (None, self.scene.set_dpi(dpi)),
             StatusEvent::RenderRequested => (None, true),
         };
-        let anchor = action.and_then(|target| self.target_anchor(target));
         if scene_changed {
             self.invalidate();
         }
 
         Ok(action
             .and_then(auxiliary_action)
-            .map(|action| (action, self.window.handle(), anchor)))
+            .map(|action| (action, self.window.handle())))
     }
 
     pub(super) fn render_frame(
@@ -268,26 +268,6 @@ impl StatusZone {
             .hit_test(x, y);
         METRICS.record_layout(LayoutOperation::StatusHitTest, started.elapsed());
         target
-    }
-
-    fn target_anchor(&self, target: DockHitTarget) -> Option<SignedPoint> {
-        let DockHitTarget::SystemStatus(kind) = target else {
-            return None;
-        };
-        let size = self.scene.desired_size();
-        let started = Instant::now();
-        let layout = self.scene.layout(size.width(), size.height());
-        METRICS.record_layout(LayoutOperation::StatusPopup, started.elapsed());
-        let bounds = layout
-            .status_items
-            .iter()
-            .find(|item| item.kind == kind)?
-            .hit_bounds;
-        let x = i32::try_from(status_popup_center(&layout.status_items)?).ok()?;
-        let y = i32::try_from(bounds.top)
-            .ok()?
-            .saturating_add(popup_overlap(self.scene.dpi()));
-        self.window.client_to_screen(SignedPoint { x, y }).ok()
     }
 }
 

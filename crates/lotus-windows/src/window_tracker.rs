@@ -313,22 +313,6 @@ impl WindowTracker {
             .any(|fullscreen| foreground::same_monitor(window.raw(), fullscreen))
     }
 
-    pub fn set_shell_fullscreen(&mut self, fullscreen: bool) {
-        let observed = foreground::observe_fullscreen_window(self.own_process_id);
-        if self.fullscreen_window != observed {
-            self.fullscreen_window = observed;
-            self.presentation_revision = self.presentation_revision.wrapping_add(1);
-        }
-        crate::diagnostics::record_diagnostic(
-            "window_tracker.shell_fullscreen_notification",
-            if fullscreen {
-                "hint=entered foreground=refreshed"
-            } else {
-                "hint=exited foreground=refreshed"
-            },
-        );
-    }
-
     pub const fn presentation_revision(&self) -> u64 {
         self.presentation_revision
     }

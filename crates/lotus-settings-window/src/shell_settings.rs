@@ -19,7 +19,6 @@ pub enum TaskbarEdit {
     VerticalPadding(u32),
     BottomOffset(u32),
     ScreenEdgeInset(u32),
-    Replacement(bool),
 }
 
 impl TaskbarEdit {
@@ -38,18 +37,14 @@ impl TaskbarEdit {
             Self::VerticalPadding(next) => value.vertical_padding = next,
             Self::BottomOffset(next) => value.bottom_offset = next,
             Self::ScreenEdgeInset(next) => value.screen_edge_inset = next,
-            Self::Replacement(next) => value.set_replacement(next),
         }
     }
 }
 
-pub fn taskbar(
-    value: TaskbarOptions,
-    mode: lotus_settings_protocol::DesktopMode,
-) -> Element<'static, TaskbarEdit> {
+pub fn taskbar(value: TaskbarOptions) -> Element<'static, TaskbarEdit> {
     use TaskbarEdit as Edit;
 
-    let mut sections = vec![
+    let sections = vec![
         super::workspace::section(
             "Visibility",
             [
@@ -120,16 +115,6 @@ pub fn taskbar(
             ],
         ),
     ];
-    if mode != lotus_settings_protocol::DesktopMode::Standalone {
-        sections.push(super::workspace::section(
-            "Windows integration",
-            [switch(
-                "Replace taskbar",
-                value.replace_windows_taskbar,
-                Edit::Replacement,
-            )],
-        ));
-    }
     settings::groups(sections)
 }
 

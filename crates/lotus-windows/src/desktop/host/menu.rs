@@ -22,6 +22,7 @@ use super::Action;
 
 pub(super) const SELECT: u32 = WM_APP + 56;
 pub(super) const FALLBACK: u32 = WM_APP + 57;
+pub(super) const SIGN_OUT: i32 = 5;
 const FIRST: u32 = 100;
 const LAST: u32 = 0x6fff;
 const POSITION: &str = "LOTUS_DESKTOP_MENU_POSITION";
@@ -88,6 +89,10 @@ pub(super) fn recovery(rehearsal: bool) -> windows::core::Result<HMENU> {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, 3, w!("Restart Lotus"));
         let _ = AppendMenuW(menu, MF_STRING, 4, exit);
+        if !rehearsal {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, MF_STRING, SIGN_OUT as usize, w!("Sign out..."));
+        }
         Ok(menu)
     }
 }
@@ -171,6 +176,10 @@ fn choose((x, y): (i32, i32), rehearsal: bool) -> Result<Option<usize>, Box<dyn 
         )
         .0;
         let _ = RemoveWindowSubclass(owner.0, Some(forward), 1);
+        if choice == SIGN_OUT && !rehearsal {
+            crate::desktop::confirm_sign_out(crate::WindowHandle::from_raw(owner.0));
+            return Ok(None);
+        }
         if action(choice).is_some() {
             return Ok(Some(usize::try_from(choice)?));
         }

@@ -14,13 +14,12 @@ A native Windows 11 dock, search, and Alt+Tab replacement.
 
 ## install
 
-Download the latest Lotus Setup from releases and run it. Lotus installs for your Windows
-account, appears in the Start menu and Installed apps, and opens first setup on its first run.
+Lotus uses a standalone desktop supervisor. See [standalone shell](docs/standalone-shell.md) for rehearsal, sign-in and recovery instructions.
 
-For the portable build, extract the Windows ZIP and run `lotus.exe` from the extracted folder.
-Keep the included Settings executable beside it.
+For a portable rehearsal, extract the Windows ZIP and run `lotus-shell.exe --rehearse` on a separate desktop without an existing shell.
+Keep all three included executables together.
 
-Lotus Settings and Setup use Lotus Framework's standalone window, sidebar,
+Lotus Settings uses Lotus Framework's standalone window, sidebar,
 rounded content pane, and controls. The dock supplies the settings and applies
 the changes. Its taskbar and Windows shell surfaces use the native renderer.
 The adopted framework revision is recorded in
@@ -28,21 +27,16 @@ The adopted framework revision is recorded in
 
 ## building from source
 
-Build the dock, Settings and both shell bridges together with `cargo build --locked --workspace`.
-Keep `lotus-settings.exe` beside `lotus.exe`. Both are required for setup.
+Build the dock, Settings and supervisor together with `cargo build --locked --workspace`.
+Keep all three executables together.
 
 ## uninstall
 
-Open Installed apps in Windows Settings and uninstall Lotus. For a portable copy, exit Lotus and
-remove the extracted folder.
+Restore the previous Windows shell policy and verify a normal sign-in. Then uninstall Lotus from Installed apps or remove the extracted portable folder.
 
 ## support and recovery
 
-Lotus supports native Windows 11. Some Windows shell flyout placement can vary by Windows build;
-when Lotus cannot safely place a flyout, Windows keeps its normal placement.
-
-If the dock or an integration is not behaving as expected, open Settings > Support and try Restart
-Lotus integration. Reset Lotus safely restores default settings while preserving a backup and
+If the dock or an integration is not behaving as expected, open Settings > Support and try Restart integration. Reset Lotus safely restores default settings while preserving a backup and
 custom assets. Export diagnostics creates a local, redacted text report for support.
 
 Lotus does not upload telemetry or diagnostics. The report is only written to the location you

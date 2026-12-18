@@ -3,8 +3,7 @@ pub use lotus_dock::popup::{
     SystemAction as ContextMenuAction,
 };
 pub use lotus_dock::scene::{
-    DockAnchor, DockBadge, DockHitTarget, DockMetrics, DockSize, MediaSymbols,
-    SystemStatusKind,
+    DockAnchor, DockHitTarget, DockMetrics, DockSize, MediaSymbols, SystemStatusKind,
 };
 pub use lotus_switcher::scene::SwitcherHitTarget;
 use lotus_ui::embedded_icon::EmbeddedIcon;

@@ -1,0 +1,14 @@
+Lotus setup and recovery
+
+Setup installs the supervisor, dock and Settings. To rehearse on a separate,
+shell-free Windows desktop, run lotus-shell.exe --rehearse. End the rehearsal
+from the Lotus desktop menu or with lotus-shell.exe --return.
+
+For sign-in instructions and recovery steps, see docs\standalone-shell.md in the
+installation folder. Lotus relies on the per-user Custom User Interface policy
+and a separate sign-in permission. Keep access to Task Manager and a way to
+restore your previous policy.
+
+Run Setup manually to update Lotus after returning to Windows. Before
+uninstalling, restore the previous Windows shell policy and verify a Windows
+sign-in.

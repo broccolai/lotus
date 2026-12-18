@@ -12,7 +12,7 @@ const HISTOGRAM_BUCKETS: usize = 8;
 const UI_PHASES: usize = 13;
 const TRACKER_UI_PHASES: usize = 5;
 const CACHE_CLASSES: usize = 7;
-const LAYOUT_OPERATIONS: usize = 10;
+const LAYOUT_OPERATIONS: usize = 9;
 const SLOW_UI_EVENTS: usize = 48;
 const HISTOGRAM_LIMITS_US: [u64; HISTOGRAM_BUCKETS - 1] =
     [100, 500, 1_000, 5_000, 10_000, 25_000, 100_000];
@@ -73,7 +73,6 @@ pub enum LayoutOperation {
     SettingsVisibleRows,
     LauncherHitTest,
     StatusHitTest,
-    StatusPopup,
     MonitorHitTest,
     MonitorPopup,
 }
@@ -87,7 +86,6 @@ impl LayoutOperation {
         Self::SettingsVisibleRows,
         Self::LauncherHitTest,
         Self::StatusHitTest,
-        Self::StatusPopup,
         Self::MonitorHitTest,
         Self::MonitorPopup,
     ];
@@ -101,9 +99,8 @@ impl LayoutOperation {
             Self::SettingsVisibleRows => 4,
             Self::LauncherHitTest => 5,
             Self::StatusHitTest => 6,
-            Self::StatusPopup => 7,
-            Self::MonitorHitTest => 8,
-            Self::MonitorPopup => 9,
+            Self::MonitorHitTest => 7,
+            Self::MonitorPopup => 8,
         }
     }
 
@@ -116,7 +113,6 @@ impl LayoutOperation {
             Self::SettingsVisibleRows => "settings_visible_rows",
             Self::LauncherHitTest => "launcher_hit_test",
             Self::StatusHitTest => "status_hit_test",
-            Self::StatusPopup => "status_popup",
             Self::MonitorHitTest => "monitor_hit_test",
             Self::MonitorPopup => "monitor_popup",
         }

@@ -52,7 +52,7 @@ impl State {
             Event::Run(action) if self.restart_required && action != FinishReset => {
                 return None;
             }
-            Event::Run(RestartIntegration) if self.mode != DesktopMode::Explorer => {
+            Event::Run(RestartIntegration) if self.mode != DesktopMode::Standalone => {
                 return None;
             }
             Event::Run(OpenSetup) if self.mode == DesktopMode::Standalone => return None,
@@ -161,27 +161,22 @@ impl State {
                 ),
                 settings::section("Recovery", {
                     let mut rows = Vec::new();
-                    if self.mode != DesktopMode::Standalone {
-                        rows.extend([
-                            action_row(
-                                "Windows integration",
-                                if self.mode == DesktopMode::Explorer {
-                                    "Reconnect the dock, tray and shell integration."
-                                } else {
-                                    "Available when Windows integration is enabled."
-                                },
-                                "Restart integration",
-                                SupportAction::RestartIntegration,
-                                enabled && self.mode == DesktopMode::Explorer,
-                            ),
-                            action_row(
-                                "First setup",
-                                "Review which Lotus features are enabled.",
-                                "Run setup…",
-                                SupportAction::OpenSetup,
-                                enabled,
-                            ),
-                        ]);
+                    if self.mode == DesktopMode::Standalone {
+                        rows.push(action_row(
+                            "Windows integration",
+                            "Refresh dock placement and input.",
+                            "Restart integration",
+                            SupportAction::RestartIntegration,
+                            enabled,
+                        ));
+                    } else {
+                        rows.push(action_row(
+                            "First setup",
+                            "Review which Lotus features are enabled.",
+                            "Run setup…",
+                            SupportAction::OpenSetup,
+                            enabled,
+                        ));
                     }
                     rows.push(action_row(
                         "Reset Lotus",

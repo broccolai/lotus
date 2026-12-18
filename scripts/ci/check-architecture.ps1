@@ -26,7 +26,6 @@ $allowedLotusDependencies = [ordered]@{
     'lotus-core' = @()
     'lotus-assets' = @('lotus-ui')
     'lotus-dock' = @('lotus-core', 'lotus-media', 'lotus-ui')
-    'lotus-explorer-bridge' = @()
     'lotus-media' = @('lotus-ui')
     # Standalone native scene-capture executable; never a production feature dependency.
     'lotus-photo' = @('lotus-core', 'lotus-dock', 'lotus-search', 'lotus-switcher', 'lotus-ui', 'lotus-windows')
@@ -34,20 +33,19 @@ $allowedLotusDependencies = [ordered]@{
     'lotus-settings-protocol' = @('lotus-core')
     'lotus-settings-window' = @('lotus-settings-protocol', 'lotus-window-material')
     'lotus-window-material' = @()
-    'lotus-shell-bridge' = @()
     'lotus-switcher' = @('lotus-core', 'lotus-ui')
     'lotus-ui' = @()
     'lotus-update' = @('lotus-core')
     # Transitional adapter edges: lotus-windows currently hosts renderer and native adapters.
     'lotus-windows' = @(
-        'lotus-assets', 'lotus-core', 'lotus-dock', 'lotus-media', 'lotus-shell-bridge',
+        'lotus-assets', 'lotus-core', 'lotus-dock', 'lotus-media',
         'lotus-switcher', 'lotus-ui', 'lotus-update'
     )
 }
 
 $platformPackagePattern = '^(windows($|[-_])|minhook$|winresource$)'
 $platformPackageOwners = @(
-    'lotus-explorer-bridge', 'lotus-shell-bridge', 'lotus-window-material', 'lotus-windows'
+    'lotus-window-material', 'lotus-windows'
 )
 $workspacePackageIds = @($metadata.workspace_members)
 $workspacePackages = @($metadata.packages | Where-Object { $workspacePackageIds -contains $_.id })
@@ -88,7 +86,8 @@ foreach ($package in $workspacePackages) {
             $violations.Add("$($package.name) uses an external wildcard requirement for $($dependency.name)")
         }
 
-        $isAppBuildResource = $package.name -eq 'lotus-app' -and
+        # Both executables embed the same icon via crates/windows-resource.rs.
+        $isAppBuildResource = $package.name -in @('lotus-app', 'lotus-settings-window') -and
             $dependency.name -eq 'winresource' -and
             $dependency.kind -eq 'build'
         if ($dependency.name -match $platformPackagePattern -and

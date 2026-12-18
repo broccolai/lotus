@@ -1,11 +1,9 @@
 use lotus_core::settings::UpdateChannel;
 use lotus_settings_protocol::{Reply, UpdateAction, UpdateIssue, UpdateOutcome};
 use lotus_windows::diagnostics::record_error;
-use lotus_windows::interaction::request_exit;
 use lotus_windows::startup::StartupMode;
 use lotus_windows::update::{
-    Release, StagedUpdate, UpdateChecker, UpdateResult, UpdateStartError, UpdateStatus,
-    is_installed, launch_installer,
+    Release, UpdateChecker, UpdateResult, UpdateStartError, UpdateStatus, is_installed,
 };
 
 use super::window::SettingsWindow;
@@ -46,7 +44,7 @@ struct Offer {
 
 enum Artifact {
     Release(Release),
-    Staged(StagedUpdate),
+    Staged,
 }
 
 impl SettingsUpdates {
@@ -66,9 +64,6 @@ impl SettingsUpdates {
         };
         if let Err(issue) = self.run_action(session, channel, mode, action) {
             let _ = replies.try_send(Reply::Update(Err(issue)));
-        } else if action == UpdateAction::Install {
-            let _ = replies.try_send(Reply::Update(Ok(UpdateOutcome::Installing)));
-            request_exit(0);
         }
     }
 
@@ -117,14 +112,7 @@ impl SettingsUpdates {
                 )?;
                 self.job = Some(offer.source);
             }
-            (UpdateAction::Install, Artifact::Staged(staged)) => {
-                let launched = launch_installer(staged, mode);
-                self.discard_offer();
-                launched.map_err(|error| {
-                    record_error("settings.update_install", &error);
-                    UpdateIssue::InstallFailed
-                })?;
-            }
+            (UpdateAction::Install, _) => return Err(UpdateIssue::Unavailable),
             _ => return Err(UpdateIssue::OfferExpired),
         }
         Ok(())
@@ -164,7 +152,7 @@ impl SettingsUpdates {
                 let version = display_version(&staged.version);
                 self.offer = Some(Offer {
                     source: job,
-                    artifact: Artifact::Staged(staged),
+                    artifact: Artifact::Staged,
                 });
                 Ok(UpdateOutcome::Ready {
                     version,

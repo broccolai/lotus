@@ -300,7 +300,6 @@ pub(super) fn execute_dock_action(
                 auxiliary.activate_zone(
                     ZoneAction::Media(target),
                     owner,
-                    anchor,
                     dock_model,
                     graphics,
                 )?;
@@ -310,7 +309,6 @@ pub(super) fn execute_dock_action(
                 auxiliary.activate_zone(
                     ZoneAction::Status(kind),
                     owner,
-                    anchor,
                     dock_model,
                     graphics,
                 )?;

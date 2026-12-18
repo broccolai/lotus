@@ -11,8 +11,8 @@ pub use apps::{
     AppThumbnail, AppThumbnails,
 };
 pub use lotus_core::settings::{
-    DockZone, GeneralOptions, InterfaceFont, NotificationBadgeStyle, SearchOptions,
-    SetupOptions, StatusOptions, TaskbarOptions, UpdateChannel,
+    DockZone, GeneralOptions, InterfaceFont, SearchOptions, SetupOptions, StatusOptions,
+    TaskbarOptions, UpdateChannel,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -261,7 +261,6 @@ pub enum UpdateIssue {
 /// Which desktop services the running dock can actually provide.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum DesktopMode {
-    Explorer,
     Standalone,
     #[default]
     Preview,

@@ -43,13 +43,11 @@ impl Settings {
             }
             None => match self.page {
                 Page::General => {
-                    general::view(session.general, session.mascot, self.desktop_mode)
-                        .map(Message::General)
+                    general::view(session.general, session.mascot).map(Message::General)
                 }
                 Page::Appearance => session.draft.view(self.backdrop).map(Message::Edit),
                 Page::Taskbar => {
-                    shell_settings::taskbar(session.taskbar, self.desktop_mode)
-                        .map(Message::Taskbar)
+                    shell_settings::taskbar(session.taskbar).map(Message::Taskbar)
                 }
                 Page::Status => shell_settings::status(session.status).map(Message::Status),
                 Page::Search => shell_settings::search(session.search, self.desktop_mode)
@@ -63,19 +61,14 @@ impl Settings {
         let feedback = self
             .notice
             .map(|notice| status::Notice::new(Kind::Attention, notice).view());
-        let (label, width) = if session.requires_restart() {
-            ("Apply and restart", ActionWidth::Dialog)
-        } else {
-            ("Apply", ActionWidth::Footer)
-        };
         let actions = [
             Button::new("Revert", session.can_revert().then_some(Message::Revert))
                 .width(ActionWidth::Footer)
                 .height(ActionHeight::Large)
                 .view(),
-            Button::new(label, session.can_apply().then_some(Message::Apply))
+            Button::new("Apply", session.can_apply().then_some(Message::Apply))
                 .primary()
-                .width(width)
+                .width(ActionWidth::Footer)
                 .height(ActionHeight::Large)
                 .view(),
         ];

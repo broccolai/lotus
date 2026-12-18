@@ -16,7 +16,7 @@ use crate::platform::windows::display::{ScreenArea, nearest_display, primary_dis
 use crate::platform::windows::interaction::{OutsideClickObserver, claim_keyboard_focus};
 use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
 use crate::window::procedure::{
-    DismissRequest, SEARCH_OUTSIDE_CLICK_MESSAGE, SearchEvent, WindowClass, WindowState,
+    DismissRequest, OUTSIDE_CLICK_MESSAGE, SearchEvent, WindowClass, WindowState,
 };
 use crate::window::transient::TransientWindow;
 
@@ -127,7 +127,7 @@ impl SearchWindow {
         super::procedure::start_search_focus_timer(self.hwnd())?;
         if self.outside_click_allowed && self.outside_click.is_none() {
             self.outside_click =
-                OutsideClickObserver::start(self.hwnd(), SEARCH_OUTSIDE_CLICK_MESSAGE).ok();
+                OutsideClickObserver::start(self.hwnd(), OUTSIDE_CLICK_MESSAGE).ok();
         }
 
         self.window.show_and_focus();
@@ -168,7 +168,7 @@ impl SearchWindow {
         }
         if self.outside_click_allowed && self.outside_click.is_none() {
             self.outside_click =
-                OutsideClickObserver::start(self.hwnd(), SEARCH_OUTSIDE_CLICK_MESSAGE).ok();
+                OutsideClickObserver::start(self.hwnd(), OUTSIDE_CLICK_MESSAGE).ok();
         }
     }
 

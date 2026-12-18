@@ -73,10 +73,6 @@ impl UpdateOwner {
     pub(super) fn is_running(self) -> Result<bool, UpdateInstallError> {
         Ok(capture_owner(self.process_id)? == Some(self))
     }
-
-    pub(super) fn is_current(self) -> Result<bool, UpdateInstallError> {
-        Ok(capture_owner(std::process::id())? == Some(self))
-    }
 }
 
 struct ProcessHandle(HANDLE);

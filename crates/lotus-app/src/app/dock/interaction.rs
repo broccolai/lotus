@@ -12,7 +12,7 @@ use lotus_windows::window::{
     DockContextRequest, PointerEvent, PopupAlignment, SignedPoint,
 };
 
-use super::projection::{media_source_matches_item, popup_overlap, status_popup_center};
+use super::projection::media_source_matches_item;
 use super::{DockRuntime, NATIVE_ICON_SAMPLE_SCALE};
 use crate::app::activation;
 use crate::app::visuals::{DockAnchor, DockHitTarget, DockIcon, NativePickerWindow};
@@ -50,39 +50,28 @@ impl DockRuntime {
                 .find(|item| item.source_index == source_index)
                 .map(|item| item.bounds)?,
             DockHitTarget::Jirachi => layout.jirachi,
-            DockHitTarget::SystemStatus(kind) => layout
-                .status_items
-                .iter()
-                .find(|item| item.kind == kind)
-                .map(|item| item.hit_bounds)?,
-            DockHitTarget::Media(_) | DockHitTarget::ShowDesktop => return None,
+            DockHitTarget::SystemStatus(_)
+            | DockHitTarget::Media(_)
+            | DockHitTarget::ShowDesktop => return None,
         };
         let (anchor_x, alignment) = match (target, self.scene.anchor()) {
             (DockHitTarget::Jirachi, DockAnchor::Left) => (0, PopupAlignment::Start),
             (DockHitTarget::Jirachi, DockAnchor::Right) => {
                 (size.width(), PopupAlignment::End)
             }
-            (DockHitTarget::SystemStatus(_), _) => (
-                status_popup_center(&layout.status_items)?,
-                PopupAlignment::Center,
-            ),
             _ => (
                 bounds.left.saturating_add(bounds.width / 2),
                 PopupAlignment::Center,
             ),
         };
         let anchor_x = i32::try_from(anchor_x).ok()?;
-        let overlap = popup_overlap(self.scene.dpi());
-        let top = i32::try_from(bounds.top).ok()?;
         Some((
             target,
             SignedPoint {
                 x: screen.x.saturating_sub(client.x).saturating_add(anchor_x),
-                y: screen
-                    .y
-                    .saturating_sub(client.y)
-                    .saturating_add(top)
-                    .saturating_add(overlap),
+                y: self
+                    .status_owner
+                    .dock_popup_y(screen.y.saturating_sub(client.y), self.scene.dpi()),
             },
             alignment,
         ))

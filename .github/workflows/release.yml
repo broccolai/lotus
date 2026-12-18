@@ -41,14 +41,17 @@ jobs:
           "LOTUS_VERSION=$version" >> $env:GITHUB_ENV
       - name: build
         shell: cmd
-        run: cargo build --release --locked -p lotus-app -p lotus-settings-window -p lotus-shell-bridge -p lotus-explorer-bridge
+        run: cargo build --release --locked -p lotus-app -p lotus-settings-window
       - name: package portable build
         shell: pwsh
         run: |
           $archive = "lotus-v$env:LOTUS_VERSION-windows-x86_64.zip"
           $stage = Join-Path $env:RUNNER_TEMP "lotus"
           New-Item -ItemType Directory -Path $stage | Out-Null
-          Copy-Item target\release\lotus.exe, target\release\lotus-settings.exe, target\release\lotus_shell_bridge.dll, target\release\lotus_explorer_bridge.dll, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage
+          Copy-Item target\release\lotus.exe, target\release\lotus-settings.exe, target\release\lotus-shell.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage
+          $docs = Join-Path $stage "docs"
+          New-Item -ItemType Directory -Path $docs | Out-Null
+          Copy-Item docs\standalone-shell.md -Destination $docs
           $licenses = Join-Path $stage "licenses"
           New-Item -ItemType Directory -Path $licenses | Out-Null
           Copy-Item vendor\lotus-framework\crates\core\assets\fonts\InstrumentSans-OFL.txt -Destination $licenses

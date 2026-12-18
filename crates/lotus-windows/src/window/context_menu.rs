@@ -1,3 +1,5 @@
+mod tray_tips;
+
 use std::rc::Rc;
 
 use lotus_ui::geometry::NonZeroPhysicalSize;
@@ -12,6 +14,7 @@ type Result<T> = std::result::Result<T, NativeError>;
 
 use crate::platform::windows::backdrop;
 use crate::platform::windows::display::nearest_display_to_point;
+use crate::platform::windows::interaction::OutsideClickObserver;
 use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
 use crate::window::procedure::{
     ContextMenuEvent, DismissRequest, SignedPoint, WindowClass, WindowState,
@@ -19,6 +22,8 @@ use crate::window::procedure::{
 use crate::window::transient::TransientWindow;
 
 pub struct ContextMenuWindow {
+    tray_tips: Option<tray_tips::TrayTips>,
+    outside_click: Option<OutsideClickObserver>,
     window: TransientWindow,
     _class: Rc<WindowClass>,
 }
@@ -49,6 +54,8 @@ impl ContextMenuWindow {
         )?;
         backdrop::apply_context_menu(window.hwnd());
         Ok(Self {
+            tray_tips: None,
+            outside_click: None,
             window: TransientWindow::new(window),
             _class: class,
         })
@@ -90,6 +97,7 @@ impl ContextMenuWindow {
         preserve_input: bool,
     ) -> Result<u32> {
         if !preserve_input {
+            self.tray_tips = None;
             self.window.state().advance_interaction();
         }
         let placement = match PopupPlacement::resolve(anchor, alignment, size) {
@@ -124,11 +132,31 @@ impl ContextMenuWindow {
         Ok(placement.dpi)
     }
 
+    pub fn update_tray_tips<Asset: Clone>(
+        &mut self,
+        scene: &lotus_dock::popup::DockPopup<Asset>,
+    ) {
+        let Some(view) = scene.tray_view() else {
+            self.tray_tips = None;
+            return;
+        };
+        if self.tray_tips.as_ref().is_none_or(|tips| tips.view != view) {
+            self.tray_tips = None;
+            self.tray_tips = tray_tips::TrayTips::new(self.window.hwnd(), scene, view);
+        }
+    }
+
     pub fn show(&mut self) {
         self.window.show_and_focus();
+        // A click on the non-activating desktop does not send WA_INACTIVE.
+        self.outside_click =
+            OutsideClickObserver::start(self.window.hwnd(), crate::messages::OUTSIDE_CLICK)
+                .ok();
     }
 
     pub fn hide(&mut self) {
+        self.tray_tips = None;
+        self.outside_click = None;
         self.window.hide();
     }
 
@@ -162,7 +190,13 @@ impl PopupPlacement {
         alignment: PopupAlignment,
         size: NonZeroPhysicalSize,
     ) -> Result<Self> {
-        let display = nearest_display_to_point(anchor.x, anchor.y)?;
+        // A right-aligned anchor is the exclusive end of the source rectangle.
+        let monitor_x = if matches!(alignment, PopupAlignment::End) {
+            anchor.x.saturating_sub(1)
+        } else {
+            anchor.x
+        };
+        let display = nearest_display_to_point(monitor_x, anchor.y)?;
         let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
         let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
         let preferred_x = match alignment {

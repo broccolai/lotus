@@ -43,7 +43,7 @@ impl<Asset: Clone> DockPopup<Asset> {
                 color: theme.text,
             });
         }
-        let icon_size = self.scale.physical(20);
+        let icon_size = self.scale.physical(super::ICON_DIP);
         let fallback_size = self.scale.physical(42);
         for entry in &self.entries() {
             self.present_entry(
@@ -69,11 +69,32 @@ impl<Asset: Clone> DockPopup<Asset> {
         let theme = self.theme();
         let bounds = presentation_rect(entry.bounds);
         let radius = self.scale_f32(theme.radii.control);
+        let tray = matches!(entry.action, super::PopupAction::Tray { .. });
         if entry.highlighted {
+            let mut bounds = bounds;
+            if tray {
+                let inset = self.scale_f32(2.0);
+                bounds.left += inset;
+                bounds.right -= inset;
+                bounds.top += inset;
+                bounds.bottom -= inset;
+                if self.selected.index().is_some() {
+                    presentation.push(PresentationPrimitive::StrokeRoundedRect {
+                        bounds,
+                        radius,
+                        width: self.scale_f32(1.5),
+                        color: theme.text_muted,
+                    });
+                }
+            }
             presentation.push(PresentationPrimitive::FillRoundedRect {
                 bounds,
                 radius,
-                color: theme.control_hover,
+                color: if tray {
+                    theme.text.with_alpha(0.10)
+                } else {
+                    theme.control_hover
+                },
             });
         }
         if entry.active {
@@ -102,7 +123,9 @@ impl<Asset: Clone> DockPopup<Asset> {
             sampling: ImageSampling::Smooth,
             radius: 0.0,
         });
-        self.present_label(presentation, entry);
+        if !tray {
+            self.present_label(presentation, entry);
+        }
         self.present_close(presentation, entry, icon_size, asset_for);
     }
 
@@ -216,7 +239,15 @@ impl<Asset: Clone> DockPopup<Asset> {
 }
 
 fn popup_icon_bounds<Asset>(entry: &PopupEntry<Asset>, size: u32) -> PresentationRect {
-    if let Some(preview) = entry.preview {
+    if let super::PopupAction::Tray { origin, .. } = &entry.action {
+        // Draw at the exact physical origin delivered to the tray client.
+        PresentationRect::new(
+            as_f32(origin.x),
+            as_f32(origin.y),
+            as_f32(origin.x + size),
+            as_f32(origin.y + size),
+        )
+    } else if let Some(preview) = entry.preview {
         centered_rect(preview, size)
     } else if entry.label.is_empty() {
         centered_rect(entry.bounds, size)

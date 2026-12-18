@@ -1403,14 +1403,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lotus-explorer-bridge"
-version = "1.3.0"
-dependencies = [
- "minhook",
- "windows",
-]
-
-[[package]]
 name = "lotus-framework-core"
 version = "0.1.0"
 
@@ -1497,14 +1489,7 @@ dependencies = [
  "lotus-framework-ui",
  "lotus-settings-protocol",
  "lotus-window-material",
-]
-
-[[package]]
-name = "lotus-shell-bridge"
-version = "1.3.0"
-dependencies = [
- "minhook",
- "windows",
+ "winresource",
 ]
 
 [[package]]
@@ -1556,11 +1541,11 @@ dependencies = [
  "lotus-framework-storage",
  "lotus-framework-update",
  "lotus-media",
- "lotus-shell-bridge",
  "lotus-switcher",
  "lotus-ui",
  "lotus-update",
  "resvg 0.48.1",
+ "roxmltree 0.21.1",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -1644,16 +1629,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "minhook"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "455e088cb1600ffa5f1524c9702c9eeb0ba3604e0f4932efa165b99973272a8d"
-dependencies = [
- "cc",
- "tracing",
 ]
 
 [[package]]
@@ -2991,7 +2966,6 @@ version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
- "log",
  "pin-project-lite",
  "tracing-attributes",
  "tracing-core",

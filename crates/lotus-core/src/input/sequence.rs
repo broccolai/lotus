@@ -90,10 +90,17 @@ impl PressedKeys {
         self.is_down(key::LEFT_ALT) || self.is_down(key::RIGHT_ALT)
     }
 
-    /// True only for a new single-key chord with one Windows key.
-    pub fn windows_chord(self, event: KeyEvent) -> bool {
+    /// Match a fresh key with exactly one Windows key and the requested modifiers.
+    pub fn windows_chord(mut self, event: KeyEvent, shift: bool) -> bool {
         if event.transition != Transition::Down || self.is_down(event.key) {
             return false;
+        }
+        if shift {
+            if self.shift_mask() == 0 {
+                return false;
+            }
+            self.set(key::LEFT_SHIFT, false);
+            self.set(key::RIGHT_SHIFT, false);
         }
         self.is_down(key::LEFT_WINDOWS) != self.is_down(key::RIGHT_WINDOWS)
             && !self.any_non_windows_down()

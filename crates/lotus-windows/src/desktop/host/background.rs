@@ -33,6 +33,8 @@ pub enum Action {
     TaskManager,
     Restart,
     RestartSettings(u32),
+    Material(bool),
+    MaterialReady(u32),
     Return,
     SignOut,
 }
@@ -70,6 +72,9 @@ impl DesktopHost {
             unsafe { NativeWindow::create(instance, CLASS, spec, Box::default())? };
         let host = Self { window, rehearsal };
         host.place()?;
+        if !rehearsal {
+            register_desktop(host.window.hwnd());
+        }
 
         if unsafe { SetTimer(Some(host.window.hwnd()), 1, 1000, None) } == 0 {
             return Err(Error::from_thread().into());
@@ -113,6 +118,14 @@ impl DesktopHost {
                         ));
                     }
                     RETURN => return Ok(Action::Return),
+                    super::MATERIAL if !self.rehearsal => {
+                        return Ok(Action::Material(message.parameter() == 1));
+                    }
+                    super::MATERIAL_READY if !self.rehearsal => {
+                        return Ok(Action::MaterialReady(
+                            u32::try_from(message.parameter()).unwrap_or_default(),
+                        ));
+                    }
                     super::menu::SELECT => {
                         if let Some(action) = super::menu::action(
                             i32::try_from(message.parameter()).unwrap_or_default(),
@@ -172,9 +185,41 @@ impl DesktopHost {
                 None,
             );
             let _ = DestroyMenu(menu);
+            if choice.0 == super::menu::SIGN_OUT && !self.rehearsal {
+                crate::desktop::confirm_sign_out(self.window.handle());
+                return None;
+            }
             super::menu::action(choice.0)
         }
     }
+}
+
+// The registration belongs to this HWND and is released when the supervisor
+// destroys it. Never clear somebody else's registration during recovery.
+fn register_desktop(window: HWND) {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::UI::WindowsAndMessaging::GetShellWindow;
+    use windows::core::{BOOL, s, w};
+    type Register = unsafe extern "system" fn(HWND) -> BOOL;
+    let registered = unsafe {
+        GetModuleHandleW(w!("user32.dll"))
+            .ok()
+            .and_then(|module| GetProcAddress(module, s!("SetShellWindow")))
+            .is_some_and(|procedure| {
+                let register: Register = std::mem::transmute(procedure);
+                GetShellWindow().is_invalid()
+                    && register(window).as_bool()
+                    && GetShellWindow() == window
+            })
+    };
+    crate::diagnostics::record_diagnostic(
+        "shell.desktop",
+        if registered {
+            "Desktop registration confirmed"
+        } else {
+            "Desktop registration unavailable"
+        },
+    );
 }
 
 unsafe extern "system" fn procedure(

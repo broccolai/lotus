@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use lotus_settings_protocol::{Reply, SupportAction, SupportOutcome};
-use lotus_windows::{WindowHandle, startup as startup_registration};
+use lotus_windows::WindowHandle;
 
 use super::settings_commit::restart_current_process;
 use super::settings_events::SettingsEventContext;
@@ -113,10 +113,7 @@ fn support(
     context: &mut SettingsEventContext<'_>,
 ) -> Option<SupportOutcome> {
     if context.startup_mode == lotus_windows::startup::StartupMode::StandaloneShell
-        && matches!(
-            action,
-            SupportAction::OpenSetup | SupportAction::RestartIntegration
-        )
+        && action == SupportAction::OpenSetup
     {
         return Some(SupportOutcome::Unavailable);
     }
@@ -188,14 +185,6 @@ pub(super) fn complete_reset_lotus(
         "settings.reset_persisted",
         &format!("backup_path={}", reset.backup_path.display()),
     );
-    if context.startup_registration_allowed
-        && let Err(error) = startup_registration::sync(reset.settings.start_with_windows)
-    {
-        lotus_windows::diagnostics::record_error(
-            "settings.reset_startup_sync_failed",
-            &error,
-        );
-    }
     let outcome = finish_reset(context);
     let _ = replies.try_send(Reply::Support(outcome));
 }

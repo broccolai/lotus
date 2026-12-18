@@ -102,7 +102,9 @@ impl SystemLifecycleObserver {
         parameter: usize,
     ) -> Option<SystemLifecycleEvent> {
         match message {
-            WM_DISPLAYCHANGE => Some(SystemLifecycleEvent::DisplayChanged),
+            WM_DISPLAYCHANGE | crate::messages::DISPLAY_REFRESH => {
+                Some(SystemLifecycleEvent::DisplayChanged)
+            }
             WM_DPICHANGED => Some(SystemLifecycleEvent::DpiChanged),
             WM_SETTINGCHANGE if parameter == SPI_SETWORKAREA.0 as usize => {
                 Some(SystemLifecycleEvent::WorkAreaChanged)

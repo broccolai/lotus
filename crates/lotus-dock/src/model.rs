@@ -36,19 +36,12 @@ pub fn source_index_for_identity(items: &[DockItem], identity: &str) -> Option<u
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SettingsImpact {
     pub changed: bool,
-    pub restart_required: bool,
 }
 
 impl SettingsImpact {
     pub fn between(previous: &DockSettings, current: &DockSettings) -> Self {
         Self {
             changed: previous != current,
-            restart_required: previous
-                .general_options()
-                .requires_restart_to(current.general_options())
-                || previous
-                    .taskbar_options()
-                    .requires_restart_to(current.taskbar_options()),
         }
     }
 }

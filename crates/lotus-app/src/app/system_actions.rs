@@ -1,10 +1,7 @@
 use lotus_windows::WindowHandle;
-use lotus_windows::activation::launch_target;
+use lotus_windows::activation::{launch_target, request_screen_clip};
 use lotus_windows::dialog::{confirm_restart, confirm_shutdown, show_error};
 use lotus_windows::interaction::request_exit;
-use lotus_windows::window::SignedPoint;
-
-use crate::app::visuals::SystemStatusKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SystemAction {
@@ -12,20 +9,15 @@ pub(super) enum SystemAction {
     TaskManager,
     OpenVolumeMixer,
     ShowDesktop,
+    Snip,
     LockComputer,
-    RestartComputer {
-        confirmation: Confirmation,
-    },
-    ShutDownComputer {
-        confirmation: Confirmation,
-    },
+    SignOut,
+    RestartComputer { confirmation: Confirmation },
+    ShutDownComputer { confirmation: Confirmation },
     QuitLotus,
     OpenNetworkSettings,
     OpenTimeSettings,
-    ActivateStatus {
-        kind: SystemStatusKind,
-        anchor: Option<SignedPoint>,
-    },
+    ToggleAdvancedColor,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,6 +36,12 @@ pub(super) fn execute_system_action(
     owner: WindowHandle,
 ) -> SystemActionOutcome {
     match action {
+        SystemAction::Snip => {
+            if let Err(error) = request_screen_clip() {
+                super::shell_launch::report_failure("screen snipping", &error);
+            }
+            SystemActionOutcome::default()
+        }
         SystemAction::OpenFiles => {
             run_launch(owner, "open your home folder", "%USERPROFILE%", None)
         }
@@ -53,11 +51,18 @@ pub(super) fn execute_system_action(
             r"%SystemRoot%\System32\Taskmgr.exe",
             None,
         ),
-        SystemAction::OpenVolumeMixer => {
-            run_launch(owner, "open the Windows volume mixer", "sndvol.exe", None)
-        }
+        SystemAction::OpenVolumeMixer => run_launch(
+            owner,
+            "open the Windows volume mixer",
+            r"%SystemRoot%\System32\sndvol.exe",
+            None,
+        ),
         SystemAction::ShowDesktop => {
             show_result(owner, lotus_windows::desktop::toggle(), "show the desktop")
+        }
+        SystemAction::SignOut => {
+            lotus_windows::desktop::confirm_sign_out(owner);
+            SystemActionOutcome::default()
         }
         SystemAction::LockComputer => {
             show_result(owner, lotus_windows::desktop::lock(), "lock Windows")
@@ -78,83 +83,28 @@ pub(super) fn execute_system_action(
             request_exit(0);
             SystemActionOutcome::default()
         }
-        SystemAction::OpenNetworkSettings => {
-            run_launch(owner, "open network settings", "ms-settings:network", None)
-        }
+        SystemAction::OpenNetworkSettings => run_launch(
+            owner,
+            "open network settings",
+            r"%SystemRoot%\System32\control.exe",
+            Some("ncpa.cpl"),
+        ),
         SystemAction::OpenTimeSettings => run_launch(
             owner,
             "open date and time settings",
-            "ms-settings:dateandtime",
-            None,
+            r"%SystemRoot%\System32\rundll32.exe",
+            Some("shell32.dll,Control_RunDLL timedate.cpl"),
         ),
-        SystemAction::ActivateStatus { kind, anchor } => {
-            execute_status(kind, anchor, owner)
-        }
-    }
-}
-
-fn execute_status(
-    kind: SystemStatusKind,
-    anchor: Option<SignedPoint>,
-    owner: WindowHandle,
-) -> SystemActionOutcome {
-    let result = match kind {
-        SystemStatusKind::Volume => native_panel_or_fallback(
-            anchor.map_or_else(
-                || lotus_windows::tray::open_quick_settings(owner),
-                |point| lotus_windows::tray::open_quick_settings_at(owner, point.x),
-            ),
-            "sndvol.exe",
-        ),
-        SystemStatusKind::AdvancedColor => {
-            return match lotus_windows::advanced_color::toggle(owner) {
+        SystemAction::ToggleAdvancedColor => {
+            match lotus_windows::advanced_color::toggle(owner) {
                 Ok(_) => SystemActionOutcome {
                     advanced_color_changed: true,
                 },
                 Err(error) => {
-                    show_error(
-                        owner,
-                        "Lotus",
-                        &format!("Lotus could not open that system control.\n\n{error}"),
-                    );
-                    SystemActionOutcome::default()
+                    show_result::<(), _>(owner, Err(error), "open that system control")
                 }
-            };
+            }
         }
-        SystemStatusKind::Network => native_panel_or_fallback(
-            anchor.map_or_else(
-                || lotus_windows::tray::open_quick_settings(owner),
-                |point| lotus_windows::tray::open_quick_settings_at(owner, point.x),
-            ),
-            "ms-settings:network",
-        ),
-        SystemStatusKind::BackgroundApps => anchor
-            .map_or_else(
-                || lotus_windows::tray::open_overflow(owner),
-                |point| lotus_windows::tray::open_overflow_at(owner, point.x),
-            )
-            .map_err(|error| error.to_string()),
-        SystemStatusKind::DateTime => native_panel_or_fallback(
-            anchor.map_or_else(
-                || lotus_windows::tray::open_calendar(owner),
-                |point| lotus_windows::tray::open_calendar_at(owner, point.x),
-            ),
-            "ms-settings:dateandtime",
-        ),
-    };
-    show_result(owner, result, "open that system control")
-}
-
-fn native_panel_or_fallback(
-    native: Result<bool, lotus_windows::tray::TrayError>,
-    fallback: &str,
-) -> Result<(), String> {
-    match native {
-        Ok(true) => Ok(()),
-        Ok(false) => launch_target(fallback, None)
-            .map(|_| ())
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.to_string()),
     }
 }
 

@@ -5,33 +5,27 @@ use lotus_windows::update::is_update_wake;
 
 use super::MessageLoop;
 use super::timing::MessageTiming;
+use crate::app::AppError;
 use crate::app::runtime::present_dock_change;
-use crate::app::{AppError, RuntimeServices};
 
 #[derive(Clone, Copy)]
 pub(super) struct WakeEvents {
     search_catalog: bool,
     update: bool,
     media: bool,
-    badges: bool,
     icon_hydration: bool,
 }
 
 impl WakeEvents {
     pub(super) const fn any(self) -> bool {
-        self.search_catalog
-            || self.update
-            || self.media
-            || self.badges
-            || self.icon_hydration
+        self.search_catalog || self.update || self.media || self.icon_hydration
     }
 
-    pub(super) fn from_message(runtime: &RuntimeServices<'_>, message: u32) -> Self {
+    pub(super) fn from_message(message: u32) -> Self {
         Self {
             search_catalog: is_search_catalog_wake(message),
             update: is_update_wake(message),
             media: is_media_wake(message),
-            badges: runtime.badges.is_wake(message),
             icon_hydration: is_icon_hydration_wake(message),
         }
     }
@@ -49,13 +43,6 @@ impl MessageLoop<'_, '_> {
         let mut presented_size = self.dock_model.scene().desired_size();
         if wakes.update {
             self.auxiliary.drain_update_results();
-        }
-        if wakes.badges
-            && let Some(snapshot) = self.runtime.badges.snapshot()
-        {
-            self.dock_model.set_notifications(snapshot);
-            self.render_dock();
-            changed = true;
         }
         if wakes.media && self.auxiliary.drain_media(self.dock_model) {
             present_dock_change(

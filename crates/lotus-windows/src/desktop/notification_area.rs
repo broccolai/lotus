@@ -1,4 +1,5 @@
 //! Desktop-local compatibility endpoint for applications using `Shell_NotifyIcon`.
+mod minimize;
 mod registry;
 mod wire;
 
@@ -27,7 +28,11 @@ use crate::platform::windows::native_window::{
 };
 use crate::window::SignedPoint;
 
-pub struct NotificationArea(NativeWindow<RefCell<Registry>>);
+pub struct NotificationArea {
+    // Release task-list ownership before destroying its receiver.
+    minimize: Option<minimize::Lease>,
+    window: NativeWindow<RefCell<Registry>>,
+}
 
 pub struct Item {
     pub token: u64,
@@ -67,11 +72,32 @@ impl NotificationArea {
             )
         }?;
         announce_receiver();
-        Ok(Self(window))
+        Ok(Self {
+            minimize: minimize::Lease::acquire(window.hwnd()),
+            window,
+        })
+    }
+
+    pub fn sync_buttons(
+        &self,
+        dock: crate::WindowHandle,
+        revision: u64,
+        slots: impl FnOnce() -> Vec<(
+            lotus_core::window::TrackedWindowKey,
+            lotus_dock::scene::PixelRect,
+        )>,
+    ) {
+        if self.minimize.is_some() {
+            self.window
+                .state()
+                .borrow_mut()
+                .buttons
+                .update(dock, revision, slots);
+        }
     }
 
     pub fn items(&self) -> Vec<Item> {
-        self.0.state().borrow_mut().items()
+        self.window.state().borrow_mut().items()
     }
 
     pub fn activate(
@@ -81,24 +107,26 @@ impl NotificationArea {
         popup: crate::WindowHandle,
         origin: PhysicalUnsignedPoint,
     ) {
-        self.0
+        self.window
             .state()
             .borrow()
             .activate(token, gesture, popup, origin);
     }
 
-    pub fn dock_anchor(owner: crate::WindowHandle) -> SignedPoint {
+    pub fn dock_anchor(owner: crate::WindowHandle) -> Result<SignedPoint, NativeError> {
+        use windows::Win32::UI::HiDpi::GetDpiForWindow;
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
         let mut bounds = windows::Win32::Foundation::RECT::default();
-        let _ = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::GetWindowRect(
-                owner.raw(),
-                &raw mut bounds,
-            )
+        // The triggering dock owns the HWND. Both calls borrow it synchronously.
+        let dpi = unsafe {
+            GetWindowRect(owner.raw(), &raw mut bounds)?;
+            GetDpiForWindow(owner.raw())
         };
-        SignedPoint {
-            x: bounds.left.midpoint(bounds.right),
-            y: bounds.top,
-        }
+        Ok(SignedPoint {
+            x: bounds.right,
+            y: owner.dock_popup_y(bounds.top, dpi),
+        })
     }
 }
 
@@ -202,6 +230,15 @@ unsafe extern "system" fn receive(
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         }
         WM_CLOSE => return LRESULT(0),
+        message if minimize::Targets::requested(message, w) => {
+            let address = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+            let state = std::ptr::with_exposed_provenance::<RefCell<Registry>>(
+                address.cast_unsigned(),
+            );
+            let answered = unsafe { state.as_ref() }
+                .and_then(|state| state.try_borrow().ok()?.buttons.reply(l));
+            return LRESULT(isize::from(answered.is_some()));
+        }
         WM_COPYDATA if l.0 != 0 => {
             let address = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
             let state = std::ptr::with_exposed_provenance::<RefCell<Registry>>(

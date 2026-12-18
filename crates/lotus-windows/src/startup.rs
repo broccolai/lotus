@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use thiserror::Error;
 use windows::Win32::Foundation::{
@@ -12,103 +12,7 @@ use windows::core::HRESULT;
 
 use crate::NativeError;
 
-const VALUE_NAME: &str = "Lotus";
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RESTART_WAIT_MILLISECONDS: u32 = 5_000;
-
-#[derive(Debug, Error)]
-pub enum StartupRegistrationError {
-    #[error("Lotus could not locate its executable for Windows startup: {0}")]
-    CurrentExecutable(#[from] std::io::Error),
-    #[error(
-        "Lotus executable `{path}` is not a verified installation and will not register for Windows startup"
-    )]
-    TransientExecutable { path: PathBuf },
-    #[error("Windows could not update the Lotus startup entry: {0}")]
-    Registry(String),
-}
-
-impl From<windows_result::Error> for StartupRegistrationError {
-    fn from(error: windows_result::Error) -> Self {
-        Self::Registry(error.to_string())
-    }
-}
-
-pub fn sync(enabled: bool) -> Result<(), StartupRegistrationError> {
-    if enabled {
-        let executable = match stable_startup_executable() {
-            Ok(executable) => executable,
-            Err(error @ StartupRegistrationError::TransientExecutable { .. }) => {
-                remove_transient_startup_registration()?;
-                return Err(error);
-            }
-            Err(error) => return Err(error),
-        };
-        let key = windows_registry::CURRENT_USER.create(RUN_KEY)?;
-        key.set_string(VALUE_NAME, startup_command(&executable))?;
-    } else {
-        let key = windows_registry::CURRENT_USER.create(RUN_KEY)?;
-        if let Err(error) = key.remove_value(VALUE_NAME) {
-            const ERROR_FILE_NOT_FOUND: u32 = 2;
-            if error.code() != HRESULT::from_win32(ERROR_FILE_NOT_FOUND) {
-                return Err(error.into());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn stable_startup_executable() -> Result<PathBuf, StartupRegistrationError> {
-    let current = std::env::current_exe()?;
-    if crate::update::is_installer_managed_path(&current) {
-        return Ok(current);
-    }
-
-    if let Some(installed) = crate::update::installer_executable_from_metadata() {
-        return Ok(installed);
-    }
-
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        let installed = PathBuf::from(local_app_data)
-            .join("Programs")
-            .join("Lotus")
-            .join("lotus.exe");
-        if crate::update::is_installer_managed_path(&installed) {
-            return Ok(installed);
-        }
-    }
-
-    Err(StartupRegistrationError::TransientExecutable { path: current })
-}
-
-fn remove_transient_startup_registration() -> Result<(), StartupRegistrationError> {
-    let Ok(key) = windows_registry::CURRENT_USER.open(RUN_KEY) else {
-        return Ok(());
-    };
-    if registered_startup_executable_from(&key)
-        .is_some_and(|path| !crate::update::is_installer_managed_path(&path))
-    {
-        key.remove_value(VALUE_NAME)?;
-    }
-    Ok(())
-}
-
-fn registered_startup_executable_from(key: &windows_registry::Key) -> Option<PathBuf> {
-    let command = key.get_string(VALUE_NAME).ok()?;
-    let command = command.trim();
-    let path = command
-        .strip_prefix('"')
-        .and_then(|command| command.strip_suffix('"'))
-        .unwrap_or(command);
-    let path = PathBuf::from(path);
-    path.file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("lotus.exe"))
-        .then_some(path)
-}
-
-fn startup_command(executable: &Path) -> String {
-    format!(r#""{}""#, executable.display())
-}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum StartupMode {
@@ -120,24 +24,12 @@ pub enum StartupMode {
 }
 
 impl StartupMode {
-    pub const fn is_development(self) -> bool {
-        matches!(self, Self::Development)
-    }
-
     pub const fn allows_shell_integration(self) -> bool {
         !matches!(self, Self::Preview)
     }
 
-    pub const fn allows_startup_registration(self) -> bool {
-        matches!(self, Self::Standard) && !cfg!(debug_assertions)
-    }
-
     pub const fn allows_update_operations(self) -> bool {
-        matches!(self, Self::Standard) && !cfg!(debug_assertions)
-    }
-
-    pub const fn uses_isolated_settings(self) -> bool {
-        matches!(self, Self::Preview | Self::StandaloneShell)
+        false
     }
 
     pub const fn restart_argument(self) -> &'static str {

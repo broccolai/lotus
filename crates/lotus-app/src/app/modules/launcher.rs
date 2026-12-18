@@ -145,11 +145,7 @@ impl ModuleHost {
             LauncherSubmission::Application(entry) => {
                 let name = entry.name.clone();
                 if let Err(error) = crate::app::shell_launch::launch_search(entry) {
-                    show_error(
-                        dock.handle(),
-                        "Lotus Search",
-                        &format!("Lotus could not open {name}.\n\n{error}"),
-                    );
+                    crate::app::shell_launch::report_failure(&name, &error);
                 }
             }
         }
@@ -174,8 +170,7 @@ impl ModuleHost {
             CommandId::OpenNotificationArea => {
                 self.activate_status(
                     crate::app::visuals::SystemStatusKind::BackgroundApps,
-                    dock.handle(),
-                    None,
+                    self.status.status_owner().unwrap_or_else(|| dock.handle()),
                     graphics,
                 )?;
                 return Ok(());
@@ -184,6 +179,7 @@ impl ModuleHost {
                 self.toggle_desktop(dock.handle());
                 return Ok(());
             }
+            CommandId::SignOut => SystemAction::SignOut,
             CommandId::LockComputer => SystemAction::LockComputer,
             CommandId::RestartComputer => SystemAction::RestartComputer {
                 confirmation: Confirmation::Required,

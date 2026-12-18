@@ -1,21 +1,6 @@
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetClassNameW};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW};
 use windows::core::{PCWSTR, w};
-
-/// Exact shell taskbar classes shared by discovery and visibility policy.
-pub(crate) fn is_taskbar_window(hwnd: HWND) -> bool {
-    let mut class_name = [0u16; 32];
-    // SAFETY: `class_name` is writable for the duration of this synchronous query.
-    let length = unsafe { GetClassNameW(hwnd, &mut class_name) };
-    let Ok(length) = usize::try_from(length) else {
-        return false;
-    };
-
-    matches!(
-        String::from_utf16_lossy(&class_name[..length]).as_str(),
-        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-    )
-}
 
 pub(crate) fn taskbar_windows() -> Vec<HWND> {
     let mut windows = Vec::new();

@@ -1,6 +1,5 @@
 mod activation;
 mod applications;
-mod badges;
 mod context_menu;
 mod dock;
 mod icon_override;
@@ -42,7 +41,6 @@ impl PresentationSurface {
 use std::time::{Duration, Instant};
 
 use applications::ApplicationServices;
-use badges::NotificationBadges;
 use dock::DockRuntime;
 use lotus_core::settings::{DockSettings, SettingsDecodeError, SettingsStoreError};
 use lotus_windows::dpi::enable_per_monitor_v2;
@@ -58,6 +56,16 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AppError {
+    #[error(
+        "Start Lotus through lotus-shell.exe. For a rehearsal, use lotus-shell.exe --rehearse."
+    )]
+    SupervisorRequired,
+    #[error("Lotus is already running or undergoing maintenance.")]
+    ShellMaintenance,
+    #[error(
+        "Automatic updates are unavailable. Run Lotus Setup manually while Lotus is stopped."
+    )]
+    LegacyUpdateHandoff,
     #[error(
         "The standalone experiment requires a test session without a desktop shell. The current desktop was left untouched."
     )]
@@ -142,7 +150,6 @@ enum Session {
     Setup,
     Preview,
     Standalone,
-    Desktop,
 }
 
 impl Session {
@@ -151,15 +158,13 @@ impl Session {
             Self::Standalone
         } else if onboarding_required {
             Self::Setup
-        } else if mode.allows_shell_integration() {
-            Self::Desktop
         } else {
             Self::Preview
         }
     }
 
     const fn integrates_shell(self) -> bool {
-        matches!(self, Self::Desktop | Self::Standalone)
+        matches!(self, Self::Standalone)
     }
 
     fn auto_hide(self, settings: &DockSettings) -> bool {
@@ -170,10 +175,8 @@ impl Session {
 struct RuntimeServices<'a> {
     settings_persistence: SettingsPersistence,
     post_install_health: Option<lotus_windows::update::PostInstallHealthCheck>,
-    badges: NotificationBadges,
     session: Session,
     startup_mode: StartupMode,
-    startup_registration_allowed: bool,
     integration: &'a mut integration::IntegrationRecovery,
 }
 
@@ -192,7 +195,6 @@ struct StartupPhases {
     graphics_window: Duration,
     initial_window_tracking: Duration,
     dock_model: Duration,
-    badge_worker_dispatch: Duration,
     auxiliary_windows: Duration,
     shell_integration_placement: Duration,
 }
@@ -207,7 +209,6 @@ impl StartupPhases {
             graphics_window: Duration::ZERO,
             initial_window_tracking: Duration::ZERO,
             dock_model: Duration::ZERO,
-            badge_worker_dispatch: Duration::ZERO,
             auxiliary_windows: Duration::ZERO,
             shell_integration_placement: Duration::ZERO,
         }
@@ -223,12 +224,11 @@ impl StartupPhases {
         lotus_windows::diagnostics::record_diagnostic(
             "startup.cold_boot",
             &format!(
-                "settings_ms={} graphics_window_ms={} initial_window_tracking_ms={} dock_model_ms={} badge_worker_dispatch_ms={} auxiliary_windows_ms={} shell_integration_placement_ms={} first_frame_ms={} total_ms={}",
+                "settings_ms={} graphics_window_ms={} initial_window_tracking_ms={} dock_model_ms={} auxiliary_windows_ms={} shell_integration_placement_ms={} first_frame_ms={} total_ms={}",
                 self.settings.as_millis(),
                 self.graphics_window.as_millis(),
                 self.initial_window_tracking.as_millis(),
                 self.dock_model.as_millis(),
-                self.badge_worker_dispatch.as_millis(),
                 self.auxiliary_windows.as_millis(),
                 self.shell_integration_placement.as_millis(),
                 first_frame.as_millis(),
@@ -248,7 +248,7 @@ pub fn run() -> Result<(), AppError> {
         mode: startup_mode,
         session,
         open_settings,
-        startup_registration_allowed,
+        diagnostic_lease: _diagnostic_lease,
         settings,
         store: settings_store,
         post_install_health,
@@ -281,8 +281,6 @@ pub fn run() -> Result<(), AppError> {
     )?;
     startup_phases.dock_model = startup_phases.complete();
 
-    let badges = NotificationBadges::new(session, dock_model.settings());
-    startup_phases.badge_worker_dispatch = startup_phases.complete();
     let mut auxiliary = ModuleHost::create(
         primary_dock.window(),
         &mut dock_model,
@@ -332,10 +330,8 @@ pub fn run() -> Result<(), AppError> {
     let mut runtime = RuntimeServices {
         settings_persistence,
         post_install_health,
-        badges,
         session,
         startup_mode,
-        startup_registration_allowed,
         integration: &mut integration,
     };
     let result = run_message_loop(
