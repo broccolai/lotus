@@ -7,6 +7,8 @@ use lotus_windows::interaction::request_exit;
 pub(super) enum SystemAction {
     OpenFiles,
     TaskManager,
+    OpenQuickSettings,
+    OpenAvailableNetworks,
     OpenVolumeMixer,
     ShowDesktop,
     Snip,
@@ -49,6 +51,15 @@ pub(super) fn execute_system_action(
             owner,
             "open Task Manager",
             r"%SystemRoot%\System32\Taskmgr.exe",
+            None,
+        ),
+        SystemAction::OpenQuickSettings => {
+            run_launch(owner, "open Quick Settings", "ms-controlcenter:", None)
+        }
+        SystemAction::OpenAvailableNetworks => run_launch(
+            owner,
+            "show available networks",
+            "ms-availablenetworks:",
             None,
         ),
         SystemAction::OpenVolumeMixer => run_launch(

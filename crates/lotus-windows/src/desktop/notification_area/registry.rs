@@ -1,6 +1,11 @@
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use lotus_dock::popup::TrayGesture;
-use lotus_ui::geometry::PhysicalUnsignedPoint;
+use lotus_ui::geometry::{DpiScale, PhysicalUnsignedPoint};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
     NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIN_SELECT,
     NOTIFYICON_VERSION, NOTIFYICON_VERSION_4,
@@ -17,11 +22,47 @@ use crate::native_icon::raster::{OwnedIcon, copy_icon, rasterize_icon};
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 const MAX_REGISTRATIONS: usize = 256;
 
+// Popup actions can outlive a receiver. Never reuse its row tokens when a
+// replacement receiver starts in the same process.
+fn next_token() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Default)]
 pub(super) struct Registry {
-    pub(super) buttons: super::minimize::Targets,
     entries: Vec<Registration>,
-    next_token: u64,
+    anchor: Cell<Option<Anchor>>,
+}
+
+#[derive(Clone, Copy)]
+struct Anchor {
+    token: u64,
+    origin: POINT,
+    edge: u32,
+}
+
+impl Anchor {
+    fn from_popup(token: u64, popup: HWND, origin: PhysicalUnsignedPoint) -> Option<Self> {
+        let mut point = POINT {
+            x: i32::try_from(origin.x).ok()?,
+            y: i32::try_from(origin.y).ok()?,
+        };
+        if !unsafe { ClientToScreen(popup, &raw mut point) }.as_bool() {
+            return None;
+        }
+        let scale = DpiScale::new(unsafe { GetDpiForWindow(popup) })?;
+        Some(Self {
+            token,
+            origin: point,
+            // Matches ICON_DIP in lotus_dock::popup.
+            edge: scale.physical(20),
+        })
+    }
+}
+
+fn pack_point(point: POINT) -> u32 {
+    (point.x.cast_unsigned() & 0xffff) | (point.y.cast_unsigned() << 16)
 }
 
 struct Registration {
@@ -36,11 +77,16 @@ struct Registration {
     hidden: bool,
     title: String,
     icon: Option<OwnedIcon>,
-    anchor: std::cell::Cell<Option<(POINT, u32)>>,
 }
 
 impl Registry {
+    pub(super) fn invalidate_geometry(&self) {
+        self.anchor.set(None);
+    }
+
     pub(super) fn items(&mut self) -> Vec<Item> {
+        // A new popup can have a different owner, monitor, grid or scroll offset.
+        self.invalidate_geometry();
         self.entries.retain(Registration::live);
         self.entries
             .iter()
@@ -63,53 +109,51 @@ impl Registry {
         popup: crate::WindowHandle,
         origin: PhysicalUnsignedPoint,
     ) {
-        if let Some(entry) = self
+        let Some(entry) = self
             .entries
             .iter()
             .find(|item| item.token == token && !item.hidden && item.live())
-        {
-            let mut point = POINT {
-                x: i32::try_from(origin.x).unwrap_or_default(),
-                y: i32::try_from(origin.y).unwrap_or_default(),
-            };
-            if unsafe {
-                windows::Win32::Graphics::Gdi::ClientToScreen(popup.raw(), &raw mut point)
-            }
-            .as_bool()
-            {
-                // Preserve the drawn icon, not the mouse location. The popup closes
-                // before the app can query its geometry on its own message loop.
-                let dpi =
-                    unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(popup.raw()) };
-                let edge = (20 * dpi + 48) / 96;
-                entry.anchor.set(Some((point, edge)));
-            }
-            if matches!(gesture, TrayGesture::Click | TrayGesture::RightClick) {
+        else {
+            return;
+        };
+        // The popup closes before the client can query its rectangle. Keep the
+        // actual drawn origin separate from the pointer used for mouse events.
+        let anchor = Anchor::from_popup(token, popup.raw(), origin);
+        self.anchor.set(anchor);
+        let point = match gesture {
+            TrayGesture::Click | TrayGesture::RightClick => {
                 let mut cursor = POINT::default();
-                if unsafe { GetCursorPos(&raw mut cursor) }.is_ok() {
-                    point = cursor;
-                }
+                unsafe { GetCursorPos(&raw mut cursor) }
+                    .ok()
+                    .map(|()| cursor)
             }
-            entry.invoke(gesture, point);
+            TrayGesture::Select | TrayGesture::ShortcutMenu => None,
+        }
+        .or_else(|| anchor.map(|icon| icon.origin));
+        // A failed conversion must never pass client coordinates as screen pixels.
+        if point.is_some() || entry.version != NOTIFYICON_VERSION_4 {
+            entry.invoke(gesture, point.unwrap_or_default());
         }
     }
 
     pub(super) fn geometry(&self, query: &GeometryQuery) -> Option<isize> {
-        let entry = self.entries.iter().find(|entry| {
-            if query.guid.is_some() {
-                entry.guid == query.guid
-            } else {
-                entry.guid.is_none() && entry.owner == query.owner && entry.id == query.id
-            }
-        })?;
-        if entry.hidden || !entry.live() {
+        let anchor = self.anchor.get()?;
+        let entry = self
+            .entries
+            .iter()
+            .find(|item| item.token == anchor.token)?;
+        // NOTIFYICONIDENTIFIER ignores both hWnd and uID for a non-null GUID.
+        // Still validate the original callback window before returning a rect.
+        if entry.hidden
+            || !entry.matches(query.owner, query.id, query.guid)
+            || !entry.live()
+        {
             return None;
         }
-        let (point, edge) = entry.anchor.get()?;
         let packed = if query.extent {
-            edge | (edge << 16)
+            anchor.edge | (anchor.edge << 16)
         } else {
-            (point.x.cast_unsigned() & 0xffff) | (point.y.cast_unsigned() << 16)
+            pack_point(anchor.origin)
         };
         Some(packed.cast_signed() as isize)
     }
@@ -119,29 +163,24 @@ impl Registry {
         if request.operation == NIM_ADD {
             self.entries.retain(Registration::live);
         }
-        let index = self.entries.iter().position(|item| {
-            if request.guid.is_some() {
-                item.guid == request.guid
-            } else {
-                item.id == request.id && item.owner == request.owner && item.guid.is_none()
-            }
-        });
+        let index = self
+            .entries
+            .iter()
+            .position(|item| item.matches(request.owner, request.id, request.guid));
         match (request.operation, index) {
             (NIM_ADD, None)
                 if self.entries.len() < MAX_REGISTRATIONS
-                    && !request.owner.is_invalid()
-                    && on_current_desktop(request.owner) =>
+                    && !request.owner.is_invalid() =>
             {
                 let mut process = 0;
                 let thread = unsafe {
                     GetWindowThreadProcessId(request.owner, Some(&raw mut process))
                 };
-                if thread == 0 || process == 0 {
+                if thread == 0 || process == 0 || !on_current_desktop(request.owner) {
                     return false;
                 }
-                self.next_token += 1;
                 let mut item = Registration {
-                    token: self.next_token,
+                    token: next_token(),
                     owner: request.owner,
                     thread,
                     process,
@@ -152,26 +191,39 @@ impl Registry {
                     hidden: false,
                     title: String::new(),
                     icon: None,
-                    anchor: std::cell::Cell::default(),
                 };
                 item.update(request);
+                // The HWND can disappear or be reused during desktop enumeration.
+                if !item.live() {
+                    return false;
+                }
                 self.entries.push(item);
             }
             (operation, Some(index)) => {
                 let item = &mut self.entries[index];
-                // GUID-based clients can omit hWnd after ADD. Keep the original
-                // callback window and reject stale or conflicting identities.
-                let guid_only = request.guid.is_some() && request.owner.0.is_null();
-                if (!guid_only && item.owner != request.owner) || !item.live() {
+                if !item.accepts(request.owner) {
                     return false;
                 }
                 match operation {
-                    NIM_MODIFY => item.update(request),
+                    NIM_MODIFY => {
+                        let previous = (item.hidden, item.message);
+                        item.update(request);
+                        // Never route a row from an open snapshot to a replacement
+                        // callback or resurrect it after a hide/show cycle.
+                        if previous != (item.hidden, item.message) {
+                            item.token = next_token();
+                        }
+                    }
                     NIM_DELETE => {
                         self.entries.remove(index);
                     }
                     NIM_SETFOCUS => {}
-                    NIM_SETVERSION if request.version <= NOTIFYICON_VERSION_4 => {
+                    NIM_SETVERSION
+                        if matches!(
+                            request.version,
+                            0 | NOTIFYICON_VERSION | NOTIFYICON_VERSION_4
+                        ) =>
+                    {
                         item.version = request.version;
                     }
                     _ => return false,
@@ -184,6 +236,16 @@ impl Registry {
 }
 
 impl Registration {
+    fn matches(&self, owner: HWND, id: u32, guid: Option<[u8; 16]>) -> bool {
+        self.guid == guid && (guid.is_some() || (self.owner == owner && self.id == id))
+    }
+
+    // A GUID can stand alone after ADD. A supplied window must never change
+    // which application owns the registration.
+    fn accepts(&self, owner: HWND) -> bool {
+        (self.owner == owner || (self.guid.is_some() && owner.0.is_null())) && self.live()
+    }
+
     fn live(&self) -> bool {
         let mut process = 0;
         let thread =
@@ -193,7 +255,11 @@ impl Registration {
 
     fn update(&mut self, request: Request) {
         if let Some(icon) = request.icon {
-            self.icon = copy_icon(icon);
+            if icon.0.is_null() {
+                self.icon = None;
+            } else if let Some(copy) = copy_icon(icon) {
+                self.icon = Some(copy);
+            }
         }
         if let Some(title) = request.title {
             self.title = title;
@@ -214,12 +280,25 @@ impl Registration {
         // Only the selected, live owner receives the grant. Still deliver the
         // input if Windows denies it on an inactive desktop.
         let _ = unsafe { AllowSetForegroundWindow(self.process) };
-        let send = |event: u32| {
+        let events: &[u32] = match (gesture, self.version >= NOTIFYICON_VERSION) {
+            (TrayGesture::Select, true) => &[NIN_KEYSELECT],
+            (TrayGesture::ShortcutMenu, true) => &[WM_CONTEXTMENU],
+            (TrayGesture::Click, true) => &[WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT],
+            (TrayGesture::RightClick, true) => {
+                &[WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]
+            }
+            (TrayGesture::Click, false) => &[WM_LBUTTONDOWN, WM_LBUTTONUP],
+            // Pre-version-3 clients receive the right-button pair for either
+            // keyboard gesture, as well as for an actual right click.
+            (_, false) => &[WM_RBUTTONDOWN, WM_RBUTTONUP],
+        };
+        for &event in events {
+            // A client can destroy its callback window on the first button event.
+            if !self.live() {
+                break;
+            }
             let (w, l) = if self.version == NOTIFYICON_VERSION_4 {
-                (
-                    (point.x.cast_unsigned() & 0xffff) | (point.y.cast_unsigned() << 16),
-                    (self.id << 16) | event,
-                )
+                (pack_point(point), (self.id << 16) | event)
             } else {
                 (self.id, event)
             };
@@ -232,28 +311,6 @@ impl Registration {
                     LPARAM((l as usize).cast_signed()),
                 )
             };
-        };
-        match gesture {
-            TrayGesture::Select if self.version >= NOTIFYICON_VERSION => {
-                send(NIN_KEYSELECT);
-            }
-            TrayGesture::ShortcutMenu if self.version >= NOTIFYICON_VERSION => {
-                send(WM_CONTEXTMENU);
-            }
-            TrayGesture::RightClick | TrayGesture::ShortcutMenu => {
-                send(WM_RBUTTONDOWN);
-                send(WM_RBUTTONUP);
-                if self.version >= NOTIFYICON_VERSION {
-                    send(WM_CONTEXTMENU);
-                }
-            }
-            TrayGesture::Click | TrayGesture::Select => {
-                send(WM_LBUTTONDOWN);
-                send(WM_LBUTTONUP);
-                if self.version >= NOTIFYICON_VERSION {
-                    send(NIN_SELECT);
-                }
-            }
         }
     }
 }

@@ -4,9 +4,7 @@ use lotus_core::settings::DockSettings;
 use lotus_dock::scene::DockPresenter;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
-use lotus_windows::graphics::{
-    CompositionSurfaceState, DeviceState, GraphicsDevice, SurfaceSize,
-};
+use lotus_windows::graphics::{CompositionSurfaceState, DeviceState, GraphicsDevice};
 use lotus_windows::responsiveness::{LayoutOperation, METRICS};
 use lotus_windows::window::{
     DockContextRequest, DockEvent, DockReplicaWindow, DockWindow, PointerEvent,
@@ -15,7 +13,7 @@ use lotus_windows::window::{
 
 use crate::app::AppError;
 use crate::app::monitors::DockAction;
-use crate::app::runtime::{AutoHideTransition, resize_surface};
+use crate::app::runtime::{AutoHideFrame, AutoHideTransition, resize_surface};
 use crate::app::surface_render::frame_outcome;
 use crate::app::visuals::{DockAnchor, DockHitTarget, DockScene, surface_size};
 
@@ -27,6 +25,8 @@ pub(super) struct MonitorDock {
     presenter: DockPresenter,
     auto_hide_engaged: bool,
     auto_hidden: bool,
+    sliding: bool,
+    deferred_display_refresh: bool,
     last_auto_hide_interaction: Instant,
     auto_hide_transition: AutoHideTransition,
 }
@@ -62,13 +62,15 @@ impl MonitorDock {
             presenter: DockPresenter::default(),
             auto_hide_engaged: false,
             auto_hidden: false,
+            sliding: false,
+            deferred_display_refresh: false,
             last_auto_hide_interaction: Instant::now(),
             auto_hide_transition: AutoHideTransition::visible(),
         })
     }
 
     pub(super) fn reposition(
-        &self,
+        &mut self,
         dock: &DockWindow,
         settings: &DockSettings,
     ) -> Result<(), AppError> {
@@ -76,6 +78,9 @@ impl MonitorDock {
         let physical = NonZeroPhysicalSize::new(size.width(), size.height())
             .ok_or(AppError::ZeroSizedSurface)?;
         dock.place_secondary_dock_window(&self.window, physical, settings)?;
+        if !self.sliding {
+            self.deferred_display_refresh = false;
+        }
         Ok(())
     }
 
@@ -84,7 +89,11 @@ impl MonitorDock {
     }
 
     pub(super) fn dpi(&self) -> u32 {
-        self.window.dpi()
+        if self.sliding {
+            self.scene.dpi()
+        } else {
+            self.window.dpi()
+        }
     }
 
     pub(super) fn has_pending_events(&self) -> bool {
@@ -99,14 +108,37 @@ impl MonitorDock {
         (self.surface.is_dirty(), self.surface.is_animating())
     }
 
-    pub(super) fn set_fullscreen_occluded(
+    pub(super) fn sync_visibility(
         &mut self,
-        occluded: bool,
+        hide_when_fullscreen: bool,
+        tracker: &lotus_windows::window_tracker::WindowTracker,
     ) -> Result<(), AppError> {
+        // The clipped part of a sliding HWND can be on the display below it.
+        // Defer monitor-based observations until it is back on its own display.
+        if hide_when_fullscreen && self.sliding {
+            self.deferred_display_refresh = true;
+            return Ok(());
+        }
+        let occluded =
+            hide_when_fullscreen && tracker.fullscreen_on_same_monitor(self.handle());
         self.window.set_fullscreen_occluded(occluded)?;
         if occluded {
             self.surface.stop_animation();
         }
+        Ok(())
+    }
+
+    pub(super) fn display_refresh_pending(&self) -> bool {
+        !self.sliding && self.deferred_display_refresh
+    }
+
+    pub(super) fn dpi_changed(&self) -> bool {
+        self.dpi() != self.scene.dpi()
+    }
+
+    fn set_slide_progress(&mut self, progress: f32) -> Result<(), AppError> {
+        self.window.set_auto_hide_progress(progress)?;
+        self.sliding = progress < 1.0;
         Ok(())
     }
 
@@ -125,7 +157,7 @@ impl MonitorDock {
                 self.auto_hide_transition.is_active() || (!enabled && self.auto_hidden);
             self.auto_hide_transition =
                 AutoHideTransition::settled(!enabled || !self.auto_hidden);
-            self.window.set_auto_hide_progress(1.0)?;
+            self.set_slide_progress(1.0)?;
             if !enabled {
                 self.auto_hidden = false;
                 self.window.set_auto_hidden(false);
@@ -154,8 +186,7 @@ impl MonitorDock {
             return self.advance_auto_hide();
         }
         if visible {
-            self.window
-                .set_auto_hide_progress(self.auto_hide_transition.progress())?;
+            self.set_slide_progress(self.auto_hide_transition.progress())?;
             self.auto_hidden = false;
             self.window.set_auto_hidden(false);
             self.window.set_visible(true);
@@ -166,16 +197,22 @@ impl MonitorDock {
     }
 
     fn advance_auto_hide(&mut self) -> Result<bool, AppError> {
-        let progress = self.auto_hide_transition.progress();
-        self.window.set_auto_hide_progress(progress)?;
-        if self.auto_hide_transition.is_active() {
-            return Ok(true);
-        }
-        if progress > 0.0 || self.auto_hidden {
+        if self.auto_hidden {
             return Ok(false);
         }
+        match self.auto_hide_transition.frame() {
+            AutoHideFrame::Sliding(progress) => {
+                self.set_slide_progress(progress)?;
+                return Ok(true);
+            }
+            AutoHideFrame::Visible => {
+                self.set_slide_progress(1.0)?;
+                return Ok(false);
+            }
+            AutoHideFrame::Hidden => self.window.set_auto_hidden(true),
+        }
+        self.set_slide_progress(1.0)?;
         self.auto_hidden = true;
-        self.window.set_auto_hidden(true);
         self.surface.stop_animation();
         Ok(true)
     }
@@ -251,13 +288,24 @@ impl MonitorDock {
                         });
                     }
                 }
-                DockEvent::Resized { width, height } => {
-                    if let Some(size) = SurfaceSize::new(*width, *height) {
-                        resize_surface(graphics, self.surface.value_mut(), size)?;
-                    }
+                DockEvent::DpiChanged { .. } => {
+                    // Windows applied a suggested rectangle. Even a round trip
+                    // back to the original DPI needs its resting bounds restored.
+                    self.deferred_display_refresh = true;
                 }
-                DockEvent::DpiChanged { .. } | DockEvent::PlacementRefreshRequested => {
+                DockEvent::PlacementRefreshRequested => {
                     topology_refresh_requested = true;
+                }
+                DockEvent::Resized { width, height } => {
+                    // Ignore intermediate DPI suggestions queued before placement.
+                    let size = self.scene.desired_size();
+                    if (*width, *height) == (size.width(), size.height()) {
+                        resize_surface(
+                            graphics,
+                            self.surface.value_mut(),
+                            surface_size(size),
+                        )?;
+                    }
                 }
                 DockEvent::RenderRequested => self.surface.invalidate(),
                 DockEvent::AnimationFrame

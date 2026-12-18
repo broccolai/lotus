@@ -38,6 +38,12 @@ impl DesktopServices {
         }
     }
 
+    fn native_flyouts(&self) -> bool {
+        matches!(self, Self::Standalone { .. })
+            && lotus_windows::desktop::host::Supervisor::inherited()
+                .is_some_and(|host| host.has_native_flyouts())
+    }
+
     pub(super) const fn tray(&self) -> Option<&NotificationArea> {
         match self {
             Self::Standalone { tray, .. } => Some(tray),
@@ -83,6 +89,12 @@ impl ModuleHost {
                     self.context_menu.open_tray(point, tray, graphics)?;
                 }
                 return Ok(SystemActionOutcome::default());
+            }
+            SystemStatusKind::Volume if self.desktop.native_flyouts() => {
+                SystemAction::OpenQuickSettings
+            }
+            SystemStatusKind::Network if self.desktop.native_flyouts() => {
+                SystemAction::OpenAvailableNetworks
             }
             SystemStatusKind::Volume => SystemAction::OpenVolumeMixer,
             SystemStatusKind::Network => SystemAction::OpenNetworkSettings,

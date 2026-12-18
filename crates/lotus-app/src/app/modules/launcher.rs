@@ -166,6 +166,7 @@ impl ModuleHost {
             }
             CommandId::OpenFiles => SystemAction::OpenFiles,
             CommandId::TaskManager => SystemAction::TaskManager,
+            CommandId::OpenNetworkConnections => SystemAction::OpenNetworkSettings,
             CommandId::OpenVolumeMixer => SystemAction::OpenVolumeMixer,
             CommandId::OpenNotificationArea => {
                 self.activate_status(

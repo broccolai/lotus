@@ -184,27 +184,42 @@ impl Supervisor {
             })
     }
 
+    fn owned_shell(&self) -> Option<HWND> {
+        if !self.sign_in {
+            return None;
+        }
+        // SAFETY: These calls only inspect a borrowed window. Never accept another
+        // shell's registration after recovery or a desktop change.
+        unsafe {
+            let target = windows::Win32::UI::WindowsAndMessaging::GetShellWindow();
+            let mut pid = 0;
+            (!target.is_invalid()
+                && GetWindowThreadProcessId(target, Some(&raw mut pid)) != 0
+                && pid == self.pid)
+                .then_some(target)
+        }
+    }
+
+    /// In ordinary mode the wallpaper itself registers as the shell. Only the
+    /// embedded controller supplies a separate shell window for native flyouts.
+    pub fn has_native_flyouts(&self) -> bool {
+        self.owned_shell()
+            .is_some_and(|shell| self.window().is_some_and(|wallpaper| shell != wallpaper))
+    }
+
     pub(super) fn forward_view_event(&self, code: usize, window: isize) {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetShellWindow, PostMessageW, RegisterWindowMessageW,
+            PostMessageW, RegisterWindowMessageW,
         };
         use windows::core::w;
         static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-        if !self.sign_in {
+        let Some(target) = self.owned_shell() else {
             return;
-        }
+        };
         // SAFETY: Only forward scalar lifecycle data to this supervisor's shell STA.
         // Destruction notifications can refer to a window that no longer exists.
         unsafe {
-            let target = GetShellWindow();
-            let mut pid = 0;
-            if target.is_invalid()
-                || GetWindowThreadProcessId(target, Some(&raw mut pid)) == 0
-                || pid != self.pid
-            {
-                return;
-            }
             let msg =
                 *MESSAGE.get_or_init(|| RegisterWindowMessageW(w!("Lotus.Lab.ViewEvent")));
             if msg != 0 {

@@ -18,7 +18,7 @@ pub(super) enum ZoneAction {
 }
 
 pub(super) struct StatusRuntime {
-    zones: Vec<StatusZone>,
+    zones: [StatusZone; 2],
 }
 
 impl StatusRuntime {
@@ -39,10 +39,11 @@ impl StatusRuntime {
         windows: [StatusWindow; 2],
         settings: &DockSettings,
     ) -> Result<Self, AppError> {
-        let zones = windows
-            .into_iter()
-            .map(|window| StatusZone::new(window, settings))
-            .collect::<Result<Vec<_>, AppError>>()?;
+        let [status, media] = windows;
+        let zones = [
+            StatusZone::new(status, settings)?,
+            StatusZone::new(media, settings)?,
+        ];
         Ok(Self { zones })
     }
 
@@ -53,15 +54,9 @@ impl StatusRuntime {
         media: Option<&MediaItem>,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        let occupied = occupied_external_zones(settings, media);
-        for (index, zone) in self.zones.iter_mut().enumerate() {
-            zone.sync(
-                dock,
-                occupied.get(index).copied(),
-                settings,
-                media,
-                graphics,
-            )?;
+        let occupied = occupied_external_zones(settings, media.is_some());
+        for (zone, placement) in self.zones.iter_mut().zip(occupied) {
+            zone.sync(dock, placement, settings, media, graphics)?;
         }
         Ok(())
     }
@@ -78,8 +73,8 @@ impl StatusRuntime {
         }
     }
 
-    pub(super) fn set_auto_hide_progress(&self, progress: f32) -> Result<(), AppError> {
-        for zone in &self.zones {
+    pub(super) fn set_auto_hide_progress(&mut self, progress: f32) -> Result<(), AppError> {
+        for zone in &mut self.zones {
             zone.set_auto_hide_progress(progress)?;
         }
         Ok(())
@@ -141,12 +136,7 @@ impl StatusRuntime {
         let Some(zone) = self.zones.get_mut(zone_index) else {
             return Ok(None);
         };
-        let dpi_changed = matches!(event, StatusEvent::DpiChanged { .. });
-        let action = zone.handle_event(event, graphics)?;
-        if dpi_changed {
-            self.sync(dock, settings, media, graphics)?;
-        }
-        Ok(action)
+        zone.handle_event(event, dock, settings, media, graphics)
     }
 
     pub(super) fn render_frame(
@@ -179,20 +169,20 @@ impl StatusRuntime {
 
 fn occupied_external_zones(
     settings: &DockSettings,
-    media: Option<&MediaItem>,
-) -> Vec<DockZone> {
-    [DockZone::Left, DockZone::Center, DockZone::Right]
-        .into_iter()
-        .filter(|zone| *zone != settings.dock_zone)
-        .filter(|zone| {
-            (media.is_some()
-                && settings.show_media_controls
-                && *zone == settings.media_zone)
-                || (settings.show_system_status
-                    && *zone == settings.system_status_zone
-                    && has_status_items(settings))
-        })
-        .collect()
+    media_present: bool,
+) -> [Option<DockZone>; 2] {
+    // Keep the status HWND stable when a media session starts or stops to its left.
+    // A shared zone renders both sets of controls in the status window.
+    let status = (settings.show_system_status
+        && has_status_items(settings)
+        && settings.system_status_zone != settings.dock_zone)
+        .then_some(settings.system_status_zone);
+    let media = (media_present
+        && settings.show_media_controls
+        && settings.media_zone != settings.dock_zone
+        && Some(settings.media_zone) != status)
+        .then_some(settings.media_zone);
+    [status, media]
 }
 
 fn has_status_items(settings: &DockSettings) -> bool {

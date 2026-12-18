@@ -68,9 +68,28 @@ impl AutoHideTransition {
         self.from + (self.target - self.from) * eased
     }
 
-    pub(crate) fn is_active(&self) -> bool {
-        (self.progress() - self.target).abs() >= f32::EPSILON
+    /// Sample once so a frame crossing the deadline cannot strand an HWND
+    /// mid-slide. A hidden window must be parked on its own display.
+    pub(crate) fn frame(&self) -> AutoHideFrame {
+        let progress = self.progress();
+        if (progress - self.target).abs() >= f32::EPSILON {
+            AutoHideFrame::Sliding(progress)
+        } else if self.target > 0.0 {
+            AutoHideFrame::Visible
+        } else {
+            AutoHideFrame::Hidden
+        }
     }
+
+    pub(crate) fn is_active(&self) -> bool {
+        matches!(self.frame(), AutoHideFrame::Sliding(_))
+    }
+}
+
+pub(crate) enum AutoHideFrame {
+    Sliding(f32),
+    Visible,
+    Hidden,
 }
 
 impl AutoHideDock {
@@ -156,20 +175,27 @@ impl AutoHideDock {
         primary_dock: &mut PrimaryDock,
         auxiliary: &mut ModuleHost,
     ) -> Result<bool, AppError> {
-        let progress = self.transition.progress();
-        primary_dock.window().set_auto_hide_progress(progress)?;
-        auxiliary.set_status_auto_hide_progress(progress)?;
-        if self.transition.is_active() {
-            return Ok(true);
-        }
-        if progress > 0.0 || self.hidden {
+        if self.hidden {
             return Ok(false);
         }
+        let frame = self.transition.frame();
+        let progress = match frame {
+            AutoHideFrame::Sliding(progress) => progress,
+            AutoHideFrame::Visible => 1.0,
+            AutoHideFrame::Hidden => {
+                primary_dock.window().set_auto_hidden(true);
+                auxiliary.set_status_auto_hidden(true);
+                1.0
+            }
+        };
+        primary_dock.window().set_auto_hide_progress(progress)?;
+        auxiliary.set_status_auto_hide_progress(progress)?;
+        if !matches!(frame, AutoHideFrame::Hidden) {
+            return Ok(matches!(frame, AutoHideFrame::Sliding(_)));
+        }
         self.hidden = true;
-        let changed = primary_dock.window().set_auto_hidden(true);
-        auxiliary.set_status_auto_hidden(true);
         primary_dock.stop_animation();
-        Ok(changed)
+        Ok(true)
     }
 }
 

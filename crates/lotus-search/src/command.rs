@@ -4,6 +4,7 @@ pub enum CommandId {
     OpenFiles,
     TaskManager,
     OpenVolumeMixer,
+    OpenNetworkConnections,
     OpenNotificationArea,
     ShowDesktop,
     LockComputer,
@@ -26,7 +27,7 @@ pub enum CommandSet {
     Standalone,
 }
 
-const COMMANDS: [CommandEntry; 11] = [
+const COMMANDS: [CommandEntry; 12] = [
     command(
         CommandId::OpenFiles,
         "Open Files",
@@ -46,6 +47,11 @@ const COMMANDS: [CommandEntry; 11] = [
         CommandId::OpenVolumeMixer,
         "Open Volume Mixer",
         "sound audio speaker",
+    ),
+    command(
+        CommandId::OpenNetworkConnections,
+        "Network Connections",
+        "ethernet wifi wi-fi adapter settings",
     ),
     command(
         CommandId::OpenNotificationArea,

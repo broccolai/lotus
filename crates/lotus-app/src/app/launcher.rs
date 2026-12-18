@@ -373,6 +373,7 @@ const fn command_icon(command: CommandId) -> DockIcon {
     let asset = match command {
         CommandId::OpenFiles => EmbeddedIcon::FluentOpen,
         CommandId::OpenSettings => EmbeddedIcon::FluentSettings,
+        CommandId::OpenNetworkConnections => EmbeddedIcon::FluentNetwork,
         CommandId::OpenVolumeMixer => EmbeddedIcon::FluentVolume,
         CommandId::OpenNotificationArea => EmbeddedIcon::FluentTray,
         CommandId::ShowDesktop | CommandId::TaskManager => EmbeddedIcon::FluentDesktop,

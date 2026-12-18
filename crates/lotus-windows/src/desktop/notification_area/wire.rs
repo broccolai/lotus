@@ -14,6 +14,16 @@ const HEADER_SIZE: usize = 8;
 const PAYLOAD_SIZE: u32 = 956;
 const SIGNATURE: u32 = 0x3475_3423;
 
+// A shared USER handle has 32 significant bits. Its WPARAM can be zero- or
+// sign-extended across bitness. Accept only those exact representations of
+// the embedded handle and use the same identity for all subsequent lookups.
+fn callback_window(sender: WPARAM, handle: u32) -> Option<HWND> {
+    let address = handle as usize;
+    let signed = (handle.cast_signed() as isize).cast_unsigned();
+    (sender.0 == address || sender.0 == signed)
+        .then(|| HWND(std::ptr::with_exposed_provenance_mut(address)))
+}
+
 pub(super) struct Request {
     pub operation: NOTIFY_ICON_MESSAGE,
     pub owner: HWND,
@@ -39,17 +49,15 @@ impl Request {
             )
         };
         let word = |start| u32::from_le_bytes(std::array::from_fn(|i| bytes[start + i]));
-        if word(0) != SIGNATURE
-            || word(8) != PAYLOAD_SIZE
-            || usize::try_from(word(12)).ok()? != sender.0
-        {
+        if word(0) != SIGNATURE || word(8) != PAYLOAD_SIZE {
             return None;
         }
+        let owner = callback_window(sender, word(12))?;
         let flags = NOTIFY_ICON_DATA_FLAGS(word(20));
         let guid = flags
             .contains(NIF_GUID)
             .then(|| std::array::from_fn(|i| bytes[944 + i]));
-        if guid == Some([0; 16]) || (sender.0 == 0 && guid.is_none()) {
+        if guid == Some([0; 16]) || (owner.0.is_null() && guid.is_none()) {
             return None;
         }
         let title = (flags.contains(NIF_TIP)).then(|| {
@@ -65,7 +73,7 @@ impl Request {
         });
         Some(Self {
             operation: NOTIFY_ICON_MESSAGE(word(4)),
-            owner: HWND(std::ptr::with_exposed_provenance_mut(sender.0)),
+            owner,
             id: word(16),
             guid,
             message: (flags.contains(NIF_MESSAGE)).then(|| word(24)),
@@ -96,16 +104,12 @@ impl GeometryQuery {
         }
         let bytes = unsafe { std::slice::from_raw_parts(packet.lpData.cast::<u8>(), 40) };
         let word = |start| u32::from_le_bytes(std::array::from_fn(|i| bytes[start + i]));
-        if word(0) != SIGNATURE
-            || word(8) != 32
-            || word(12) != 0
-            || word(16) as usize != sender.0
-        {
+        if word(0) != SIGNATURE || word(8) != 32 || word(12) != 0 {
             return None;
         }
         let guid: [u8; 16] = bytes[24..40].try_into().ok()?;
         Some(Self {
-            owner: HWND(std::ptr::with_exposed_provenance_mut(sender.0)),
+            owner: callback_window(sender, word(16))?,
             id: word(20),
             guid: (guid != [0; 16]).then_some(guid),
             extent: match word(4) {
