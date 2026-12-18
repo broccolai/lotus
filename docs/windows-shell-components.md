@@ -38,6 +38,16 @@ The integrated Rust run on 18 December used the updated dock, a separate debug d
 
 The [debug-only probe](../crates/lotus-windows/src/desktop/host/desktop_view.rs) runs in its own STA process. It checks for the disposable guest, an inherited supervisor, a responsive Lotus dock and its sole tray, no existing Progman, and the inspected shell32 digest. The private callback layout, exports and visual request are specific to the inspected build. The helper does not change system binaries, the user's wallpaper setting or sign-in configuration.
 
+Explorer's startup table on this build places `_StartDesktopApiSurface` before
+`_StartImmersiveShellAndTaskbar`, followed by `_StartWaitForDesktopVisuals`.
+The desktop browser registers its own window as the shell during creation.
+The wallpaper transition code calls `GetShellWindow` to find its receiver.
+A second desktop painted behind a placeholder shell window is therefore a
+poor test of live updates, even when both processes report success.
+Explorer's `SaveTrayAndDesktop` asks the browser to save its state (0x44d).
+The browser also saves on destruction and DPI changes. Leave the layout in
+Windows' hands rather than storing another copy of the user's icon positions.
+
 Three details mattered in the guest.
 
 1. CDesktopBrowser::PaintWallpaper reads TaskbarMonitor from the tray window. The [Lotus receiver](../crates/lotus-windows/src/desktop/notification_area.rs) publishes the monitor of the actual dock. Without that property even selection repaints were black.
@@ -46,7 +56,53 @@ Three details mattered in the guest.
 
 Use a separate debug supervisor binary with `--check-native-desktop` in the supervised guest after dock readiness. Supply the same supervisor environment as the dock. Keep the helper running for gestures and end the disposable guest after the trial. Verify that the original shell owner, dock and absence of Explorer hold before and after. The normal sign-in path never starts the probe.
 
-Before daily use, verify a live wallpaper switch, monitor changes and saved icon positions, preserve direct recovery access and tie teardown to supervisor and tray replacement. A separate setter experiment accepted a new JPEG but still showed the previous image. The built-in context menu observed here was the classic Windows menu. The modern Windows 11 presenter remains unverified.
+#### Desktop ownership comparison, 18 December
+
+On the disposable 26100.8875 guest, the separate view accepted a JPEG change
+but still returned and displayed the old image. In the subsequent experiment
+the guest supervisor left the shell window vacant and created the desktop on
+its own STA. The immersive controller was off. Windows returned the new path
+and the two sampled colours switched sides before any further setter call.
+These runs changed ownership and the startup sequence together. They do not
+isolate the effect of each startup message.
+
+The synthetic file test opened the renamed kiwi.txt in Notepad and deleting
+it left Mango and Pear untouched. After a separate icon drag, the desktop
+thread shut down cleanly. Trying to create another view in that same process
+lost shell ownership. A fresh supervisor and dock in the same Windows session
+restored the moved icon. The fixture reapplied its original bitmap before the
+second launch, so this does not measure wallpaper persistence. The single
+guest display rotated to portrait and back. The classic Windows context menu
+dismissed on an outside click. The Windows 11 presenter remains unverified.
+
+The combined guest control let Shell32 register Progman first. The embedded
+controller kept a private window for its own timers and messages. It skipped
+the second shell registration only after checking that the current process
+owned the registered Progman. The controller started, the desktop stayed
+visible and the JPEG change reached the screen. The recovery menu initially
+stayed visible when the desktop took a click. Giving it its own foreground
+owner fixed dismissal in the combined guest, including Ctrl + right-click.
+The fixture uses rehearsal recovery commands. No sign-out action was tested.
+
+In that configuration a Win + Left attempt left the test form unchanged.
+In a separate run the fixture explicitly focused the form and dragged its
+caption to the left edge. Windows returned `IsWindowArranged=TRUE` and a
+frame of (-7, 0, 654, 743) on the 1280-wide display. This checks side drag,
+not keyboard layouts, Snap Assist or the other services at sign-in.
+
+Rotation alone previously left a 480-pixel strip uncovered below the old
+800-pixel desktop. The browser handles monitor device changes by posting
+0x44b to itself. Scheduling that same refresh on WM_DISPLAYCHANGE produced
+800×1280 bounds for Progman, DefView and the icon list. Both wallpaper
+colours reached the lower part of the rotated display and survived the
+return to landscape. Only one virtual display was attached.
+
+Keep desktop extensions out of the daily supervisor. The same-process guest
+fixture tests ownership only. Before enabling this at sign-in, verify isolated
+process recovery, tray replacement, a real sign-in and multiple monitors.
+Keep Ctrl + right-click available as an independent route to Lotus recovery.
+Do not forward arbitrary private messages between processes or store a
+parallel desktop layout.
 
 ## Historical decision for Windows 11 25H2, build 26200.8875
 

@@ -122,6 +122,27 @@ pub fn show_desktop_menu() -> Result<(), Box<dyn Error>> {
 }
 
 struct Owner(HWND);
+impl Owner {
+    fn new(x: i32, y: i32) -> windows::core::Result<Self> {
+        unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("Lotus desktop menu"),
+                WS_POPUP,
+                x,
+                y,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .map(Self)
+        }
+    }
+}
 impl Drop for Owner {
     fn drop(&mut self) {
         let _ = unsafe { DestroyWindow(self.0) };
@@ -134,24 +155,33 @@ impl Drop for Popup {
     }
 }
 
+pub(super) fn choose_recovery((x, y): (i32, i32), rehearsal: bool) -> Option<i32> {
+    // The background is deliberately nonactivating and may be hidden. Give
+    // the modal menu its own foreground owner so outside clicks dismiss it.
+    let owner = Owner::new(x, y).ok()?;
+    let menu = Popup(recovery(rehearsal).ok()?);
+    unsafe {
+        let _ = SetForegroundWindow(owner.0);
+        Some(
+            TrackPopupMenu(
+                menu.0,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                x,
+                y,
+                None,
+                owner.0,
+                None,
+            )
+            .0,
+        )
+    }
+}
+
 fn choose((x, y): (i32, i32), rehearsal: bool) -> Result<Option<usize>, Box<dyn Error>> {
     let _apt = crate::com::SingleThreadedApartment::enter()?;
     // The UI thread owns all handles and COM references until the menu closes.
     unsafe {
-        let owner = Owner(CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            w!("STATIC"),
-            w!("Lotus desktop menu"),
-            WS_POPUP,
-            x,
-            y,
-            1,
-            1,
-            None,
-            None,
-            None,
-            None,
-        )?);
+        let owner = Owner::new(x, y)?;
         let desktop = SHGetDesktopFolder()?;
         let context: IContextMenu = desktop.CreateViewObject(owner.0)?;
         let menu = Popup(CreatePopupMenu()?);

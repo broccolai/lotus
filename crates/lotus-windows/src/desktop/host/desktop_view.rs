@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, S_OK, WPARAM};
+use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, S_OK, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
 };
@@ -18,9 +18,14 @@ use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskM
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, DesktopWallpaper, IDesktopWallpaper, RemoveWindowSubclass,
+    SetWindowSubclass,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetPropW, GetWindowThreadProcessId, SendMessageW,
+    AllowSetForegroundWindow, FindWindowExW, FindWindowW, GetMessagePos, GetPropW,
+    GetWindowThreadProcessId, PostMessageW, SendMessageW, WM_DISPLAYCHANGE, WM_NCDESTROY,
+    WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 use windows::core::{
     BOOL, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCWSTR, implement, interface,
@@ -95,13 +100,16 @@ pub fn check_native_desktop() -> Result<()> {
         return Err("Expected a supervised Lotus tray and no desktop view".into());
     }
     super::verified::verify(&[], "shell32.dll", SHELL32)?;
-    crate::dpi::enable_per_monitor_v2()?;
+    // The supervisor sets process DPI awareness before it creates any windows.
+    if parent.pid != std::process::id() {
+        crate::dpi::enable_per_monitor_v2()?;
+    }
     unsafe { OleInitialize(None)? };
     let _apartment = Apartment;
-    run(tray)
+    run(tray, parent.pid)
 }
 
-fn run(tray: HWND) -> Result<()> {
+fn run(tray: HWND, supervisor: u32) -> Result<()> {
     type Create = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
     type Pump = unsafe extern "system" fn(*mut c_void) -> BOOL;
     // Only the inspected x64 system DLL has this private ordinal pair. The
@@ -127,16 +135,82 @@ fn run(tray: HWND) -> Result<()> {
     {
         return Err("Missing local desktop window".into());
     }
-    // CTray::_StartWaitForDesktopVisuals requests both background and icons.
-    // Only address the window supplied by our own synchronous creation callback.
-    unsafe { SendMessageW(window, 0x45c, Some(WPARAM(3)), Some(LPARAM(0))) };
-    prime_wallpaper(window)?;
+    // Explorer registers the desktop API (including IDesktopWallpaper) before
+    // requesting visuals, then lets the browser finish initialization.
+    // The last parameter is zero because we have no Explorer logon task.
+    // Only address the window supplied by our own synchronous callback.
+    for (message, flags) in [(0x45e, 0), (0x45c, 3), (0x45b, 0)] {
+        unsafe { SendMessageW(window, message, Some(WPARAM(flags)), Some(LPARAM(0))) };
+    }
+    unsafe { SetWindowSubclass(window, Some(display_change), 1, 0).ok()? };
+    let view = unsafe {
+        FindWindowExW(Some(window), None, w!("SHELLDLL_DefView"), PCWSTR::null())?
+    };
+    let list =
+        unsafe { FindWindowExW(Some(view), None, w!("SysListView32"), PCWSTR::null())? };
+    // The list belongs to this STA. Store only an integer, never a borrowed
+    // pointer that could outlive the pump during shutdown.
+    unsafe { SetWindowSubclass(list, Some(recovery), 1, supervisor as usize).ok()? };
+    prime_wallpaper(list)?;
     crate::diagnostics::record_message("shell.desktop_view", "Native view ready");
     unsafe { pump(cookie) }.ok()?;
     Ok(())
 }
 
-fn prime_wallpaper(window: HWND) -> Result<()> {
+unsafe extern "system" fn display_change(
+    hwnd: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(display_change), id) };
+    }
+    let result = unsafe { DefSubclassProc(hwnd, message, w, l) };
+    if message == WM_DISPLAYCHANGE {
+        // Rotation can arrive without a monitor device change. Schedule the
+        // same local refresh as CDesktopBrowser's device-change handler.
+        // Shell32 computes the virtual bounds, wallpaper and icon layout.
+        let _ = unsafe { PostMessageW(Some(hwnd), 0x44b, WPARAM(0), LPARAM(0)) };
+    }
+    result
+}
+
+unsafe extern "system" fn recovery(
+    hwnd: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    supervisor: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(recovery), id) };
+    }
+    if matches!(message, WM_RBUTTONDOWN | WM_RBUTTONUP)
+        && super::menu::recovery_requested()
+        && let Some(host) = super::host()
+    {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(host, Some(&raw mut pid)) };
+        if pid as usize == supervisor {
+            if message == WM_RBUTTONUP {
+                unsafe {
+                    let _ = AllowSetForegroundWindow(pid);
+                    let point = WPARAM(GetMessagePos() as usize);
+                    let _ =
+                        PostMessageW(Some(host), super::menu::FALLBACK, point, LPARAM(0));
+                }
+            }
+            return LRESULT(0);
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, message, w, l) }
+}
+
+fn prime_wallpaper(list: HWND) -> Result<()> {
     // GetWallpaper initializes the renderer's images. Never set a wallpaper
     // or record a personal path. Free even an empty multi-monitor result.
     unsafe {
@@ -144,9 +218,6 @@ fn prime_wallpaper(window: HWND) -> Result<()> {
             CoCreateInstance(&DesktopWallpaper, None, CLSCTX_LOCAL_SERVER)?;
         let path = wallpaper.GetWallpaper(PCWSTR::null())?;
         CoTaskMemFree(Some(path.0.cast()));
-        let view =
-            FindWindowExW(Some(window), None, w!("SHELLDLL_DefView"), PCWSTR::null())?;
-        let list = FindWindowExW(Some(view), None, w!("SysListView32"), PCWSTR::null())?;
         RedrawWindow(
             Some(list),
             None,

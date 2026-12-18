@@ -5,13 +5,12 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, PaintDesktop,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, DefWindowProcW, DestroyMenu, GWLP_USERDATA, GetSystemMetrics,
-    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassW,
+    CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetSystemMetrics, GetWindowLongPtrW,
+    IDC_ARROW, LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassW,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetTimer,
-    SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_ERASEBKGND, WM_MOUSEACTIVATE,
-    WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    SetWindowLongPtrW, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION,
+    WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::Error;
 
@@ -173,24 +172,12 @@ impl DesktopHost {
     }
 
     fn recovery(&self, point: (i32, i32)) -> Option<Action> {
-        unsafe {
-            let menu = super::menu::recovery(self.rehearsal).ok()?;
-            let choice = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                point.0,
-                point.1,
-                None,
-                self.window.hwnd(),
-                None,
-            );
-            let _ = DestroyMenu(menu);
-            if choice.0 == super::menu::SIGN_OUT && !self.rehearsal {
-                crate::desktop::confirm_sign_out(self.window.handle());
-                return None;
-            }
-            super::menu::action(choice.0)
+        let choice = super::menu::choose_recovery(point, self.rehearsal)?;
+        if choice == super::menu::SIGN_OUT && !self.rehearsal {
+            crate::desktop::confirm_sign_out(self.window.handle());
+            return None;
         }
+        super::menu::action(choice)
     }
 }
 
