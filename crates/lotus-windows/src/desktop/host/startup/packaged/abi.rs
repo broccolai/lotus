@@ -41,6 +41,8 @@ pub struct AsyncInfoVtbl {
     base: IInspectable_Vtbl,
     id: usize,
     pub status: Get<i32>,
+    error_code: usize,
+    pub cancel: unsafe extern "system" fn(This) -> HRESULT,
 }
 
 define_interface!(View, ViewVtbl, 0x887a2f49_8225_56ee_bb8b_98e3e5180472);

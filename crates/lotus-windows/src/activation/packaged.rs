@@ -1,62 +1,25 @@
 //! Standalone sign-ins can lack Explorer's `AppsFolder` activation broker. Only
 //! launch a desktop alias declared by the same installed application.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use roxmltree::{Document, Node};
 use windows::Win32::Storage::Packaging::Appx::{
     GetPackagePathByFullName, GetPackagesByPackageFamily,
 };
 use windows::core::{HSTRING, PWSTR};
-use windows_registry::CURRENT_USER;
-
-const STATE: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
 
 pub(crate) fn application_alias(identity: &str) -> Option<String> {
-    let (family, id) = identity.split_once('!')?;
-    resolve(family, |app| app.attribute("Id") == Some(id))
+    resolve(identity, None)
 }
 
-pub(crate) fn startup_aliases() -> Vec<String> {
-    let Ok(root) = CURRENT_USER.open(STATE) else {
-        return Vec::new();
-    };
-    let mut aliases = Vec::new();
-    for family in root.keys().into_iter().flatten() {
-        let Ok(package) = root.open(&family) else {
-            continue;
-        };
-        for task in package.keys().into_iter().flatten() {
-            // Missing, disabled and unfamiliar states never imply permission.
-            if package
-                .open(&task)
-                .and_then(|key| key.get_u32("State"))
-                .ok()
-                != Some(2)
-            {
-                continue;
-            }
-            if let Some(alias) = resolve(&family, |app| {
-                app.descendants().any(|node| {
-                    startup_extension(node)
-                        && node.children().any(|child| {
-                            child.has_tag_name("StartupTask")
-                                && child.attribute("TaskId") == Some(task.as_str())
-                        })
-                })
-            }) {
-                aliases.push(alias);
-            }
-        }
-    }
-    aliases
+/// Only for comparing an existing Run command with a native startup task.
+/// An execution alias cannot supply `StartupTask` activation data.
+pub(crate) fn matching_alias(identity: &str, task_id: &str) -> Option<String> {
+    resolve(identity, Some(task_id))
 }
 
-fn startup_extension(node: Node<'_, '_>) -> bool {
-    node.has_tag_name("Extension")
-        && node.attribute("Category") == Some("windows.startupTask")
-        && ["Executable", "EntryPoint", "Parameters"]
-            .iter()
-            .all(|&key| !node.has_attribute(key))
+pub(crate) fn alias_directory() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\WindowsApps"))
 }
 
 // Slack and Paint repeat some or all of the application target on their alias.
@@ -64,14 +27,30 @@ fn startup_extension(node: Node<'_, '_>) -> bool {
 fn alias_extension(app: Node<'_, '_>, node: Node<'_, '_>) -> bool {
     node.has_tag_name("Extension")
         && node.attribute("Category") == Some("windows.appExecutionAlias")
-        && !node.has_attribute("Parameters")
+        && same_target(app, node)
+}
+
+fn same_target(app: Node<'_, '_>, node: Node<'_, '_>) -> bool {
+    !node.has_attribute("Parameters")
         && ["Executable", "EntryPoint"].iter().all(|&key| {
             node.attribute(key)
                 .is_none_or(|value| Some(value) == app.attribute(key))
         })
 }
 
-fn resolve(family: &str, matches: impl Fn(Node<'_, '_>) -> bool) -> Option<String> {
+// UAP10 and UAP11 qualify launch options with XML namespaces. Looking
+// up only the unqualified "Parameters" attribute loses that distinction.
+fn overrides_launch(node: Node<'_, '_>) -> bool {
+    node.attributes().any(|attribute| {
+        matches!(
+            attribute.name(),
+            "Parameters" | "CurrentDirectoryPath" | "HostId" | "StartPage"
+        )
+    })
+}
+
+fn resolve(identity: &str, task_id: Option<&str>) -> Option<String> {
+    let (family, id) = identity.split_once('!')?;
     if !family.contains('_')
         || !family
             .bytes()
@@ -81,30 +60,69 @@ fn resolve(family: &str, matches: impl Fn(Node<'_, '_>) -> bool) -> Option<Strin
     }
     let manifest = manifest(family)?;
     let doc = Document::parse(&manifest).ok()?;
-    let app = doc.descendants().find(|node| {
+    let alias = declared_alias(&doc, id, task_id)?;
+    let aliases = alias_directory()?;
+    let path = aliases.join(family).join(alias);
+    if !alias_link(&path) || !alias_link(&aliases.join(alias)) {
+        return None;
+    }
+    path.to_str().map(str::to_owned)
+}
+
+fn declared_alias<'a>(
+    doc: &'a Document<'_>,
+    id: &str,
+    task_id: Option<&str>,
+) -> Option<&'a str> {
+    let mut apps = doc.descendants().filter(|node| {
         node.has_tag_name("Application")
             && node.attribute("EntryPoint") == Some("Windows.FullTrustApplication")
-            && matches(*node)
-    })?;
+            && node.attribute("Id") == Some(id)
+    });
+    let app = apps.next()?;
+    if let Some(task_id) = task_id {
+        // Different tasks of one app may start different executables or pass
+        // distinct parameters. An AUMID alone is not evidence of a duplicate.
+        let mut tasks = app.descendants().filter(|node| {
+            node.has_tag_name("StartupTask") && node.attribute("TaskId") == Some(task_id)
+        });
+        let extension = tasks.next()?.parent_element()?;
+        if apps.next().is_some()
+            || tasks.next().is_some()
+            || !extension.has_tag_name("Extension")
+            || extension.attribute("Category") != Some("windows.startupTask")
+            || !same_target(app, extension)
+            || overrides_launch(extension)
+        {
+            return None;
+        }
+    }
+
     let exe = Path::new(app.attribute("Executable")?)
         .file_name()?
         .to_str()?;
     let alias = app
         .descendants()
         .filter(|node| alias_extension(app, *node))
+        .filter(|node| task_id.is_none() || !overrides_launch(*node))
         .flat_map(|node| node.descendants())
         .filter(|node| node.has_tag_name("ExecutionAlias"))
         .filter_map(|node| node.attribute("Alias"))
         .find(|name| {
             name.eq_ignore_ascii_case(exe) && name.to_ascii_lowercase().ends_with(".exe")
         })?;
-    let aliases = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-        .join(r"Microsoft\WindowsApps");
-    let path = aliases.join(family).join(alias);
-    if !alias_link(&path) || !alias_link(&aliases.join(alias)) {
-        return None;
+    if task_id.is_some() {
+        let declarations = doc.descendants().filter(|node| {
+            node.has_tag_name("ExecutionAlias")
+                && node
+                    .attribute("Alias")
+                    .is_some_and(|name| name.eq_ignore_ascii_case(alias))
+        });
+        if declarations.count() != 1 {
+            return None;
+        }
     }
-    path.to_str().map(str::to_owned)
+    Some(alias)
 }
 
 fn alias_link(path: &Path) -> bool {

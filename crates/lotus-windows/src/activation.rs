@@ -313,18 +313,18 @@ pub(crate) fn launch_startup(
     target: &str,
     arguments: Option<&str>,
 ) -> Result<(), ActivationError> {
-    launch_request(LaunchRequest::new(target, arguments)?)
+    // Run has already been expanded and validated. A Startup folder entry is a
+    // literal filename, including any percent signs. Let the shell open the link
+    // itself so it keeps its own arguments, working directory and show command.
+    let request = LaunchRequest::literal(target, arguments)?;
+    let _apartment = request.enter_apartment()?;
+    shell_execute(request, None)
 }
 
 fn launch_request(request: LaunchRequest) -> Result<(), ActivationError> {
     // Shell handlers can require an STA. Complete their work before its teardown;
     // this thread has no COM objects to service while waiting for the next job.
-    let _apartment = crate::com::SingleThreadedApartment::enter().map_err(|source| {
-        ActivationError::Launch {
-            target: request.target.clone(),
-            source,
-        }
-    })?;
+    let _apartment = request.enter_apartment()?;
     let alias = request
         .arguments
         .is_none()
@@ -335,9 +335,16 @@ fn launch_request(request: LaunchRequest) -> Result<(), ActivationError> {
                 .is_some_and(|s| s.active_sign_in())
         })
         .and_then(packaged::application_alias);
-    let file = wide_null(alias.as_deref().unwrap_or(&request.target));
+    shell_execute(request, alias.as_deref())
+}
+
+fn shell_execute(
+    request: LaunchRequest,
+    alias: Option<&str>,
+) -> Result<(), ActivationError> {
+    let file = wide_null(alias.unwrap_or(&request.target));
     let parameters = request.arguments.as_deref().map(wide_null);
-    let mut execute = SHELLEXECUTEINFOW {
+    let mut info = SHELLEXECUTEINFOW {
         cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>())
             .expect("SHELLEXECUTEINFOW size fits u32"),
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
@@ -349,7 +356,7 @@ fn launch_request(request: LaunchRequest) -> Result<(), ActivationError> {
         ..SHELLEXECUTEINFOW::default()
     };
 
-    unsafe { ShellExecuteExW(&raw mut execute) }.map_err(|source| ActivationError::Launch {
+    unsafe { ShellExecuteExW(&raw mut info) }.map_err(|source| ActivationError::Launch {
         target: request.target,
         source: source.into(),
     })
@@ -373,6 +380,16 @@ struct LaunchRequest {
 
 impl LaunchRequest {
     fn new(target: &str, arguments: Option<&str>) -> Result<Self, ActivationError> {
+        let mut request = Self::literal(target, arguments)?;
+        request.target = expand_environment_variables(target)
+            .ok_or(ActivationError::EnvironmentExpansion)?;
+        if request.target.trim().is_empty() {
+            return Err(ActivationError::EmptyLaunchTarget);
+        }
+        Ok(request)
+    }
+
+    fn literal(target: &str, arguments: Option<&str>) -> Result<Self, ActivationError> {
         if target.contains('\0') || arguments.is_some_and(|value| value.contains('\0')) {
             return Err(ActivationError::InvalidLaunchText);
         }
@@ -380,14 +397,20 @@ impl LaunchRequest {
             return Err(ActivationError::EmptyLaunchTarget);
         }
 
-        let target = expand_environment_variables(target)
-            .ok_or(ActivationError::EnvironmentExpansion)?;
-        if target.trim().is_empty() {
-            return Err(ActivationError::EmptyLaunchTarget);
-        }
         Ok(Self {
-            target,
+            target: target.to_owned(),
             arguments: arguments.map(str::to_owned),
+        })
+    }
+
+    fn enter_apartment(
+        &self,
+    ) -> Result<crate::com::SingleThreadedApartment, ActivationError> {
+        crate::com::SingleThreadedApartment::enter().map_err(|source| {
+            ActivationError::Launch {
+                target: self.target.clone(),
+                source,
+            }
         })
     }
 }
