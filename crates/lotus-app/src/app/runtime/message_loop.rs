@@ -36,10 +36,6 @@ pub(crate) fn run_message_loop(
     auxiliary: &mut ModuleHost,
 ) -> Result<(), AppError> {
     MessageLoop {
-        tiling: runtime
-            .integration
-            .owns_work_area()
-            .then(lotus_windows::desktop::Tiling::new),
         supervisor: (runtime.session == crate::app::Session::Standalone)
             .then(lotus_windows::desktop::host::Supervisor::inherited)
             .flatten(),
@@ -73,7 +69,6 @@ pub(crate) fn flush_frame(
 }
 
 struct MessageLoop<'a, 'runtime> {
-    tiling: Option<lotus_windows::desktop::Tiling>,
     supervisor: Option<lotus_windows::desktop::host::Supervisor>,
     heartbeat: UiHeartbeatTimer,
     auto_hide_transition: bool,
@@ -205,8 +200,8 @@ impl MessageLoop<'_, '_> {
     }
 
     fn handle_desktop_shortcut(&mut self, message: &NativeMessage) -> bool {
-        if let Some(tiling) = self.tiling.as_mut()
-            && let Some(action) = tiling.handle(message, self.window_tracker)
+        if self.runtime.integration.owns_work_area()
+            && let Some(action) = lotus_windows::desktop::desktop_action(message)
         {
             use lotus_windows::desktop::DesktopAction;
             let owner = self.primary_dock.window().handle();
@@ -221,7 +216,6 @@ impl MessageLoop<'_, '_> {
                     };
                     execute_system_action(action, owner);
                 }
-                DesktopAction::Arranged => {}
             }
             return true;
         }
@@ -354,9 +348,6 @@ impl MessageLoop<'_, '_> {
         {
             lotus_windows::interaction::request_exit(0);
             return Ok(());
-        }
-        if let Some(tiling) = self.tiling.as_mut() {
-            tiling.finish_restore();
         }
         crate::app::shell_launch::poll(self.auxiliary);
         crate::app::activation::poll_close_failures(self.primary_dock.window().handle());

@@ -123,6 +123,11 @@ impl Targets {
         }
     }
 
+    pub(super) fn lifecycle(message: u32, w: WPARAM) -> bool {
+        // Window lifecycle and display configuration changed, both scalar.
+        matches!(w.0, 0x11..=0x18 | 0x23) && message != 0 && MESSAGE.get() == Some(&message)
+    }
+
     pub(super) fn requested(message: u32, w: WPARAM) -> bool {
         w.0 == HSHELL_GETMINRECT as usize && MESSAGE.get() == Some(&message) && message != 0
     }

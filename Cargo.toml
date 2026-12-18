@@ -15,7 +15,7 @@ members = [
     "crates/lotus-window-material",
     "crates/lotus-windows",
 ]
-exclude = ["vendor/lotus-framework"]
+exclude = ["vendor/lotus-framework", "vendor/nickel-uwu"]
 resolver = "3"
 
 [profile.dev]

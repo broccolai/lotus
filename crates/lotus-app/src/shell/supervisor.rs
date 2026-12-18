@@ -146,7 +146,7 @@ impl NativeSession {
     }
 
     fn start(&mut self, dock: &Dock, mode: Mode) {
-        if !self.enabled {
+        if !self.enabled || self.controller.is_some() {
             return;
         }
         lotus_windows::diagnostics::record_diagnostic(
@@ -169,7 +169,7 @@ impl NativeSession {
         probe: &mut host::SessionProbe,
         material: &mut super::material::Experiment,
     ) {
-        if !self.enabled || (!dock.ready && self.controller.is_none()) {
+        if !self.enabled || !dock.ready {
             return;
         }
         if let Some(active) = self.controller.as_ref().filter(|active| !active.finished()) {
@@ -244,11 +244,15 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
     let rehearsal = mode == Mode::Rehearsal;
     lotus_windows::dpi::enable_per_monitor_v2()?;
     let mut probe = (!rehearsal).then(host::SessionProbe::begin);
+    let controller = (mode == Mode::NativeDaily)
+        .then(host::NativeTrial::begin_desktop)
+        .transpose()?;
     let background = DesktopHost::create(rehearsal)?;
     let mut material = super::material::Experiment::default();
     // Reverse drop order keeps the desktop owner alive through controller
     // shutdown, including every early return through the error paths.
     let mut native = NativeSession::new(mode);
+    native.controller = controller;
     if let Some(probe) = &mut probe {
         probe.sample("desktop-created");
         // Start once per real sign-in. The helper checks again before activation.

@@ -230,6 +230,12 @@ unsafe extern "system" fn receive(
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         }
         WM_CLOSE => return LRESULT(0),
+        message if minimize::Targets::lifecycle(message, w) => {
+            if let Some(parent) = super::host::Supervisor::inherited() {
+                parent.forward_view_event(w.0, l.0);
+            }
+            return LRESULT(0);
+        }
         message if minimize::Targets::requested(message, w) => {
             let address = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
             let state = std::ptr::with_exposed_provenance::<RefCell<Registry>>(

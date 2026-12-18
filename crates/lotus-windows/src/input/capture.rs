@@ -9,8 +9,8 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
-    VK_MENU, VK_RCONTROL, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL,
+    VK_RMENU, VK_RSHIFT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, KillTimer, LLKHF_EXTENDED, MSG,
@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::mailbox::{self, CyclePush};
 use super::state::{
-    HookDecision, InputSequence, KeyEvent, PressedKeys, SequenceEffect, Transition,
+    HookDecision, InputSequence, KeyEvent, PressedKeys, SequenceEffect,
     is_physical_keyboard_key, transition_from_message,
 };
 use super::{
@@ -256,13 +256,6 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
         let Some(state) = borrowed.as_mut() else {
             return HookOutcome::Pass;
         };
-        if state.standalone
-            && key == VK_ESCAPE.0
-            && transition == Transition::Down
-            && !event.self_injected
-        {
-            crate::desktop::Tiling::cancel_drag();
-        }
         if let Some(delivery) = &mut state.alt_delivery {
             delivery.observe_key(event);
         } else if let Some(replay) = &mut state.alt_fallback {
@@ -293,7 +286,7 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
             InputReadiness::from_bits(state.shared.readiness.load(Ordering::Acquire));
         let pressed = state.sequence.pressed_keys();
         let shift = state.standalone
-            && (key == crate::desktop::SNIP || key == VK_LEFT.0 || key == VK_RIGHT.0)
+            && key == crate::desktop::SNIP
             && pressed.windows_chord(event, true);
         let shortcut = state.standalone && (shift || pressed.windows_chord(event, false));
         let (decision, win_disqualified) =

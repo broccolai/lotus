@@ -65,7 +65,7 @@ pub struct NativeTrial {
     thread: Option<JoinHandle<bool>>,
     id: Receiver<u32>,
     started: Receiver<()>,
-    stop: Sender<()>,
+    stop: Option<Sender<()>>,
 }
 
 impl NativeTrial {
@@ -76,6 +76,37 @@ impl NativeTrial {
     /// Consume the controller's single successful Start notification without waiting.
     pub fn take_started(&self) -> bool {
         self.started.try_recv().is_ok()
+    }
+
+    /// Start the shell STA before the wallpaper and dock register their windows.
+    pub fn begin_desktop() -> std::io::Result<Self> {
+        use std::io::Error;
+        use std::process::ExitCode;
+
+        verify_native_trial().map_err(|error| Error::other(error.to_string()))?;
+        let (tx, id) = mpsc::channel();
+        let (ready, started) = mpsc::channel();
+        let (notify, startup) = mpsc::sync_channel(1);
+        let thread = thread::Builder::new()
+            .name("lotus-desktop-services".into())
+            .spawn(move || {
+                // SAFETY: The id is consumed only while this thread is owned.
+                let _ = tx.send(unsafe { GetCurrentThreadId() });
+                nickel_uwu::run_embedded_host(notify, false) == ExitCode::SUCCESS
+            })?;
+        let controller = Self {
+            thread: Some(thread),
+            id,
+            started,
+            stop: None,
+        };
+        startup
+            .recv_timeout(Duration::from_secs(40))
+            .map_err(Error::other)?
+            .map_err(Error::other)?;
+        ready.send(()).map_err(Error::other)?;
+        record_message(LOG, "Native desktop services ready");
+        Ok(controller)
     }
 
     pub fn begin(dock: u32) -> std::io::Result<Self> {
@@ -95,7 +126,7 @@ impl NativeTrial {
             thread: Some(thread),
             id,
             started,
-            stop,
+            stop: Some(stop),
         })
     }
 
@@ -115,9 +146,14 @@ impl NativeTrial {
             .id
             .recv_timeout(Duration::from_millis(250))
             .is_ok_and(|id| {
+                let message = match &self.stop {
+                    Some(stop) if stop.send(()).is_ok() => STOP,
+                    Some(_) => return false,
+                    None => windows::Win32::UI::WindowsAndMessaging::WM_QUIT,
+                };
                 !thread.is_finished()
-                    && self.stop.send(()).is_ok()
-                    && unsafe { PostThreadMessageW(id, STOP, WPARAM(0), LPARAM(0)) }.is_ok()
+                    && unsafe { PostThreadMessageW(id, message, WPARAM(0), LPARAM(0)) }
+                        .is_ok()
             });
         // Wait for OS thread termination, including thread-local destructors,
         // before joining. The JoinHandle owns the handle throughout this wait.

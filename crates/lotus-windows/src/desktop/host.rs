@@ -72,11 +72,18 @@ pub(super) fn competing_desktop() -> bool {
     if shell.is_invalid() {
         return false;
     }
-    if host() != Some(shell) {
+    let Some(background) = host() else {
+        return true;
+    };
+    let mut pid = 0;
+    let mut owner = 0;
+    unsafe {
+        GetWindowThreadProcessId(shell, Some(&raw mut pid));
+        GetWindowThreadProcessId(background, Some(&raw mut owner));
+    }
+    if pid == 0 || pid != owner {
         return true;
     }
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(shell, Some(&raw mut pid)) };
     pid != std::process::id()
         && !Supervisor::inherited()
             .is_some_and(|parent| parent.sign_in && parent.pid == pid)
@@ -177,6 +184,35 @@ impl Supervisor {
             })
     }
 
+    pub(super) fn forward_view_event(&self, code: usize, window: isize) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetShellWindow, PostMessageW, RegisterWindowMessageW,
+        };
+        use windows::core::w;
+        static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        if !self.sign_in {
+            return;
+        }
+        // SAFETY: Only forward scalar lifecycle data to this supervisor's shell STA.
+        // Destruction notifications can refer to a window that no longer exists.
+        unsafe {
+            let target = GetShellWindow();
+            let mut pid = 0;
+            if target.is_invalid()
+                || GetWindowThreadProcessId(target, Some(&raw mut pid)) == 0
+                || pid != self.pid
+            {
+                return;
+            }
+            let msg =
+                *MESSAGE.get_or_init(|| RegisterWindowMessageW(w!("Lotus.Lab.ViewEvent")));
+            if msg != 0 {
+                let _ = PostMessageW(Some(target), msg, WPARAM(code), LPARAM(window));
+            }
+        }
+    }
+
     pub fn active_sign_in(&self) -> bool {
         self.sign_in && self.window().is_some() && !competing_desktop()
     }
@@ -249,10 +285,18 @@ pub fn can_arm_trial() -> bool {
     unsafe { GetWindowThreadProcessId(tray, Some(&raw mut pid)) };
     // This command runs outside the supervisor's inherited environment.
     let shell = unsafe { windows::Win32::UI::WindowsAndMessaging::GetShellWindow() };
-    pid != 0
-        && (shell.is_invalid() || host() == Some(shell))
-        && !another_tray(pid)
-        && responsive(pid)
+    let same_owner = shell.is_invalid()
+        || host().is_some_and(|background| {
+            let mut owner = 0;
+            let mut desktop = 0;
+            // SAFETY: Each borrowed window is queried for its owning process only.
+            unsafe {
+                GetWindowThreadProcessId(background, Some(&raw mut owner));
+                GetWindowThreadProcessId(shell, Some(&raw mut desktop));
+            }
+            owner != 0 && owner == desktop
+        });
+    pid != 0 && same_owner && !another_tray(pid) && responsive(pid)
 }
 
 const MATERIAL: u32 = WM_APP + 58;

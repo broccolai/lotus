@@ -8,6 +8,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+nickel-uwu = { path = "../../vendor/nickel-uwu" }
 atomic-write-file.workspace = true
 lotus-assets.workspace = true
 lotus-core.workspace = true

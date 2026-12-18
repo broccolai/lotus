@@ -1,6 +1,12 @@
-# Microsoft Snap dependency check
+# Native Snap in Lotus
 
-Keep Snap out of the sign-in selection. On December 16 the Microsoft Snap component could subscribe to a local set of services, but its Application View Manager could not initialize. There is no verified portrait stacking, hover picker, Win+Z layout selection, Snap Assist or snap group support from this experiment. Lotus retains its existing window placement behavior.
+The recurring native sign-in starts the embedded Windows controller on a dedicated STA before the wallpaper and dock. The dock forwards window lifecycle events to its own supervisor. Windows handles edge drags, layout selection and arrow placement. Lotus keeps Win+D, Win+E and Win+Shift+S. The old tiler is preserved locally on `archive/standalone-custom-tiler` at `d65c012`.
+
+This is an experimental local build. It uses a process-local compatibility change in the supervisor and private Windows interfaces. It requires the exact Windows binaries verified in `host/verified.rs` and `native_trial.rs`, plus the two matching PDBs under `%LOCALAPPDATA%\Lotus\native-symbols\<pdb>\<key>\<pdb>`. The resolver checks their digests in memory. It never downloads files during sign-in. A build mismatch can leave ordinary Lotus without Snap. Early startup failure retains Explorer recovery.
+
+Win+Z is reserved and intentionally ignored because opening its XAML flyout crashed the guest shell. Maximize hover has no verified picker. The seven-component diagnostics and the older results below describe separate experiments.
+
+## Historical dependency check
 
 See the [dependency tree and test order](native-snap-tree.md) for the services behind each path.
 
