@@ -382,6 +382,50 @@ pub fn selected_by_policy(executable: &Path) -> bool {
     })
 }
 
+/// Userinit normally releases Welcome itself. Only take responsibility when
+/// Windows has explicitly delegated the switch to this sign-in executable.
+pub fn finish_desktop_switch() {
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+
+    use crate::diagnostics::{record_diagnostic, record_message};
+
+    const LOG: &str = "shell.desktop_switch";
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let key = format!(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\{}",
+        exe.display()
+    );
+    if windows_registry::LOCAL_MACHINE
+        .open(&key)
+        .and_then(|entry| entry.get_u32("HandlesShellDesktopSwitchEvent"))
+        .ok()
+        != Some(1)
+        || !selected_by_policy(&exe)
+        || ending_session()
+        || !desktop_present()
+        || competing_desktop()
+    {
+        return;
+    }
+
+    // SAFETY: Open only the existing event in this session. Never create or
+    // reset it. Transfer the non-inheritable handle to an owner immediately.
+    let result = unsafe {
+        OpenEventW(EVENT_MODIFY_STATE, false, w!("ShellDesktopSwitchEvent")).and_then(
+            |event| {
+                let _owner = OwnedHandle::from_raw_handle(event.0);
+                SetEvent(event)
+            },
+        )
+    };
+    match result {
+        Ok(()) => record_diagnostic(LOG, "Desktop switch signalled after first frame"),
+        Err(error) => record_message(LOG, &error.to_string()),
+    }
+}
+
 pub fn windows_directory() -> std::io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
 

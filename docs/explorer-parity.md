@@ -54,12 +54,26 @@ The following RVAs are lookup aids for this build only.
   advertise support until the receiving window handles the relevant requests.
   Check one inert window with a changing progress value, overlay removal,
   close and reopen, then dock restart. Do not infer toast delivery from this.
-* **Desktop switch.** _FireDesktopSwitchIfReady (0x85598) separately signals
-  ShellDesktopSwitchEvent. Its object existed in the sampled session. The
-  check never waited on it or changed its state. References include Winlogon,
-  Userinit, assigned access, Start, dashboard prelaunch and boot presentation.
-  This is not a general indication that notification banners are available.
-  Do not signal either event speculatively.
+* **Desktop switch.** Explorer's _FireDesktopSwitchIfReady (0x85598) signals
+  ShellDesktopSwitchEvent. On this build Userinit normally releases Welcome
+  itself for a custom shell. It delegates when the exact configured path has
+  HandlesShellDesktopSwitchEvent (DWORD 1) under
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\<full executable path>`.
+  Lotus only reads this setting. On the first responsive dock frame it checks
+  the selected shell and desktop ownership and signals the existing event once.
+  This is separate from notification readiness.
+
+  On a single-display 26100 guest, ordinary Lotus showed about 0.98 seconds
+  of dark desktop before wallpaper. Waiting for desktop visual messages still
+  left about 0.86 seconds. Stock Explorer and delegated Lotus both faded from
+  Welcome directly into wallpaper, icons and taskbar in sampled frames.
+  Lotus began fading at 13.58 seconds and was fully visible by 13.81 seconds.
+  This changes when the desktop is revealed. It does not speed up loading.
+  The registration is undocumented and was tested only in the disposable VM.
+  Verify failure recovery before rollout. A shell that never signals could
+  leave Welcome waiting. Remove the delegation before reverting to a build
+  that does not signal.
+
 * **Notification delivery.** Explorer's
   CLogonTaskFramework::NotifyShellCompletionIfNecessary (0x87090)
   publishes two distinct states. On this build the session-specific

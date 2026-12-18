@@ -106,6 +106,7 @@ impl Session {
             Startup::Daily(grant) => grant.restore()?,
             Startup::Once => {}
         }
+        host::finish_desktop_switch();
         if matches!(self.services, Services::AwaitingTrial) {
             record_diagnostic(LOG, "Consumed one-sign-in request");
             match NativeController::begin_trial(pid) {
