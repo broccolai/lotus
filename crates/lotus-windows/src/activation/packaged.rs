@@ -80,6 +80,9 @@ fn declared_alias<'a>(
             && node.attribute("Id") == Some(id)
     });
     let app = apps.next()?;
+    if apps.next().is_some() {
+        return None;
+    }
     if let Some(task_id) = task_id {
         // Different tasks of one app may start different executables or pass
         // distinct parameters. An AUMID alone is not evidence of a duplicate.
@@ -87,8 +90,7 @@ fn declared_alias<'a>(
             node.has_tag_name("StartupTask") && node.attribute("TaskId") == Some(task_id)
         });
         let extension = tasks.next()?.parent_element()?;
-        if apps.next().is_some()
-            || tasks.next().is_some()
+        if tasks.next().is_some()
             || !extension.has_tag_name("Extension")
             || extension.attribute("Category") != Some("windows.startupTask")
             || !same_target(app, extension)
@@ -104,25 +106,21 @@ fn declared_alias<'a>(
     let alias = app
         .descendants()
         .filter(|node| alias_extension(app, *node))
-        .filter(|node| task_id.is_none() || !overrides_launch(*node))
+        .filter(|node| !overrides_launch(*node))
         .flat_map(|node| node.descendants())
         .filter(|node| node.has_tag_name("ExecutionAlias"))
         .filter_map(|node| node.attribute("Alias"))
         .find(|name| {
             name.eq_ignore_ascii_case(exe) && name.to_ascii_lowercase().ends_with(".exe")
         })?;
-    if task_id.is_some() {
-        let declarations = doc.descendants().filter(|node| {
-            node.has_tag_name("ExecutionAlias")
-                && node
-                    .attribute("Alias")
-                    .is_some_and(|name| name.eq_ignore_ascii_case(alias))
-        });
-        if declarations.count() != 1 {
-            return None;
-        }
-    }
-    Some(alias)
+    // The alias path identifies a package and a filename, not an application ID.
+    let declarations = doc.descendants().filter(|node| {
+        node.has_tag_name("ExecutionAlias")
+            && node
+                .attribute("Alias")
+                .is_some_and(|name| name.eq_ignore_ascii_case(alias))
+    });
+    (declarations.count() == 1).then_some(alias)
 }
 
 fn alias_link(path: &Path) -> bool {
