@@ -1,5 +1,19 @@
 # Application Manager in Lotus
 
+## Removal checklist
+
+Before replacing a Windows feature, record whether removing Application Manager (slot 4) actually breaks it. Keep the last working configuration and the evidence for each decision. Update this table when a feature changes or a comparison resolves a dependency.
+
+| Capability | Current assessment | Evidence or missing check |
+| --- | --- | --- |
+| Native Snap and Snap Assist | Current path depends on it | [Application View Manager requests slot 4 services](native-snap-tree.md). Native snapping works on the daily PC. A standalone alternative has not been demonstrated. |
+| Windows Settings and other hosted app windows | Removal risk | Settings launched without a usable window on the seven-service shell and opened with the embedded host. Several services changed together. Check actual windows, focus, restore and relaunch before retiring the host. |
+| Volume and network flyouts | Unknown | [Quick Settings works with the embedded host](windows-shell-components.md#embedded-desktop-checks). Lotus currently chooses that route based on shell ownership. That check does not prove a Windows dependency on slot 4. |
+| Snipping and image paste, acrylic, wallpaper and tray callbacks | Previously worked without slot 4 | The earlier shell supported these. Preserve the [clipboard broker](native-clipboard.md) and other necessary services when comparing configurations. |
+| Lotus dock, search and startup | Separate Lotus code paths | Check the launched app separately. Dispatch success does not establish that a window appeared or that background startup stayed quiet. |
+
+Replacing Snap alone would leave the hosted-window question open. Remove the compatibility change only after the remaining required workflows pass without it.
+
 ## What the embedded host adds
 
 The recurring native shell now starts [the embedded host](../crates/lotus-windows/src/desktop/host/native_trial.rs) before creating the wallpaper. It runs a different controller configuration from the original component trials. The [host](../vendor/nickel-uwu/src/host.rs) includes a process-local compatibility change. Windows still enforces the constraint described below.
