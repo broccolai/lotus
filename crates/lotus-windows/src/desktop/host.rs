@@ -17,7 +17,7 @@ mod startup;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 
-pub use background::{Action, DesktopHost};
+pub use background::{Action, DesktopHost, DesktopMode};
 pub use material::run_material_helper;
 pub use menu::show_desktop_menu;
 pub use policy::SessionProbe;

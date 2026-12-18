@@ -38,6 +38,14 @@ pub enum Action {
     SignOut,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DesktopMode {
+    Rehearsal,
+    Wallpaper,
+    /// Shell32 or the embedded controller must own desktop registration.
+    Windows,
+}
+
 pub struct DesktopHost {
     view: Option<super::view_process::DesktopView>,
     window: NativeWindow<Wallpaper>,
@@ -45,15 +53,7 @@ pub struct DesktopHost {
 }
 
 impl DesktopHost {
-    pub fn create(rehearsal: bool) -> Result<Self, NativeError> {
-        Self::build(rehearsal, false)
-    }
-
-    pub fn native() -> Result<Self, NativeError> {
-        Self::build(false, true)
-    }
-
-    fn build(rehearsal: bool, native: bool) -> Result<Self, NativeError> {
+    pub fn create(mode: DesktopMode) -> Result<Self, NativeError> {
         let instance = current_instance()?;
         let class = WNDCLASSW {
             hInstance: instance,
@@ -78,18 +78,18 @@ impl DesktopHost {
         // SAFETY: procedure retains only the creation pointer until WM_NCDESTROY.
         let window =
             unsafe { NativeWindow::create(instance, CLASS, spec, Box::default())? };
-        let view = native
+        let view = (mode == DesktopMode::Windows)
             .then(|| super::view_process::DesktopView::start(window.hwnd()))
             .flatten();
         let host = Self {
             view,
             window,
-            rehearsal,
+            rehearsal: mode == DesktopMode::Rehearsal,
         };
         if host.view.is_none() {
             host.place()?;
         }
-        if !rehearsal && !native {
+        if mode == DesktopMode::Wallpaper {
             register_desktop(host.window.hwnd());
         }
 
@@ -122,6 +122,19 @@ impl DesktopHost {
         )
     }
 
+    fn maintain_desktop(&mut self) {
+        if self.view.as_mut().is_some_and(|view| !view.maintain()) {
+            self.view = None;
+            if !super::desktop_present() && !super::ending_session() {
+                register_desktop(self.window.hwnd());
+                let _ = self.place();
+            }
+        }
+        if self.window.is_visible() && self.window.state().poll() {
+            let _ = unsafe { InvalidateRect(Some(self.window.hwnd()), None, false) };
+        }
+    }
+
     pub fn next_action(&mut self) -> Result<Action, crate::interaction::MessagePumpError> {
         loop {
             let Some(message) = next_message()? else {
@@ -130,18 +143,7 @@ impl DesktopHost {
             if message.target_window() == Some(self.window.handle()) {
                 match message.id() {
                     WM_TIMER if message.parameter() == 1 => {
-                        if self.view.as_mut().is_some_and(|view| !view.maintain()) {
-                            self.view = None;
-                            if !super::desktop_present() && !super::ending_session() {
-                                register_desktop(self.window.hwnd());
-                                let _ = self.place();
-                            }
-                        }
-                        if self.window.is_visible() && self.window.state().poll() {
-                            let _ = unsafe {
-                                InvalidateRect(Some(self.window.hwnd()), None, false)
-                            };
-                        }
+                        self.maintain_desktop();
                         return Ok(Action::Tick);
                     }
                     RESTART => {

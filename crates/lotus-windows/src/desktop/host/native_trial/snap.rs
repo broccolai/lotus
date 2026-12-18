@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadPro
 use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
 use super::super::material::{IImmersiveShellComponent, Services};
+use super::super::{DesktopHost, DesktopMode};
 use super::{Apartment, Result, monitor_count, verified};
 use crate::diagnostics::record_diagnostic;
 
@@ -116,7 +117,7 @@ fn run(desktop: HDESK, id: &str) -> Result<()> {
             apartmentType: DQTAT_COM_NONE,
         })?
     };
-    let _owner = super::super::DesktopHost::create(false)?;
+    let _owner = DesktopHost::create(DesktopMode::Wallpaper)?;
     require_isolated(id)?;
     let shell = unsafe { GetShellWindow() };
     if shell.is_invalid()

@@ -17,17 +17,7 @@ pub(super) enum End {
 pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
     lotus_windows::dpi::enable_per_monitor_v2()?;
 
-    // Shell32 must register its desktop before the controller starts. Keep
-    // the recovery window and desktop child alive until services stop.
-    let mut background = if matches!(
-        mode,
-        Mode::Daily(_, super::permission::Native::Recurring(_))
-    ) {
-        DesktopHost::native()?
-    } else {
-        DesktopHost::create(matches!(mode, Mode::Rehearsal))?
-    };
-    let session = Session::begin(mode, background.has_desktop_view())?;
+    let (mut background, session) = Session::begin(mode)?;
     supervise(executable, &mut background, session)
 }
 
@@ -37,10 +27,6 @@ fn supervise(
     mut session: Option<Session>,
 ) -> Result<End> {
     let rehearsal = session.is_none();
-    if let Some(session) = &mut session {
-        session.desktop_created();
-    }
-
     let mut dock = Dock::start(executable, false, rehearsal)?;
     let mut failures = 0;
     let end = loop {
