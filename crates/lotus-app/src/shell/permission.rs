@@ -1,17 +1,171 @@
-//! Sign-in permission belongs to one exact launcher. Only the supervisor
-//! can restore recurring permission after the first responsive frame.
+//! Only the supervisor moves armed markers into pending ones. Commands can revoke
+//! pending permission, but cannot create it. Restoration never writes a new grant.
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{fs, io};
 
 use lotus_windows::desktop::host;
+use lotus_windows::diagnostics::record_message;
 
 use super::Result;
 
-fn permission_path() -> Result<PathBuf> {
-    Ok(host::profile_directory()
-        .ok_or("Missing local app data")?
-        .join("next-sign-in"))
+const ONCE: &str = "next-sign-in";
+const DAILY: &str = "daily-sign-in";
+const STARTING: &str = "starting";
+const TRIAL: &str = "native-once";
+const NATIVE: &str = "native-daily";
+const RUNNING: &str = "native-running";
+const NATIVE_MARKERS: &[&str] = &[RUNNING, NATIVE, TRIAL];
+const ALL: &[&str] = &[STARTING, DAILY, ONCE, RUNNING, NATIVE, TRIAL];
+
+pub(super) enum Mode {
+    Rehearsal,
+    Once,
+    Daily(Pending, Native),
+}
+
+pub(super) enum Native {
+    Off,
+    Trial,
+    Recurring(Pending),
+}
+
+// The supervisor mutex excludes other supervisors, but not --cancel or a fresh
+// --enable-* command. Serialize only marker transactions, never COM or dock work.
+struct Markers {
+    root: PathBuf,
+    _lock: File,
+}
+
+impl Markers {
+    fn open() -> Result<Self> {
+        let root = host::profile_directory().ok_or("Missing local app data")?;
+        fs::create_dir_all(&root)?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("permission.lock"))?;
+        for _ in 0..100 {
+            match lock.try_lock() {
+                Ok(()) => return Ok(Self { root, _lock: lock }),
+                Err(fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+        Err("Timed out waiting for sign-in permission".into())
+    }
+
+    fn matches(&self, name: &str, executable: &Path) -> bool {
+        fs::read_to_string(self.root.join(name))
+            .is_ok_and(|value| Path::new(&value) == executable)
+    }
+
+    fn remove(&self, names: &[&str]) -> io::Result<()> {
+        // A damaged marker must not prevent cancellation of the others.
+        let mut result = Ok(());
+        for name in names {
+            if let Err(error) = remove(&self.root.join(name)) {
+                result = Err(error);
+            }
+        }
+        result
+    }
+
+    fn publish(&self, executable: &Path, name: &str) -> Result<()> {
+        let contents = executable.to_str().ok_or("Unsupported launcher path")?;
+        let pending = self
+            .root
+            .join(format!("permission-{}.tmp", std::process::id()));
+        let mut file = File::create_new(&pending)?;
+        let written = file
+            .write_all(contents.as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let result = written.and_then(|()| fs::rename(&pending, self.root.join(name)));
+        if result.is_err() {
+            let _ = remove(&pending);
+        }
+        Ok(result?)
+    }
+
+    fn claim(
+        &self,
+        executable: &Path,
+        armed: &'static str,
+        pending: &str,
+    ) -> io::Result<Pending> {
+        let path = self.root.join(pending);
+        fs::rename(self.root.join(armed), &path)?;
+        Ok(Pending {
+            path,
+            armed,
+            executable: executable.to_owned(),
+        })
+    }
+
+    fn native(self, executable: &Path) -> Result<Native> {
+        let trial = self.matches(TRIAL, executable);
+        self.remove(&[TRIAL, RUNNING])?;
+        if trial {
+            // Even an interrupted or inconsistent choice cannot grant both.
+            if self.matches(NATIVE, executable) {
+                self.remove(&[NATIVE])?;
+            }
+            return Ok(Native::Trial);
+        }
+        if !self.matches(NATIVE, executable) {
+            return Ok(Native::Off);
+        }
+        let pending = self.claim(executable, NATIVE, RUNNING)?;
+        drop(self);
+        verify_daily(executable)?;
+        Ok(Native::Recurring(pending))
+    }
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+// Dropping an unconfirmed attempt consumes it, including on early errors.
+// Only the original pending file can restore consent.
+pub(super) struct Pending {
+    path: PathBuf,
+    armed: &'static str,
+    executable: PathBuf,
+}
+
+impl Pending {
+    pub(super) fn restore(self) -> Result<()> {
+        let markers = Markers::open()?;
+        if !self.path.try_exists()? {
+            return Ok(()); // Cancelled or superseded while running.
+        }
+        let target = markers.root.join(self.armed);
+        if target.try_exists()?
+            || Path::new(&fs::read_to_string(&self.path)?) != self.executable
+            || (self.armed == NATIVE && !markers.matches(DAILY, &self.executable))
+        {
+            return Err("Sign-in permission changed during startup".into());
+        }
+        Ok(fs::rename(&self.path, target)?)
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Err(error) = remove(&self.path) {
+            record_message("shell.permission", &error.to_string());
+        }
+    }
 }
 
 pub(super) fn arm(executable: &Path, daily: bool) -> Result<()> {
@@ -23,99 +177,18 @@ pub(super) fn arm(executable: &Path, daily: bool) -> Result<()> {
             return Err(format!("Missing {file}").into());
         }
     }
-    cancel()?;
-    let mut path = permission_path()?;
-    if daily {
-        path.set_file_name("daily-sign-in");
-    }
-    publish(executable, &path)
-}
-
-fn publish(executable: &Path, path: &Path) -> Result<()> {
-    fs::create_dir_all(path.parent().ok_or("Missing trial directory")?)?;
-    let pending = path.with_file_name(format!("permission-{}.tmp", std::process::id()));
-    let mut file = fs::File::create_new(&pending)?;
-    let publish = (|| -> Result<()> {
-        use std::io::Write;
-        file.write_all(
-            executable
-                .to_str()
-                .ok_or("Unsupported launcher path")?
-                .as_bytes(),
-        )?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&pending, path)?;
-        Ok(())
-    })();
-    if publish.is_err() {
-        let _ = fs::remove_file(pending);
-    }
-    publish?;
-    Ok(())
-}
-
-pub(super) fn cancel() -> Result<()> {
-    let path = permission_path()?;
-    cancel_native()?;
-    for file in [
-        path.with_file_name("daily-sign-in"),
-        path.with_file_name("starting"),
-        path,
-    ] {
-        if let Err(error) = fs::remove_file(file)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error.into());
-        }
-    }
-    Ok(())
-}
-
-// Remove recurring permission before any shell work. A crash or power loss
-// before the first responsive dock leaves the next login in Explorer.
-pub(super) fn begin_daily(executable: &Path) -> bool {
-    let Ok(path) = permission_path() else {
-        return false;
+    let markers = Markers::open()?;
+    markers.remove(ALL)?;
+    let name = if daily {
+        DAILY
+    } else {
+        ONCE
     };
-    let daily = path.with_file_name("daily-sign-in");
-    fs::read_to_string(&daily).is_ok_and(|value| Path::new(&value) == executable)
-        && fs::rename(daily, path.with_file_name("starting")).is_ok()
-}
-
-pub(super) fn confirm_daily() -> Result<()> {
-    let path = permission_path()?;
-    fs::rename(
-        path.with_file_name("starting"),
-        path.with_file_name("daily-sign-in"),
-    )?;
-    Ok(())
-}
-
-pub(super) fn consume_trial(executable: &Path) -> bool {
-    let Ok(path) = permission_path() else {
-        return false;
-    };
-    let Ok(contents) = fs::read_to_string(&path) else {
-        return false;
-    };
-    let age = fs::metadata(&path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
-        .and_then(|time| time.elapsed().ok());
-    // A stale, mismatched or undeletable request must never start a trial.
-    fs::remove_file(path).is_ok()
-        && Path::new(&contents) == executable
-        && age.is_some_and(|age| age < Duration::from_secs(3600))
+    markers.publish(executable, name)
 }
 
 pub(super) fn arm_native(executable: &Path, daily: bool) -> Result<()> {
-    let path = permission_path()?;
-    if !host::selected_by_policy(executable)
-        || !host::can_arm_trial()
-        || Path::new(&fs::read_to_string(path.with_file_name("daily-sign-in"))?)
-            != executable
-    {
+    if !host::selected_by_policy(executable) || !host::can_arm_trial() {
         return Err("Native services require a healthy recurring Lotus setup".into());
     }
     if daily {
@@ -123,83 +196,59 @@ pub(super) fn arm_native(executable: &Path, daily: bool) -> Result<()> {
     } else {
         host::verify_native_trial()?;
     }
-    // A fresh choice supersedes pending requests and in-session renewal.
-    cancel_native()?;
+    let markers = Markers::open()?;
+    if !markers.matches(DAILY, executable) {
+        return Err("Native services require a healthy recurring Lotus setup".into());
+    }
+    markers.remove(NATIVE_MARKERS)?;
     let name = if daily {
-        "native-daily"
+        NATIVE
     } else {
-        "native-once"
+        TRIAL
     };
-    publish(executable, &path.with_file_name(name))
+    markers.publish(executable, name)
 }
 
 fn verify_daily(executable: &Path) -> Result<()> {
-    // Debug lab selection may add components or omit the broker. Exclude
-    // its launcher even if its configuration changes during startup.
+    // Debug lab selection may add components or omit the broker.
     if cfg!(debug_assertions) && executable == Path::new(r"C:\LotusLab\lotus-shell.exe") {
         return Err("Lab launchers support one-use diagnostics only".into());
     }
     host::verify_native_trial()
 }
 
-pub(super) fn begin_native_daily(executable: &Path) -> bool {
-    let attempt = || -> Result<bool> {
-        let path = permission_path()?;
-        let daily = path.with_file_name("native-daily");
-        if !daily.try_exists()? || Path::new(&fs::read_to_string(&daily)?) != executable {
-            return Ok(false);
-        }
-        // A crash or build mismatch leaves only ordinary daily permission.
-        fs::rename(daily, path.with_file_name("native-running"))?;
-        verify_daily(executable)?;
-        Ok(true)
-    };
-    attempt().unwrap_or_else(|error| {
-        lotus_windows::diagnostics::record_message(
-            "shell.native_daily",
-            &error.to_string(),
-        );
-        false
-    })
-}
-
-pub(super) fn renew_native_daily() -> Result<()> {
-    let path = permission_path()?;
-    // Cancellation removes the source, so shutdown cannot recreate consent.
-    let running = path.with_file_name("native-running");
-    if running.try_exists()? {
-        fs::rename(running, path.with_file_name("native-daily"))?;
-    }
-    Ok(())
-}
-
-pub(super) fn consume_native(executable: &Path) -> bool {
-    let Ok(path) = permission_path() else {
-        return false;
-    };
-    let path = path.with_file_name("native-once");
-    let Ok(content) = fs::read_to_string(&path) else {
-        return false;
-    };
-    fs::remove_file(path).is_ok() && Path::new(&content) == executable
-}
-
-pub(super) fn cancel_native_once() -> Result<()> {
-    let path = permission_path()?.with_file_name("native-once");
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
+pub(super) fn cancel() -> Result<()> {
+    Ok(Markers::open()?.remove(ALL)?)
 }
 
 pub(super) fn cancel_native() -> Result<()> {
-    let path = permission_path()?;
-    for name in ["native-running", "native-daily"] {
-        if let Err(error) = fs::remove_file(path.with_file_name(name))
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error.into());
-        }
+    Ok(Markers::open()?.remove(NATIVE_MARKERS)?)
+}
+
+pub(super) fn discard_one_use() -> Result<()> {
+    Ok(Markers::open()?.remove(&[ONCE, TRIAL])?)
+}
+
+pub(super) fn begin(executable: &Path) -> Result<Option<Mode>> {
+    let markers = Markers::open()?;
+    if markers.matches(DAILY, executable) {
+        markers.remove(&[ONCE])?;
+        let daily = markers.claim(executable, DAILY, STARTING)?;
+        let native = markers.native(executable).unwrap_or_else(|error| {
+            record_message("shell.native_daily", &error.to_string());
+            Native::Off
+        });
+        return Ok(Some(Mode::Daily(daily, native)));
     }
-    cancel_native_once()
+
+    // Leftovers from an interrupted attempt are never grants. Only a new
+    // supervisor can retire them. A one-use launch also requires a fresh request.
+    let once = markers.matches(ONCE, executable)
+        && fs::metadata(markers.root.join(ONCE))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age < Duration::from_secs(3600));
+    markers.remove(&[ONCE, STARTING, TRIAL, RUNNING])?;
+    Ok(once.then_some(Mode::Once))
 }

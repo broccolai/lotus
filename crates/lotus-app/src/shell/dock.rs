@@ -1,0 +1,170 @@
+//! Each replacement owns fresh readiness, probe counts and stop intent.
+//! The retry budget and all sign-in effects belong to its supervisor.
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use lotus_windows::desktop::{dock_blocked, host};
+use lotus_windows::diagnostics::{record_error, record_message};
+
+use super::Result;
+
+const STARTUP_PROBES: u8 = 30;
+const UNRESPONSIVE_PROBES: u8 = 20;
+const STABLE_PROBES: u8 = 120;
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+pub(super) enum Next {
+    Quit,
+    Restart { settings: bool },
+}
+
+enum Phase {
+    Starting,
+    Ready { published: bool },
+    Stopping(Instant, Next),
+}
+
+pub(super) enum Poll {
+    Waiting,
+    Responsive { stable: bool },
+    Stopped { next: Next, clean: bool },
+    Failed,
+}
+
+pub(super) struct Dock {
+    child: Child,
+    phase: Phase,
+    misses: u8,
+    healthy: u8,
+}
+
+impl Dock {
+    pub(super) fn start(
+        executable: &Path,
+        settings: bool,
+        rehearsal: bool,
+    ) -> Result<Self> {
+        if dock_blocked() || host::ending_session() {
+            return Err("A desktop appeared or sign-out began during startup".into());
+        }
+        let mut command = Command::new(executable);
+        command.arg("--standalone-shell");
+        host::attach(&mut command, rehearsal);
+        if settings {
+            command.arg("--open-settings");
+        }
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        record_message("shell.dock", &format!("Started PID {}", child.id()));
+        Ok(Self {
+            child,
+            phase: Phase::Starting,
+            misses: 0,
+            healthy: 0,
+        })
+    }
+
+    pub(super) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        matches!(self.phase, Phase::Ready { .. }) && self.misses == 0
+    }
+
+    pub(super) fn quitting(&self) -> bool {
+        matches!(self.phase, Phase::Stopping(_, Next::Quit))
+    }
+
+    pub(super) fn stop(&mut self, next: Next) {
+        if let Phase::Stopping(_, pending) = &mut self.phase {
+            if matches!(next, Next::Quit) {
+                *pending = next;
+            }
+            return;
+        }
+        self.phase = Phase::Stopping(Instant::now(), next);
+        host::close_dock(self.id());
+    }
+
+    pub(super) fn poll(&mut self) -> Result<Poll> {
+        let exited = self.child.try_wait()?;
+        if let Phase::Stopping(since, next) = self.phase {
+            if exited.is_none() {
+                if since.elapsed() < STOP_GRACE {
+                    return Ok(Poll::Waiting);
+                }
+                self.terminate()?;
+            }
+            return Ok(Poll::Stopped {
+                next,
+                clean: exited.is_some_and(|status| status.success()),
+            });
+        }
+        if let Some(status) = exited {
+            return Ok(if status.success() {
+                Poll::Stopped {
+                    next: Next::Quit,
+                    clean: true,
+                }
+            } else {
+                Poll::Failed
+            });
+        }
+
+        // Count actual probes. Time asleep or inside a desktop menu must not
+        // turn one timeout into an immediate forced restart.
+        if !host::responsive(self.id()) {
+            self.healthy = 0;
+            self.misses += 1;
+            let limit = if matches!(self.phase, Phase::Ready { .. }) {
+                UNRESPONSIVE_PROBES
+            } else {
+                STARTUP_PROBES
+            };
+            if self.misses < limit {
+                return Ok(Poll::Waiting);
+            }
+            self.terminate()?;
+            return Ok(Poll::Failed);
+        }
+
+        // A failed property publication is retried independently of first frame.
+        if !matches!(self.phase, Phase::Ready { published: true }) {
+            let result = host::confirm_dock_ready(self.id());
+            self.phase = Phase::Ready {
+                published: result.is_ok(),
+            };
+            if let Err(error) = result {
+                record_error("shell.dock_readiness", &error);
+            }
+        }
+        self.misses = 0;
+        self.healthy = self.healthy.saturating_add(1);
+        Ok(Poll::Responsive {
+            stable: self.healthy >= STABLE_PROBES,
+        })
+    }
+
+    fn terminate(&mut self) -> Result<()> {
+        // Only terminate the child represented by our process handle.
+        if self.child.try_wait()?.is_none() {
+            self.child.kill()?;
+            self.child.wait()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Dock {
+    fn drop(&mut self) {
+        if !host::ending_session() {
+            let _ = self.terminate();
+        }
+    }
+}
