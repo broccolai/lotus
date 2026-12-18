@@ -76,6 +76,9 @@ pub(super) fn activate_exact(
 }
 
 pub(super) fn launch(item: &DockItem) -> Result<ActivationOutcome, ActivationError> {
+    if item.launch.is_none() {
+        return focus_application(item, None);
+    }
     execute_activation(ActivationDecision::Launch, item).map(
         |completion| match completion {
             ActivationCompletion::Completed => ActivationOutcome::Launched,

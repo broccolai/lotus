@@ -1,6 +1,8 @@
 # Windows shell components under Lotus
 
-## Decision for Windows 11 25H2, build 26200.8875
+For current behavior see [Application Manager](application-manager-startup.md) and [native Snap](native-snap.md). The inventory below records the early limited controller and isolated probes. In particular, the status of slots 4, 6 and 44 below predates the embedded host. The Lotus tiler has since been retired.
+
+## Historical decision for Windows 11 25H2, build 26200.8875
 
 1. **Keep the trial limited. The original six-class run is recorded below. Slot 21 was subsequently verified for synthetic clipboard delivery in the VM and added to the one-sign-in trial.** It restored monitor discovery for capture and enabled acrylic. Before making it the daily path, repeat cold sign-in, display changes, sleep, dock restart and return to Explorer. Keep the smaller material helper as fallback.
 2. **Prioritize a usable snip.** The Microsoft rectangle selector appeared across all three displays and snips saved. Paste failed in a separate user test. Investigate image transfer independently of capture, clipboard history and toasts.

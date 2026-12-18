@@ -8,24 +8,39 @@ use lotus_core::window::{WindowId, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
+    GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, Result as WindowsResult};
+use windows::core::{BOOL, Result as WindowsResult, w};
 
 use crate::responsiveness::METRICS;
 const IMAGE_PATH_CAPACITY: usize = 32_768;
 const CLASS_NAME_CAPACITY: usize = 128;
+
+pub(super) struct ObservedWindow {
+    pub info: WindowInfo,
+    pub origin: WindowOrigin,
+    pub observed_at: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct WindowOrigin {
+    pub process_creation_time: u64,
+    pub thread_id: u32,
+    pub hosted_content: Option<(WindowId, u32)>,
+}
+
 pub(super) fn enumerate_windows(
     own_process_id: u32,
     process_cache: &mut ProcessMetadataCache,
-) -> WindowsResult<Vec<WindowInfo>> {
+) -> WindowsResult<Vec<ObservedWindow>> {
     let mut state = EnumerationState {
         own_process_id,
         windows: Vec::new(),
@@ -38,7 +53,7 @@ pub(super) fn enumerate_windows(
 }
 struct EnumerationState {
     own_process_id: u32,
-    windows: Vec<WindowInfo>,
+    windows: Vec<ObservedWindow>,
     process_cache: *mut ProcessMetadataCache,
     observed_processes: HashSet<u32>,
 }
@@ -61,13 +76,15 @@ fn window_info(
     own_process_id: u32,
     process_cache: &mut ProcessMetadataCache,
     observed_processes: &mut HashSet<u32>,
-) -> Option<WindowInfo> {
+) -> Option<ObservedWindow> {
     if !should_include_window(hwnd) {
         return None;
     }
+    // A destroy during enumeration must not look older than the window we saw.
+    let observed_at = unsafe { GetTickCount() };
     let mut process_id = 0;
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut process_id)) };
-    if process_id == 0 || process_id == own_process_id {
+    let thread_id = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut process_id)) };
+    if thread_id == 0 || process_id == 0 || process_id == own_process_id {
         return None;
     }
     let process = if observed_processes.contains(&process_id) {
@@ -82,14 +99,43 @@ fn window_info(
         process_app_user_model_id: process.app_user_model_id.clone(),
         ..WindowApplicationFacts::default()
     };
-    Some(WindowInfo {
+    let info = WindowInfo {
         id,
         process_id,
         incarnation: 0,
         title: window_title(hwnd),
         executable_path: process.executable_path.clone(),
         application_facts,
+    };
+    let origin = WindowOrigin {
+        process_creation_time: process.creation_time,
+        thread_id,
+        hosted_content: hosted_content(hwnd, &info),
+    };
+    Some(ObservedWindow {
+        info,
+        origin,
+        observed_at,
     })
+}
+
+fn hosted_content(frame: HWND, info: &WindowInfo) -> Option<(WindowId, u32)> {
+    if !info
+        .executable_name()?
+        .as_os_str()
+        .eq_ignore_ascii_case("ApplicationFrameHost.exe")
+    {
+        return None;
+    }
+    // The frame remains the activation target. A new cross-process CoreWindow
+    // identifies a new hosted view even if the frame itself never disappeared.
+    let child =
+        unsafe { FindWindowExW(Some(frame), None, w!("Windows.UI.Core.CoreWindow"), None) }
+            .ok()?;
+    let mut process_id = 0;
+    unsafe { GetWindowThreadProcessId(child, Some(&raw mut process_id)) };
+    (process_id != 0 && process_id != info.process_id)
+        .then_some((window_id(child)?, process_id))
 }
 
 #[derive(Default)]
@@ -104,12 +150,6 @@ struct ProcessMetadata {
 }
 
 impl ProcessMetadataCache {
-    pub(super) fn creation_time(&self, process_id: u32) -> Option<u64> {
-        self.entries
-            .get(&process_id)
-            .map(|entry| entry.creation_time)
-    }
-
     fn cached(&self, process_id: u32) -> Option<&ProcessMetadata> {
         self.entries.get(&process_id)
     }

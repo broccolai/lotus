@@ -92,15 +92,13 @@ impl LauncherCatalog<'_> {
 
     fn projection(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for item in self.items {
+        // Only pins contribute dock entries to compose_catalog.
+        for item in self.items.iter().filter(|item| item.is_pinned) {
             item.application_key.hash(&mut hasher);
             item.display_name.hash(&mut hasher);
-            item.launch_target.hash(&mut hasher);
-            item.arguments.hash(&mut hasher);
-            item.executable_path.hash(&mut hasher);
+            item.launch.hash(&mut hasher);
             item.icon_source.hash(&mut hasher);
             item.app_user_model_id.hash(&mut hasher);
-            item.is_pinned.hash(&mut hasher);
         }
         self.hidden.hash(&mut hasher);
         hasher.finish()

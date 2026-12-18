@@ -48,10 +48,12 @@ impl WindowTracker {
             let latest = dispatch.shared.latest.lock().map_err(|_| {
                 Error::new(E_FAIL, "Lotus window tracker state is unavailable")
             })?;
+            // Startup builds the window list directly. Leave the first foreground
+            // observation for the dock and switcher once both exist.
             dispatch
                 .shared
                 .snapshot_pending
-                .store(false, AtomicOrdering::Release);
+                .store(latest.foreground_revision != 0, AtomicOrdering::Release);
             latest.clone()
         };
         Ok(Self {
@@ -64,7 +66,7 @@ impl WindowTracker {
             own_process_id,
             fullscreen_window: snapshot.fullscreen_window,
             window_revision: snapshot.window_revision,
-            fullscreen_revision: snapshot.fullscreen_revision,
+            foreground_revision: 0,
             presentation_revision: 0,
         })
     }
@@ -76,7 +78,7 @@ impl WindowTracker {
             return changed;
         }
         self.next_worker_start = Instant::now() + RESTART_DELAY;
-        let initial = replacement_snapshot(self.window_revision, self.fullscreen_revision);
+        let initial = replacement_snapshot(self.window_revision, self.foreground_revision);
         match dispatch_worker(
             self.own_process_id,
             self.shared.ui_thread,
@@ -173,12 +175,12 @@ fn stop_worker(shared: &SharedState) {
 
 fn replacement_snapshot(
     window_revision: u64,
-    fullscreen_revision: u64,
+    foreground_revision: u64,
 ) -> PublishedSnapshot {
     PublishedSnapshot {
         windows: Arc::from([]),
         fullscreen_window: None,
         window_revision: window_revision.wrapping_add(1),
-        fullscreen_revision: fullscreen_revision.wrapping_add(1),
+        foreground_revision: foreground_revision.wrapping_add(1),
     }
 }

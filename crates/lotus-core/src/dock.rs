@@ -4,7 +4,8 @@ use std::path::Path;
 use crate::application::{
     ApplicationIdentity, ApplicationKey, ApplicationPresentationIcon,
     ApplicationResolution, LaunchSpec, PinnedApplicationAssignment, RegisteredApplication,
-    WindowApplicationAssignments, is_reliable_application_identity, normalized_path,
+    WindowApplicationAssignments, is_reliable_application_identity,
+    is_shared_host_executable, normalized_path,
 };
 use crate::settings::PinnedApp;
 use crate::window::{TrackedWindowKey, WindowInfo};
@@ -14,8 +15,8 @@ pub struct DockItem {
     pub application_key: ApplicationKey,
     pub id: String,
     pub display_name: String,
-    pub launch_target: String,
-    pub arguments: Option<String>,
+    /// A hosted window can be focused even when it has no independent launch command.
+    pub launch: Option<LaunchSpec>,
     pub executable_path: String,
     pub icon_source: String,
     pub presentation_icon: ApplicationPresentationIcon,
@@ -126,8 +127,7 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
                 || pinned.name.clone(),
                 |application| application.name.clone(),
             ),
-            launch_target: pinned.launch_target.clone(),
-            arguments: pinned.arguments.clone(),
+            launch: LaunchSpec::new(&pinned.launch_target, pinned.arguments.as_deref()),
             icon_source: icon_source.clone(),
             presentation_icon: ApplicationPresentationIcon::Source(icon_source),
             app_user_model_id: pinned
@@ -198,21 +198,15 @@ fn append_unpinned(
 
     items.extend(groups.into_iter().map(|(key, registered_index, windows)| {
         let registered = registered_index.and_then(|index| applications.get(index));
-        let pin_source = registered_index.is_none().then(|| {
-            windows
+        let (launch, pin_source, pin_eligible) = if let Some(app) = registered {
+            let allowed = windows
                 .iter()
-                .find(|window| assignments.can_pin(window.key()))
-                .map(WindowInfo::key)
-        });
-        let pin_source = pin_source.flatten();
-        let unregistered_launch = pin_source.and_then(|key| {
-            let ApplicationResolution::Unregistered { launch, .. } =
-                assignments.by_window.get(&key)?
-            else {
-                return None;
-            };
-            launch.clone()
-        });
+                .any(|window| assignments.can_pin(window.key()));
+            (Some(app.launch.clone()), None, allowed)
+        } else {
+            let (command, source) = running_launch(&windows, assignments);
+            (command, source, source.is_some())
+        };
         let executable_path = windows
             .first()
             .map_or_else(String::new, |window| path_text(&window.executable_path));
@@ -230,19 +224,7 @@ fn append_unpinned(
                 |application| application.id.clone(),
             ),
             display_name: presentation.display_name.clone(),
-            launch_target: registered.map_or_else(
-                || {
-                    unregistered_launch.as_ref().map_or_else(
-                        || executable_path.clone(),
-                        |launch| launch.target.clone(),
-                    )
-                },
-                |application| application.launch.target.clone(),
-            ),
-            arguments: registered.map_or_else(
-                || unregistered_launch.and_then(|launch| launch.arguments),
-                |application| application.launch.arguments.clone(),
-            ),
+            launch,
             icon_source,
             presentation_icon: presentation.icon.clone(),
             app_user_model_id: registered
@@ -254,11 +236,44 @@ fn append_unpinned(
                 }),
             executable_path,
             is_pinned: false,
-            pin_eligible: registered_index.is_some() || pin_source.is_some(),
+            pin_eligible,
             pin_source,
             windows,
         }
     }));
+}
+
+/// Keep a command and its source together. A window can forbid pinning and
+/// still provide a valid Open command.
+fn running_launch(
+    windows: &[WindowInfo],
+    assignments: &WindowApplicationAssignments,
+) -> (Option<LaunchSpec>, Option<TrackedWindowKey>) {
+    let mut open_only = None;
+    for window in windows {
+        let source = window.key();
+        let Some(ApplicationResolution::Unregistered { key, launch }) =
+            assignments.by_window.get(&source)
+        else {
+            continue;
+        };
+        if matches!(key, ApplicationKey::Ephemeral(_)) {
+            continue;
+        }
+        let command = launch
+            .clone()
+            .or_else(|| LaunchSpec::new(window.executable_path.to_str()?, None))
+            .filter(|command| {
+                command.arguments.is_some() || !is_shared_host_executable(&command.target)
+            });
+        if let Some(command) = command {
+            if assignments.can_pin(source) {
+                return (Some(command), Some(source));
+            }
+            open_only.get_or_insert(command);
+        }
+    }
+    (open_only, None)
 }
 
 fn window_key(

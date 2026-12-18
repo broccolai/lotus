@@ -1,4 +1,20 @@
-# Why Application Manager cannot start inside Lotus
+# Application Manager in Lotus
+
+## What the embedded host adds
+
+The recurring native shell now starts [the embedded host](../crates/lotus-windows/src/desktop/host/native_trial.rs) before creating the wallpaper. It runs a different controller configuration from the original component trials. The [host](../vendor/nickel-uwu/src/host.rs) includes a process-local compatibility change. Windows still enforces the constraint described below.
+
+The following observations came from disposable Windows 11 build 26100.8875 sessions. The host changed as a unit, so these comparisons cannot isolate slot 4 alone.
+
+| Workflow | Observed behavior | Limit |
+| --- | --- | --- |
+| Packaged app presentation | On the earlier seven-service shell, Settings started a process without a usable window. With the embedded host, Home appeared within a second. The fixture minimized, restored and closed it, reopened Display via `ms-settings:display` and closed it again. | The first frame had caption and sizing issues. A successful launch request alone cannot establish that an app became usable. |
+| Window identity and focus | Windows returned matching views for two foreground windows as focus changed. The old view lookup stopped resolving after close. | Lotus still uses its own tracker for the dock and switcher. |
+| Window arrangement | Dragging to the top displayed Windows layouts. Snap Assist accepted a second window and both remained arranged. | [Win+Z stays disabled](native-snap.md). These results do not establish hover picker support. |
+
+The [clipboard broker](native-clipboard.md) already restored delayed image delivery in the earlier configuration. Startup task selection and search activation are separate operations. There is no evidence here for native notification delivery or automatic replacement of the Lotus switcher.
+
+## Historical direct-start diagnosis, 16 December
 
 **Keep slot 4 out of the Lotus controller.** On the inspected Windows 11 Pro 25H2 build (26200.8875), Microsoft's Immersive Application Manager creates a window in Z-order band 12. Windows denies that request for an ordinary Lotus process, including one that owns the desktop shell window. The failing API on this path is `USER32!CreateWindowInBand`. Changing the order of the six [selected components](../crates/lotus-windows/src/desktop/host/native_trial/selection.rs), waiting for monitors or moving to the input desktop cannot supply the required process identity.
 

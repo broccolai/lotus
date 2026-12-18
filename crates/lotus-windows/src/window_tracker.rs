@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use lotus_core::application::{WindowApplicationFacts, is_reliable_registered_id};
 use lotus_core::window::{TrackedWindowKey, WindowId, WindowInfo};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
-use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, GetWindowThreadProcessId, IsWindow, KillTimer, MSG,
@@ -55,8 +54,21 @@ struct TrackedWindowRegistry {
 #[derive(Clone, Copy)]
 struct TrackedWindowLifetime {
     key: TrackedWindowKey,
-    process_creation_time: Option<u64>,
+    origin: enumeration::WindowOrigin,
     observed_at: u32,
+}
+
+impl TrackedWindowLifetime {
+    fn matches(&self, window: &enumeration::ObservedWindow) -> bool {
+        self.key.id == window.info.id
+            && self.key.process_id == window.info.process_id
+            && self.origin.process_creation_time == window.origin.process_creation_time
+            && self.origin.thread_id == window.origin.thread_id
+            // A missing child alone is not evidence of a replacement. Retain
+            // the last known host binding through minimize and reparenting.
+            && (window.origin.hosted_content.is_none()
+                || self.origin.hosted_content == window.origin.hosted_content)
+    }
 }
 
 pub(crate) fn is_current_tracked_window(key: TrackedWindowKey) -> bool {
@@ -70,42 +82,36 @@ pub(crate) fn is_current_tracked_window(key: TrackedWindowKey) -> bool {
 }
 
 impl TrackedWindowRegistry {
-    fn assign(
-        &mut self,
-        windows: &mut [WindowInfo],
-        process_cache: &enumeration::ProcessMetadataCache,
-    ) {
-        self.windows
-            .retain(|lifetime| windows.iter().any(|window| window.id == lifetime.key.id));
+    fn assign(&mut self, windows: &mut [enumeration::ObservedWindow]) {
+        self.windows.retain(|lifetime| {
+            windows
+                .iter()
+                .any(|window| window.info.id == lifetime.key.id)
+        });
         for window in windows {
-            let process_creation_time = process_cache.creation_time(window.process_id);
             let current_key = self
                 .windows
                 .iter()
-                .find(|lifetime| {
-                    lifetime.key.id == window.id
-                        && lifetime.key.process_id == window.process_id
-                        && lifetime.process_creation_time == process_creation_time
-                })
+                .find(|lifetime| lifetime.matches(window))
                 .map(|lifetime| lifetime.key);
             let key = if let Some(key) = current_key {
                 key
             } else {
                 self.next_incarnation = self.next_incarnation.wrapping_add(1).max(1);
                 let key = TrackedWindowKey {
-                    id: window.id,
-                    process_id: window.process_id,
+                    id: window.info.id,
+                    process_id: window.info.process_id,
                     incarnation: self.next_incarnation,
                 };
                 self.windows.retain(|candidate| candidate.key.id != key.id);
                 self.windows.push(TrackedWindowLifetime {
                     key,
-                    process_creation_time,
-                    observed_at: unsafe { GetTickCount() },
+                    origin: window.origin,
+                    observed_at: window.observed_at,
                 });
                 key
             };
-            window.incarnation = key.incarnation;
+            window.info.incarnation = key.incarnation;
         }
     }
 
@@ -203,14 +209,15 @@ pub struct WindowTracker {
     own_process_id: u32,
     fullscreen_window: Option<WindowId>,
     window_revision: u64,
-    fullscreen_revision: u64,
+    foreground_revision: u64,
     presentation_revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WindowTrackerEvent {
     SnapshotRefreshed,
-    FullscreenRefreshed,
+    /// Foreground or fullscreen state changed without a window list change.
+    ForegroundRefreshed,
 }
 
 struct SharedState {
@@ -226,7 +233,7 @@ struct PublishedSnapshot {
     windows: Arc<[WindowInfo]>,
     fullscreen_window: Option<WindowId>,
     window_revision: u64,
-    fullscreen_revision: u64,
+    foreground_revision: u64,
 }
 
 impl Default for PublishedSnapshot {
@@ -235,7 +242,7 @@ impl Default for PublishedSnapshot {
             windows: Arc::from([]),
             fullscreen_window: None,
             window_revision: 0,
-            fullscreen_revision: 0,
+            foreground_revision: 0,
         }
     }
 }
@@ -244,9 +251,10 @@ struct WorkerState {
     own_process_id: u32,
     shared: Arc<SharedState>,
     windows: Arc<[WindowInfo]>,
+    foreground_window: Option<WindowId>,
     fullscreen_window: Option<WindowId>,
     window_revision: u64,
-    fullscreen_revision: u64,
+    foreground_revision: u64,
     failures: u32,
     debounce_timer: Option<usize>,
     identity_timer: Option<usize>,
@@ -353,14 +361,14 @@ impl WindowTracker {
                 &self.windows,
                 self.fullscreen_window,
                 self.window_revision,
-                self.fullscreen_revision,
+                self.foreground_revision,
             )
         };
         let event = observe_published_snapshot(
             &mut self.windows,
             &mut self.fullscreen_window,
             &mut self.window_revision,
-            &mut self.fullscreen_revision,
+            &mut self.foreground_revision,
             snapshot,
         );
         if event.is_some() {
@@ -474,9 +482,10 @@ fn run_worker(
         own_process_id,
         shared,
         windows: initial.windows,
+        foreground_window: None,
         fullscreen_window: initial.fullscreen_window,
         window_revision: initial.window_revision,
-        fullscreen_revision: initial.fullscreen_revision,
+        foreground_revision: initial.foreground_revision,
         failures: 0,
         debounce_timer: None,
         identity_timer: None,
@@ -549,10 +558,11 @@ impl WorkerState {
         METRICS.record_tracker_worker_refresh_execution();
         self.apply_retirement_evidence();
         let enumeration_started = Instant::now();
-        let Ok(mut windows) =
+        let Ok(mut observed) =
             enumeration::enumerate_windows(self.own_process_id, &mut self.process_cache)
         else {
             METRICS.record_window_enumeration(enumeration_started.elapsed());
+            self.prune_retired_windows();
             self.failures = self.failures.saturating_add(1);
             self.reschedule_reconcile();
             return;
@@ -560,7 +570,12 @@ impl WorkerState {
         if !self.shared.running.load(AtomicOrdering::Acquire) {
             return;
         }
-        assign_window_incarnations(&mut windows, &self.process_cache);
+        let Ok(mut registry) = TRACKED_WINDOWS.lock() else {
+            return;
+        };
+        registry.assign(&mut observed);
+        drop(registry);
+        let mut windows = observed.into_iter().map(|window| window.info).collect();
         suppress_stale_targets(&mut windows, Instant::now());
         self.hydrate_application_facts(&mut windows);
         if !self.shared.running.load(AtomicOrdering::Acquire) {
@@ -570,10 +585,17 @@ impl WorkerState {
 
         self.failures = 0;
         self.reschedule_reconcile();
-        let fullscreen_window = foreground::observe_fullscreen_window(self.own_process_id);
+        self.update_snapshot(windows);
+    }
+
+    fn update_snapshot(&mut self, windows: Vec<WindowInfo>) {
+        let foreground_window = foreground::observe_foreground_window(self.own_process_id);
+        let fullscreen_window =
+            foreground_window.filter(|&id| foreground::is_fullscreen_window(id));
         let windows_changed = !same_window_snapshot(&self.windows, &windows);
-        let fullscreen_changed = self.fullscreen_window != fullscreen_window;
-        if !windows_changed && !fullscreen_changed {
+        let foreground_changed = self.foreground_window != foreground_window
+            || self.fullscreen_window != fullscreen_window;
+        if !windows_changed && !foreground_changed {
             METRICS.record_window_unchanged();
             return;
         }
@@ -582,11 +604,35 @@ impl WorkerState {
             self.windows = Arc::from(windows);
             self.window_revision = self.window_revision.wrapping_add(1);
         }
-        self.fullscreen_window = fullscreen_window;
-        if fullscreen_changed {
-            self.fullscreen_revision = self.fullscreen_revision.wrapping_add(1);
+        if foreground_changed {
+            self.foreground_window = foreground_window;
+            self.fullscreen_window = fullscreen_window;
+            self.foreground_revision = self.foreground_revision.wrapping_add(1);
         }
         self.publish();
+    }
+
+    // Enumeration failure is not evidence that live windows closed, but it
+    // must not keep already retired keys on screen throughout retry backoff.
+    fn prune_retired_windows(&mut self) {
+        let Ok(registry) = TRACKED_WINDOWS.lock() else {
+            return;
+        };
+        if self
+            .windows
+            .iter()
+            .all(|window| registry.contains(window.key()))
+        {
+            return;
+        }
+        let windows = self
+            .windows
+            .iter()
+            .filter(|window| registry.contains(window.key()))
+            .cloned()
+            .collect();
+        drop(registry);
+        self.update_snapshot(windows);
     }
 
     fn apply_retirement_evidence(&mut self) {
@@ -619,7 +665,7 @@ impl WorkerState {
             windows: Arc::clone(&self.windows),
             fullscreen_window: self.fullscreen_window,
             window_revision: self.window_revision,
-            fullscreen_revision: self.fullscreen_revision,
+            foreground_revision: self.foreground_revision,
         }
     }
 
@@ -721,17 +767,20 @@ impl WorkerState {
             return;
         };
         stale.retain(|(_, expires)| *expires > Instant::now());
-        let snapshot = publish_pending_snapshot(
-            &mut self.windows,
-            self.fullscreen_window,
-            &mut self.window_revision,
-            self.fullscreen_revision,
-            &stale,
-        );
+        // Focus-only publications share the current window list. A target
+        // may have retired while the worker was reading application facts.
+        if !stale.is_empty() {
+            let mut filtered = self.windows.to_vec();
+            filter_stale_windows(&mut filtered, &stale);
+            if filtered.len() != self.windows.len() {
+                self.windows = Arc::from(filtered);
+                self.window_revision = self.window_revision.wrapping_add(1);
+            }
+        }
         let Ok(mut latest) = self.shared.latest.lock() else {
             return;
         };
-        *latest = snapshot;
+        *latest = self.snapshot();
         drop(latest);
         drop(stale);
         if self
@@ -864,15 +913,6 @@ fn has_strong_window_identity(facts: &WindowApplicationFacts) -> bool {
             .is_some_and(|relaunch| relaunch.arguments.is_some())
 }
 
-fn assign_window_incarnations(
-    windows: &mut [WindowInfo],
-    process_cache: &enumeration::ProcessMetadataCache,
-) {
-    if let Ok(mut registry) = TRACKED_WINDOWS.lock() {
-        registry.assign(windows, process_cache);
-    }
-}
-
 fn suppress_stale_targets(windows: &mut Vec<WindowInfo>, now: Instant) {
     let Ok(mut stale) = STALE_TARGETS.lock() else {
         return;
@@ -888,56 +928,17 @@ fn filter_stale_windows(
     windows.retain(|window| !stale.iter().any(|(key, _)| *key == window.key()));
 }
 
-fn snapshot_for_publication(
-    windows: &Arc<[WindowInfo]>,
-    fullscreen_window: Option<WindowId>,
-    window_revision: u64,
-    fullscreen_revision: u64,
-    stale: &[(TrackedWindowKey, Instant)],
-) -> PublishedSnapshot {
-    let mut published_windows = windows.as_ref().to_vec();
-    filter_stale_windows(&mut published_windows, stale);
-    let filtered = published_windows.as_slice() != windows.as_ref();
-    PublishedSnapshot {
-        windows: Arc::from(published_windows),
-        fullscreen_window,
-        window_revision: window_revision.wrapping_add(u64::from(filtered)),
-        fullscreen_revision,
-    }
-}
-
-fn publish_pending_snapshot(
-    windows: &mut Arc<[WindowInfo]>,
-    fullscreen_window: Option<WindowId>,
-    window_revision: &mut u64,
-    fullscreen_revision: u64,
-    stale: &[(TrackedWindowKey, Instant)],
-) -> PublishedSnapshot {
-    let snapshot = snapshot_for_publication(
-        windows,
-        fullscreen_window,
-        *window_revision,
-        fullscreen_revision,
-        stale,
-    );
-    if snapshot.windows != *windows {
-        *windows = Arc::clone(&snapshot.windows);
-        *window_revision = snapshot.window_revision;
-    }
-    snapshot
-}
-
 fn retired_snapshot(
     windows: &[WindowInfo],
     fullscreen_window: Option<WindowId>,
     window_revision: u64,
-    fullscreen_revision: u64,
+    foreground_revision: u64,
 ) -> PublishedSnapshot {
     PublishedSnapshot {
         windows: Arc::from([]),
         fullscreen_window: None,
         window_revision: window_revision.wrapping_add(u64::from(!windows.is_empty())),
-        fullscreen_revision: fullscreen_revision
+        foreground_revision: foreground_revision
             .wrapping_add(u64::from(fullscreen_window.is_some())),
     }
 }
@@ -946,19 +947,19 @@ fn observe_published_snapshot(
     windows: &mut Arc<[WindowInfo]>,
     fullscreen_window: &mut Option<WindowId>,
     window_revision: &mut u64,
-    fullscreen_revision: &mut u64,
+    foreground_revision: &mut u64,
     snapshot: PublishedSnapshot,
 ) -> Option<WindowTrackerEvent> {
     let windows_changed = *window_revision != snapshot.window_revision;
-    let fullscreen_changed = *fullscreen_revision != snapshot.fullscreen_revision;
+    let foreground_changed = *foreground_revision != snapshot.foreground_revision;
     *windows = snapshot.windows;
     *fullscreen_window = snapshot.fullscreen_window;
     *window_revision = snapshot.window_revision;
-    *fullscreen_revision = snapshot.fullscreen_revision;
+    *foreground_revision = snapshot.foreground_revision;
 
     windows_changed
         .then_some(WindowTrackerEvent::SnapshotRefreshed)
-        .or_else(|| fullscreen_changed.then_some(WindowTrackerEvent::FullscreenRefreshed))
+        .or_else(|| foreground_changed.then_some(WindowTrackerEvent::ForegroundRefreshed))
 }
 
 fn create_thread_timer(interval: u32) -> usize {

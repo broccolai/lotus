@@ -1,6 +1,6 @@
 # Snipping Tool clipboard handoff
 
-**16 December 2026, Windows 11 x64 26200.8875, Microsoft.ScreenSketch 11.2307.61.0.** The [one-sign-in trial](standalone-shell.md) now includes the Windows immersive shell broker host. The [activation URI](../crates/lotus-windows/src/activation.rs) is unchanged. The broker restored synthetic delayed image delivery in the VM. Real Snipping Tool paste still needs confirmation.
+**16 December 2026, Windows 11 x64 26200.8875, Microsoft.ScreenSketch 11.2307.61.0.** The [one-sign-in trial](standalone-shell.md) now includes the Windows immersive shell broker host. The [activation URI](../crates/lotus-windows/src/activation.rs) is unchanged. The broker restored synthetic delayed image delivery in the VM. The user subsequently confirmed that a real selection pasted successfully on the trial shell. Repeat that check separately on the embedded host.
 
 ## Evidence from the sign-in trial
 

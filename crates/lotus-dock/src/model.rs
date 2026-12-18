@@ -1,6 +1,6 @@
 use lotus_core::application::{
-    PinnedApplicationAssignment, RegisteredApplication, WindowApplicationAssignments,
-    is_shared_host_executable,
+    LaunchSpec, PinnedApplicationAssignment, RegisteredApplication,
+    WindowApplicationAssignments,
 };
 use lotus_core::dock::DockItem;
 use lotus_core::settings::{DockSettings, PinnedApp};
@@ -89,11 +89,9 @@ impl DockReorder {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PinLaunch {
+pub struct PinMetadata {
     pub id: String,
     pub name: String,
-    pub target: String,
-    pub arguments: Option<String>,
     pub icon_source: Option<String>,
     pub app_user_model_id: Option<String>,
     pub match_executables: Vec<String>,
@@ -196,7 +194,7 @@ impl DockModel {
         &self,
         source_index: usize,
         pinned: bool,
-        launch: Option<PinLaunch>,
+        metadata: Option<PinMetadata>,
     ) -> Option<DockSettings> {
         let item = self.items.get(source_index)?;
         if item.is_pinned == pinned {
@@ -205,34 +203,27 @@ impl DockModel {
 
         let mut settings = self.settings.clone();
         if pinned {
-            let launch = launch.unwrap_or_else(|| PinLaunch {
-                id: item.id.clone(),
-                name: item.display_name.clone(),
-                target: item.launch_target.clone(),
-                arguments: item.arguments.clone(),
-                icon_source: Some(item.icon_source.clone()),
-                app_user_model_id: item.windows.first().and_then(|window| {
-                    window.application_facts.reliable_id().map(str::to_owned)
-                }),
-                match_executables: executable_alias(&item.executable_path)
-                    .into_iter()
-                    .collect(),
-            });
+            if !item.pin_eligible {
+                return None;
+            }
+            let metadata = metadata?;
+            let launch = item.launch.as_ref()?;
+            let signature = launch.signature();
             if settings.pinned_apps.iter().any(|pin| {
-                pin.launch_target.eq_ignore_ascii_case(&launch.target)
-                    && pin.arguments == launch.arguments
+                LaunchSpec::new(&pin.launch_target, pin.arguments.as_deref())
+                    .is_some_and(|saved| saved.signature() == signature)
             }) {
                 return None;
             }
-            let pin_id = next_pin_id(&settings.pinned_apps, &launch.id);
+            let pin_id = next_pin_id(&settings.pinned_apps, &metadata.id);
             settings.pinned_apps.push(PinnedApp {
                 id: pin_id.clone(),
-                name: launch.name,
-                launch_target: launch.target,
-                arguments: launch.arguments,
-                icon_source: launch.icon_source,
-                app_user_model_id: launch.app_user_model_id,
-                match_executables: launch.match_executables,
+                name: metadata.name,
+                launch_target: launch.target.clone(),
+                arguments: launch.arguments.clone(),
+                icon_source: metadata.icon_source,
+                app_user_model_id: metadata.app_user_model_id,
+                match_executables: metadata.match_executables,
                 ..Default::default()
             });
             insert_item_order(&mut settings.item_order, &self.items, source_index, &pin_id);
@@ -266,12 +257,6 @@ impl DockModel {
     pub fn discard_reorder(&mut self) {
         self.pending_reorder = None;
     }
-}
-
-fn executable_alias(path: &str) -> Option<String> {
-    let executable = path.rsplit(['\\', '/']).next()?;
-    (!is_shared_host_executable(executable) && !executable.is_empty())
-        .then(|| executable.into())
 }
 
 fn insert_item_order(

@@ -66,8 +66,7 @@ impl DockInteraction {
             && previous.iter().zip(current).all(|(previous, current)| {
                 previous.id.eq_ignore_ascii_case(&current.id)
                     && previous.application_key == current.application_key
-                    && previous.launch_target == current.launch_target
-                    && previous.arguments == current.arguments
+                    && previous.launch == current.launch
             });
         if unchanged {
             return false;

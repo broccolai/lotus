@@ -49,7 +49,6 @@ pub(super) struct DockRuntime {
     interaction: DockInteraction,
     media: Option<MediaItem>,
     recent_windows: HashMap<String, Vec<TrackedWindowKey>>,
-    transient_unpinned: HashMap<ApplicationKey, (usize, DockItem)>,
     revision: u64,
     interaction_revision: u64,
     presenter: DockPresenter,
@@ -87,7 +86,6 @@ impl DockRuntime {
             interaction: DockInteraction::new(drag_threshold),
             media: None,
             recent_windows: HashMap::new(),
-            transient_unpinned: HashMap::new(),
             revision: 0,
             interaction_revision: 0,
             presenter: DockPresenter::default(),
@@ -123,8 +121,7 @@ impl DockRuntime {
         applications: Arc<ApplicationView>,
     ) {
         self.applications = applications;
-        let mut items = self.projected_items(windows);
-        self.merge_transient_unpinned(&mut items, windows);
+        let items = self.projected_items(windows);
         if self
             .interaction
             .reconcile_sources(&mut self.scene, self.model.items(), &items)

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use std::{io, thread};
@@ -8,10 +9,13 @@ use lotus_core::application::{
 };
 use lotus_core::search::{ApplicationEntry, InstalledCatalog, InstalledCatalogCandidate};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Storage::Packaging::Appx::VerifyApplicationUserModelId;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
+use windows::core::HSTRING;
 
 use super::resolver::ApplicationCatalogSnapshot;
+use super::shortcuts::{missing_local_file, stale_shortcut};
 use super::sources::discover_start_menu_entries;
 use crate::launch::{command_line_parameters, resolve_executable, shortcut_arguments};
 use crate::messages::SEARCH_CATALOG_WAKE as SEARCH_CATALOG_WAKE_MESSAGE;
@@ -161,15 +165,45 @@ fn build_registered_catalog(entries: Vec<ApplicationEntry>) -> InstalledCatalog 
     InstalledCatalog::new(&candidates)
 }
 
+// AppsFolder discovery retains the shell path as the icon source even when
+// Windows supplies a link target. Only use it for the exact enumerated ID.
+fn apps_folder_preference(entry: &ApplicationEntry, unresolved: bool) -> Option<u8> {
+    let id = entry.icon_source.strip_prefix(r"shell:AppsFolder\")?;
+    if entry.app_user_model_id.as_deref() != Some(id) {
+        return None;
+    }
+    if id.contains('!')
+        && unsafe { VerifyApplicationUserModelId(&HSTRING::from(id)) }.is_ok()
+    {
+        return Some(0);
+    }
+    // A classic shell entry with a missing link property is a last resort.
+    (unresolved && missing_local_file(Path::new(&entry.launch_target))).then_some(3)
+}
+
 fn materialize_registered_application(
-    entry: ApplicationEntry,
+    mut entry: ApplicationEntry,
 ) -> Option<InstalledCatalogCandidate> {
-    let embedded_arguments = shortcut_arguments(std::path::Path::new(&entry.launch_target));
+    let path = Path::new(&entry.launch_target);
+    let resolved_target = resolve_executable(&entry.launch_target);
+    let embedded_arguments = shortcut_arguments(path);
+    // Keep the resolved executable as identity evidence. A shortcut carrying
+    // its own arguments must still be invoked through the original link.
+    let shell_preference = embedded_arguments
+        .is_none()
+        .then(|| apps_folder_preference(&entry, resolved_target.is_none()))
+        .flatten();
+    if shell_preference.is_some() {
+        entry.launch_target.clone_from(&entry.icon_source);
+    } else if resolved_target.is_none() && stale_shortcut(path) {
+        return None;
+    }
     let arguments = embedded_arguments
         .clone()
         .or_else(|| entry.arguments.clone());
-    let resolved_target = resolve_executable(&entry.launch_target);
-    let preference = catalog_preference(arguments.as_deref(), resolved_target.as_deref());
+    let preference = shell_preference.unwrap_or_else(|| {
+        catalog_preference(arguments.as_deref(), resolved_target.as_deref())
+    });
     let invocation_arguments = embedded_arguments
         .is_none()
         .then(|| entry.invocation_arguments())
@@ -267,10 +301,7 @@ fn is_host_application(executable: &str) -> bool {
         .is_ok()
 }
 
-fn catalog_preference(
-    arguments: Option<&str>,
-    resolved_target: Option<&std::path::Path>,
-) -> u8 {
+fn catalog_preference(arguments: Option<&str>, resolved_target: Option<&Path>) -> u8 {
     if arguments.is_some_and(|arguments| {
         command_line_parameters(arguments)
             .iter()
@@ -280,8 +311,8 @@ fn catalog_preference(
         return 0;
     }
     if resolved_target
-        .and_then(std::path::Path::parent)
-        .and_then(std::path::Path::file_name)
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.to_ascii_lowercase().starts_with("app-"))
     {

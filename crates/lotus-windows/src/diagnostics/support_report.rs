@@ -292,6 +292,9 @@ fn append_dock_associations(
             .map(|window| tracker_key(window.key()))
             .collect::<Vec<_>>()
             .join(",");
+        let (target, arguments) = item.launch.as_ref().map_or(("", None), |command| {
+            (command.target.as_str(), command.arguments.as_deref())
+        });
         let _ = writeln!(
             output,
             "dock_item index={index} key_type={} key={} pinned={} pin_eligible={} pin_source={} expected_window_total={} expected_window_exported={} expected_window_truncated={} expected_window_keys=[{windows}] launch_target={} launch_signature={} {}\n",
@@ -304,12 +307,9 @@ fn append_dock_associations(
             item.windows.len(),
             item.windows.len().min(SUPPORT_REPORT_ROW_CAP),
             item.windows.len() > SUPPORT_REPORT_ROW_CAP,
-            pseudonymizer.normalized_path_token("launch_target", &item.launch_target),
-            pseudonymizer.token(
-                "launch_signature",
-                &launch_signature(&item.launch_target, item.arguments.as_deref())
-            ),
-            chromium_context(pseudonymizer, item.arguments.as_deref()).join(" "),
+            pseudonymizer.normalized_path_token("launch_target", target),
+            pseudonymizer.token("launch_signature", &launch_signature(target, arguments)),
+            chromium_context(pseudonymizer, arguments).join(" "),
         );
     }
 }

@@ -5,6 +5,8 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use lotus_core::application::normalized_launch_target;
+
 use super::{ActivationError, LaunchRequest};
 
 const MAX_OUTSTANDING: usize = 64;
@@ -19,12 +21,31 @@ pub struct LaunchTicket(u64);
 
 pub struct LaunchCompletion {
     pub ticket: LaunchTicket,
+    /// Success means Windows accepted the dispatch. The app may still be starting.
     pub result: Result<(), ActivationError>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Invocation {
+    target: String,
+    arguments: Option<String>,
+}
+
+impl Invocation {
+    fn of(request: &LaunchRequest) -> Self {
+        // Match catalog path spelling without resolving files on the input thread.
+        // URI payloads and the caller's exact argument text can distinguish launches.
+        Self {
+            target: normalized_launch_target(&request.target)
+                .expect("launch requests have a nonempty target"),
+            arguments: request.arguments.clone(),
+        }
+    }
 }
 
 struct Requests {
     next: u64,
-    active: Vec<(LaunchTicket, LaunchRequest)>,
+    active: Vec<(LaunchTicket, Invocation)>,
     completed: Vec<LaunchCompletion>,
 }
 
@@ -68,8 +89,9 @@ impl Kind {
 }
 
 pub(super) fn request(request: LaunchRequest) -> Result<LaunchTicket, ActivationError> {
+    let invocation = Invocation::of(&request);
     let mut state = REQUESTS.lock().map_err(|_| ActivationError::LaunchBusy)?;
-    if let Some((ticket, _)) = state.active.iter().find(|(_, item)| *item == request) {
+    if let Some((ticket, _)) = state.active.iter().find(|(_, item)| *item == invocation) {
         return Ok(*ticket);
     }
     let kind = Kind::of(&request.target);
@@ -88,14 +110,13 @@ pub(super) fn request(request: LaunchRequest) -> Result<LaunchTicket, Activation
         .checked_add(1)
         .ok_or(ActivationError::LaunchBusy)?;
     let ticket = LaunchTicket(state.next);
-    let operation = request.clone();
     // Publish the slot under the same lock used by completion, even when
     // Windows returns before spawn does. Spawn failure reserves no slot.
     thread::Builder::new()
         .name("lotus-shell-launch".into())
-        .spawn(move || run(ticket, operation))
+        .spawn(move || run(ticket, request))
         .map_err(ActivationError::LaunchWorker)?;
-    state.active.push((ticket, request));
+    state.active.push((ticket, invocation));
     Ok(ticket)
 }
 

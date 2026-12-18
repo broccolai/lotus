@@ -275,7 +275,11 @@ fn hwnd_from_id(window: WindowId) -> Result<HWND, ActivationError> {
 }
 
 fn launch(item: &DockItem) -> Result<LaunchTicket, ActivationError> {
-    launch_target(&item.launch_target, item.arguments.as_deref())
+    let command = item
+        .launch
+        .as_ref()
+        .ok_or(ActivationError::EmptyLaunchTarget)?;
+    launch_target(&command.target, command.arguments.as_deref())
 }
 
 /// Starts a bounded shell launch; poll completions before treating it as successful.

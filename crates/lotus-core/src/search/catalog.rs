@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::{ApplicationEntry, ApplicationSource, InstalledLauncher, SearchCatalog};
-use crate::application::{LaunchSpec, RegisteredApplication};
+use crate::application::RegisteredApplication;
 use crate::dock::DockItem;
 
 const WINDOWS_SETTINGS_NAME: &str = "Windows Settings";
@@ -15,36 +15,32 @@ pub fn compose_catalog(
     hidden_executables: &[String],
 ) -> SearchCatalog {
     let dock_entry = |item: &DockItem| {
+        let launch = item.launch.as_ref()?;
         let entry = ApplicationEntry::new(
             item.display_name.clone(),
-            item.launch_target.clone(),
+            launch.target.clone(),
             Some(item.icon_source.clone()),
         )
-        .with_arguments(item.arguments.as_deref())
+        .with_arguments(launch.arguments.as_deref())
         .with_source(ApplicationSource::Pinned);
-        if let Some(identity) = &item.app_user_model_id {
+        Some(if let Some(identity) = &item.app_user_model_id {
             entry.with_app_user_model_id(identity)
         } else {
             entry
-        }
+        })
     };
     let mut entries = dock_items
         .iter()
         .filter(|item| item.is_pinned)
-        .map(dock_entry)
+        .filter_map(dock_entry)
         .collect::<Vec<_>>();
 
     entries.extend(discovered_launchers.iter().filter_map(|launcher| {
         let application = applications.get(launcher.application_index)?;
-        let mut entry = launcher.entry.clone();
-        if entry.icon_source.starts_with(r"shell:AppsFolder\")
-            && let Some(item) = dock_items
-                .iter()
-                .find(|item| item.display_name.eq_ignore_ascii_case(&entry.name))
-        {
-            entry.icon_source.clone_from(&item.executable_path);
-        }
-        entry = if matches_hidden_executable(application, &entry, hidden_executables) {
+        // Same-named windows can belong to unrelated apps or a shared host.
+        // Use the launcher's own shell icon even while the app is running.
+        let entry = launcher.entry.clone();
+        let entry = if matches_hidden_executable(application, &entry, hidden_executables) {
             entry.hidden_until_search()
         } else {
             entry
@@ -69,8 +65,7 @@ fn has_pinned_alias(
         if item.application_key != application.key {
             return false;
         }
-        let Some(pinned) = LaunchSpec::new(&item.launch_target, item.arguments.as_deref())
-        else {
+        let Some(pinned) = item.launch.as_ref() else {
             return false;
         };
         let signature = pinned.signature();

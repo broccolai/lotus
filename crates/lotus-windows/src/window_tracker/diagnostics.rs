@@ -27,10 +27,10 @@ pub(super) fn append_tracker_report(
     output.push_str("\n\nwindow tracker capture\n");
     let _ = writeln!(
         output,
-        "ui_snapshot count={} window_revision={} fullscreen_revision={} presentation_revision={} fullscreen_key={} pending={} running={}\n",
+        "ui_snapshot count={} window_revision={} foreground_revision={} presentation_revision={} fullscreen_key={} pending={} running={}\n",
         tracker.windows.len(),
         tracker.window_revision,
-        tracker.fullscreen_revision,
+        tracker.foreground_revision,
         tracker.presentation_revision,
         tracker
             .fullscreen_window
@@ -49,10 +49,10 @@ pub(super) fn append_tracker_report(
             drop(guard);
             let _ = writeln!(
                 output,
-                "published_snapshot status=available count={} window_revision={} fullscreen_revision={} fullscreen_key={}\n",
+                "published_snapshot status=available count={} window_revision={} foreground_revision={} fullscreen_key={}\n",
                 snapshot.windows.len(),
                 snapshot.window_revision,
-                snapshot.fullscreen_revision,
+                snapshot.foreground_revision,
                 snapshot
                     .fullscreen_window
                     .map_or_else(|| "none".to_owned(), |id| id.get().to_string()),
