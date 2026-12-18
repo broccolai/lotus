@@ -3,20 +3,21 @@ mod minimize;
 mod registry;
 mod wire;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use lotus_dock::popup::TrayGesture;
 use lotus_ui::geometry::PhysicalUnsignedPoint;
 use lotus_ui::icon::RasterIcon;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::StationsAndDesktops::{EnumDesktopWindows, GetThreadDesktop};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW,
     GetWindowThreadProcessId, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-    SetWindowLongPtrW, WM_CLOSE, WM_COPYDATA, WM_NCCREATE, WM_NCDESTROY, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    SPI_SETLOGICALDPIOVERRIDE, SPI_SETWORKAREA, SetWindowLongPtrW, UnregisterClassW,
+    WM_APP, WM_CLOSE, WM_COPYDATA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCCREATE,
+    WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -29,9 +30,27 @@ use crate::platform::windows::native_window::{
 use crate::window::SignedPoint;
 
 pub struct NotificationArea {
-    // Release task-list ownership before destroying its receiver.
+    // Drop in order: task-list ownership, receiver HWND, then its window class.
     minimize: Option<minimize::Lease>,
-    window: NativeWindow<RefCell<Registry>>,
+    window: NativeWindow<Receiver>,
+    _class: ReceiverClass,
+}
+
+struct ReceiverClass(HINSTANCE);
+
+impl Drop for ReceiverClass {
+    fn drop(&mut self) {
+        let _ = unsafe { UnregisterClassW(w!("Shell_TrayWnd"), Some(self.0)) };
+    }
+}
+
+const ANNOUNCE: u32 = WM_APP + 1;
+
+#[derive(Default)]
+struct Receiver {
+    announced: Cell<bool>,
+    registry: RefCell<Registry>,
+    buttons: RefCell<minimize::Targets>,
 }
 
 pub struct Item {
@@ -52,6 +71,7 @@ impl NotificationArea {
         if unsafe { RegisterClassW(&raw const class) } == 0 {
             return Err(windows::core::Error::from_thread().into());
         }
+        let registered = ReceiverClass(instance);
         let specification = WindowCreation {
             title: "Lotus Notification Area",
             style: WS_POPUP,
@@ -71,10 +91,13 @@ impl NotificationArea {
                 Box::default(),
             )
         }?;
-        announce_receiver();
+        // Clients can synchronously re-add icons from TaskbarCreated. Wait for
+        // the message pump instead of making them wait on dock initialization.
+        unsafe { PostMessageW(Some(window.hwnd()), ANNOUNCE, WPARAM(0), LPARAM(0)) }?;
         Ok(Self {
             minimize: minimize::Lease::acquire(window.hwnd()),
             window,
+            _class: registered,
         })
     }
 
@@ -90,14 +113,14 @@ impl NotificationArea {
         if self.minimize.is_some() {
             self.window
                 .state()
-                .borrow_mut()
                 .buttons
+                .borrow_mut()
                 .update(dock, revision, slots);
         }
     }
 
     pub fn items(&self) -> Vec<Item> {
-        self.window.state().borrow_mut().items()
+        self.window.state().registry.borrow_mut().items()
     }
 
     pub fn activate(
@@ -109,6 +132,7 @@ impl NotificationArea {
     ) {
         self.window
             .state()
+            .registry
             .borrow()
             .activate(token, gesture, popup, origin);
     }
@@ -175,7 +199,7 @@ fn on_current_desktop(owner: HWND) -> bool {
     false
 }
 
-// Re-register running apps after a lab restart. Never broadcast to other desktops.
+// Re-register running apps after a dock restart. Stay on this desktop.
 fn announce_receiver() {
     unsafe extern "system" fn announce(hwnd: HWND, message: LPARAM) -> windows::core::BOOL {
         let mut process = 0;
@@ -212,7 +236,12 @@ unsafe extern "system" fn receive(
     w: WPARAM,
     l: LPARAM,
 ) -> LRESULT {
-    // NativeWindow keeps the registry alive through synchronous window destruction.
+    // NativeWindow keeps the receiver alive through synchronous window destruction.
+    let receiver = || {
+        let address = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+        let state = std::ptr::with_exposed_provenance::<Receiver>(address.cast_unsigned());
+        unsafe { state.as_ref() }
+    };
     match message {
         WM_NCCREATE => {
             let create = unsafe {
@@ -230,6 +259,25 @@ unsafe extern "system" fn receive(
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         }
         WM_CLOSE => return LRESULT(0),
+        ANNOUNCE => {
+            // This is a public HWND. A repeated post must never trigger another
+            // desktop-wide request for registrations.
+            if receiver().is_some_and(|state| !state.announced.replace(true)) {
+                announce_receiver();
+            }
+            return LRESULT(0);
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE
+            if message != WM_SETTINGCHANGE
+                || w.0 == SPI_SETWORKAREA.0 as usize
+                || w.0 == SPI_SETLOGICALDPIOVERRIDE.0 as usize =>
+        {
+            if let Some(registry) =
+                receiver().and_then(|state| state.registry.try_borrow().ok())
+            {
+                registry.invalidate_geometry();
+            }
+        }
         message if minimize::Targets::lifecycle(message, w) => {
             if let Some(parent) = super::host::Supervisor::inherited() {
                 parent.forward_view_event(w.0, l.0);
@@ -237,39 +285,27 @@ unsafe extern "system" fn receive(
             return LRESULT(0);
         }
         message if minimize::Targets::requested(message, w) => {
-            let address = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
-            let state = std::ptr::with_exposed_provenance::<RefCell<Registry>>(
-                address.cast_unsigned(),
-            );
-            let answered = unsafe { state.as_ref() }
-                .and_then(|state| state.try_borrow().ok()?.buttons.reply(l));
+            let answered =
+                receiver().and_then(|state| state.buttons.try_borrow().ok()?.reply(l));
             return LRESULT(isize::from(answered.is_some()));
         }
         WM_COPYDATA if l.0 != 0 => {
-            let address = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
-            let state = std::ptr::with_exposed_provenance::<RefCell<Registry>>(
-                address.cast_unsigned(),
-            );
+            let Some(state) = receiver() else {
+                return LRESULT(0);
+            };
             // Windows owns both buffers for the duration of this call only.
             let packet = unsafe {
                 &*std::ptr::with_exposed_provenance::<COPYDATASTRUCT>(l.0.cast_unsigned())
             };
             if packet.dwData == 3 {
-                let result =
-                    unsafe { wire::GeometryQuery::read(w, packet) }.and_then(|query| {
-                        unsafe { state.as_ref() }?
-                            .try_borrow()
-                            .ok()?
-                            .geometry(&query)
-                    });
+                let result = unsafe { wire::GeometryQuery::read(w, packet) }
+                    .and_then(|query| state.registry.try_borrow().ok()?.geometry(&query));
                 return LRESULT(result.unwrap_or_default());
             }
-            let accepted = unsafe { state.as_ref() }
-                .and_then(|cell| cell.try_borrow_mut().ok())
-                .is_some_and(|mut registry| {
-                    unsafe { Request::read(w, packet) }
-                        .is_some_and(|request| registry.apply(request))
-                });
+            let accepted = state.registry.try_borrow_mut().is_ok_and(|mut registry| {
+                unsafe { Request::read(w, packet) }
+                    .is_some_and(|request| registry.apply(request))
+            });
             return LRESULT(isize::from(accepted));
         }
         _ => {}
