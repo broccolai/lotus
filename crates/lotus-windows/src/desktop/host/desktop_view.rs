@@ -1,4 +1,4 @@
-//! Isolated shell32 desktop host. Only available in a debug lab process.
+//! Isolated shell32 desktop host. Desktop extensions run in a supervised child.
 //! The supervisor and dock must never load desktop shell extensions.
 #![allow(
     clippy::inline_always,
@@ -24,10 +24,10 @@ use windows::Win32::UI::Shell::{
     SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, FindWindowExW, FindWindowW,
-    GetMessagePos, GetPropW, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW,
-    RemovePropW, SendMessageW, SetPropW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DISPLAYCHANGE,
-    WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, FindWindowExW, GetMessagePos,
+    GetPropW, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW, RemovePropW,
+    SendMessageW, SetPropW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DISPLAYCHANGE, WM_NCDESTROY,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
 };
 use windows::core::{
     BOOL, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCWSTR, implement, interface,
@@ -35,7 +35,7 @@ use windows::core::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const SHELL32: [u8; 32] = [
+pub(super) const SHELL32: [u8; 32] = [
     0x54, 0xbe, 0x3e, 0xfc, 0x4d, 0xfd, 0xb3, 0xf4, 0x20, 0x12, 0x72, 0x2e, 0x68, 0x94,
     0xbb, 0xb8, 0xad, 0x3b, 0x8d, 0x45, 0xd3, 0xf3, 0x38, 0x46, 0x73, 0x3a, 0xf2, 0x7f,
     0xdd, 0x10, 0x0c, 0xd8,
@@ -85,7 +85,9 @@ impl Drop for Apartment {
     }
 }
 
+#[cfg(debug_assertions)]
 pub fn check_native_desktop() -> Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
     if !super::native_trial::is_disposable_guest()? {
         return Err("The desktop probe requires the disposable guest".into());
     }
@@ -108,7 +110,15 @@ pub fn check_native_desktop() -> Result<()> {
     }
     unsafe { OleInitialize(None)? };
     let _apartment = Apartment;
-    run(parent.pid)
+    run(parent.pid, false)
+}
+
+pub(super) fn start(parent: u32) -> Result<()> {
+    crate::dpi::enable_per_monitor_v2()?;
+    // SAFETY: This child owns the shell browser STA for its whole lifetime.
+    unsafe { OleInitialize(None)? };
+    let _apartment = Apartment;
+    run(parent, true)
 }
 
 // CDesktopBrowser caches the site HWND at creation and reads TaskbarMonitor
@@ -160,7 +170,7 @@ fn refresh_monitor(anchor: HWND) -> windows::core::Result<()> {
     }
 }
 
-fn run(supervisor: u32) -> Result<()> {
+fn run(supervisor: u32, supervised: bool) -> Result<()> {
     type Create = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
     type Pump = unsafe extern "system" fn(*mut c_void) -> BOOL;
     // Only the inspected x64 system DLL has this private ordinal pair. The
@@ -208,8 +218,56 @@ fn run(supervisor: u32) -> Result<()> {
     // pointer that could outlive the pump during shutdown.
     unsafe { SetWindowSubclass(list, Some(recovery), 1, supervisor as usize).ok()? };
     prime_wallpaper(list)?;
+    // Pump the browser STA throughout controller initialization. Shell32
+    // may make synchronous calls back into this apartment during Start.
+    let (stop, requested) = std::sync::mpsc::channel::<()>();
+    let services = if supervised {
+        let tid = unsafe { GetCurrentThreadId() };
+        let address = window.0.addr();
+        Some(
+            std::thread::Builder::new()
+                .name("desktop-controller".into())
+                .spawn(move || {
+                    let result = super::NativeTrial::begin_desktop();
+                    let hwnd = HWND(std::ptr::with_exposed_provenance_mut(address));
+                    match result {
+                        Ok(controller) if super::view_process::ready(hwnd).is_ok() => {
+                            while !controller.finished() {
+                                if !matches!(
+                                    requested.recv_timeout(
+                                        std::time::Duration::from_millis(250)
+                                    ),
+                                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                                ) {
+                                    return controller.shutdown();
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    // Startup failure or unexpected service exit releases this browser.
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                            tid,
+                            windows::Win32::UI::WindowsAndMessaging::WM_QUIT,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                    false
+                })?,
+        )
+    } else {
+        None
+    };
     crate::diagnostics::record_message("shell.desktop_view", "Native view ready");
-    unsafe { pump(cookie) }.ok()?;
+    let _ = unsafe { pump(cookie) };
+    drop(stop);
+    if let Some(services) = services
+        && !services.join().unwrap_or(false)
+    {
+        return Err("Desktop controller did not shut down cleanly".into());
+    }
     Ok(())
 }
 

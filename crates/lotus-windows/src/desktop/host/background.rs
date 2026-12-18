@@ -39,12 +39,21 @@ pub enum Action {
 }
 
 pub struct DesktopHost {
+    view: Option<super::view_process::DesktopView>,
     window: NativeWindow<Wallpaper>,
     rehearsal: bool,
 }
 
 impl DesktopHost {
     pub fn create(rehearsal: bool) -> Result<Self, NativeError> {
+        Self::build(rehearsal, false)
+    }
+
+    pub fn native() -> Result<Self, NativeError> {
+        Self::build(false, true)
+    }
+
+    fn build(rehearsal: bool, native: bool) -> Result<Self, NativeError> {
         let instance = current_instance()?;
         let class = WNDCLASSW {
             hInstance: instance,
@@ -69,9 +78,18 @@ impl DesktopHost {
         // SAFETY: procedure retains only the creation pointer until WM_NCDESTROY.
         let window =
             unsafe { NativeWindow::create(instance, CLASS, spec, Box::default())? };
-        let host = Self { window, rehearsal };
-        host.place()?;
-        if !rehearsal {
+        let view = native
+            .then(|| super::view_process::DesktopView::start(window.hwnd()))
+            .flatten();
+        let host = Self {
+            view,
+            window,
+            rehearsal,
+        };
+        if host.view.is_none() {
+            host.place()?;
+        }
+        if !rehearsal && !native {
             register_desktop(host.window.hwnd());
         }
 
@@ -79,6 +97,14 @@ impl DesktopHost {
             return Err(Error::from_thread().into());
         }
         Ok(host)
+    }
+
+    pub fn has_desktop_view(&self) -> bool {
+        self.view.is_some()
+    }
+
+    pub fn stop_desktop_view(&mut self) -> bool {
+        self.view.take().is_some_and(|mut view| view.stop())
     }
 
     fn place(&self) -> Result<(), NativeError> {
@@ -96,7 +122,7 @@ impl DesktopHost {
         )
     }
 
-    pub fn next_action(&self) -> Result<Action, crate::interaction::MessagePumpError> {
+    pub fn next_action(&mut self) -> Result<Action, crate::interaction::MessagePumpError> {
         loop {
             let Some(message) = next_message()? else {
                 return Ok(Action::SignOut);
@@ -104,6 +130,13 @@ impl DesktopHost {
             if message.target_window() == Some(self.window.handle()) {
                 match message.id() {
                     WM_TIMER if message.parameter() == 1 => {
+                        if self.view.as_mut().is_some_and(|view| !view.maintain()) {
+                            self.view = None;
+                            if !super::desktop_present() && !super::ending_session() {
+                                register_desktop(self.window.hwnd());
+                                let _ = self.place();
+                            }
+                        }
                         if self.window.is_visible() && self.window.state().poll() {
                             let _ = unsafe {
                                 InvalidateRect(Some(self.window.hwnd()), None, false)

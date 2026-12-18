@@ -19,11 +19,14 @@ namespace LotusMaintenance {
         [DllImport("user32")] static extern IntPtr SendMessageTimeout(IntPtr hwnd,
             uint msg, IntPtr wp, IntPtr lp, uint flags, uint timeout, out IntPtr result);
         public static int Owner() {
-            IntPtr hwnd = GetShellWindow();
-            int pid;
-            if (hwnd == IntPtr.Zero || hwnd != FindWindow("Lotus.DesktopHost", null)) return 0;
-            GetWindowThreadProcessId(hwnd, out pid);
-            return pid;
+            IntPtr host = FindWindow("Lotus.DesktopHost", null);
+            IntPtr shell = GetShellWindow();
+            int pid, owner;
+            if (host == IntPtr.Zero || shell == IntPtr.Zero ||
+                GetWindowThreadProcessId(host, out pid) == 0 ||
+                GetWindowThreadProcessId(shell, out owner) == 0) return 0;
+            return owner == pid || GetProp(host, "Lotus.DesktopView.Process").ToInt64() == owner
+                ? pid : 0;
         }
         public static bool Ready(int pid) {
             IntPtr hwnd = FindWindow("Lotus.NativeWindow", "Lotus");
@@ -35,8 +38,8 @@ namespace LotusMaintenance {
         }
         public static bool Restart(int supervisor) {
             // Same command as the host's Restart Lotus menu entry.
-            IntPtr hwnd = GetShellWindow();
-            return hwnd != IntPtr.Zero && Owner() == supervisor && hwnd == GetShellWindow()
+            IntPtr hwnd = FindWindow("Lotus.DesktopHost", null);
+            return hwnd != IntPtr.Zero && Owner() == supervisor && hwnd == FindWindow("Lotus.DesktopHost", null)
                 && PostMessage(hwnd, 0x8000 + 56, new IntPtr(3), IntPtr.Zero);
         }
     }

@@ -17,16 +17,23 @@ pub(super) enum End {
 pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
     lotus_windows::dpi::enable_per_monitor_v2()?;
 
-    // The embedded controller registers first. Move it inside the desktop's
-    // lifetime so all exits tear down the services before the wallpaper.
-    let session = Session::begin(mode)?;
-    let background = DesktopHost::create(session.is_none())?;
-    supervise(executable, &background, session)
+    // Shell32 must register its desktop before the controller starts. Keep
+    // the recovery window and desktop child alive until services stop.
+    let mut background = if matches!(
+        mode,
+        Mode::Daily(_, super::permission::Native::Recurring(_))
+    ) {
+        DesktopHost::native()?
+    } else {
+        DesktopHost::create(matches!(mode, Mode::Rehearsal))?
+    };
+    let session = Session::begin(mode, background.has_desktop_view())?;
+    supervise(executable, &mut background, session)
 }
 
 fn supervise(
     executable: &Path,
-    background: &DesktopHost,
+    background: &mut DesktopHost,
     mut session: Option<Session>,
 ) -> Result<End> {
     let rehearsal = session.is_none();
@@ -78,7 +85,7 @@ fn supervise(
         if host::another_desktop(dock.id()) {
             session.disqualify_native();
         }
-        session.finish();
+        session.finish(background);
     }
     Ok(end)
 }

@@ -25,7 +25,7 @@ enum Services {
     // Fields drop in order on errors too. Stop the external client before its server.
     Active {
         check: ServiceCheck,
-        controller: NativeTrial,
+        controller: Option<NativeTrial>,
         renewal: Option<Pending>,
     },
 }
@@ -37,7 +37,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn begin(mode: Mode) -> Result<Option<Self>> {
+    pub(super) fn begin(mode: Mode, browser: bool) -> Result<Option<Self>> {
         let (startup, native) = match mode {
             Mode::Rehearsal => return Ok(None),
             Mode::Once => (Startup::Once, Native::Off),
@@ -51,7 +51,11 @@ impl Session {
             // ownership, unwind to Explorer before creating another desktop.
             Native::Recurring(grant) => Services::Active {
                 check: ServiceCheck::Waiting,
-                controller: NativeTrial::begin_desktop()?,
+                controller: if browser {
+                    None
+                } else {
+                    Some(NativeTrial::begin_desktop()?)
+                },
                 renewal: Some(grant),
             },
         };
@@ -97,7 +101,7 @@ impl Session {
                 Ok(controller) => {
                     self.services = Services::Active {
                         check: ServiceCheck::Waiting,
-                        controller,
+                        controller: Some(controller),
                         renewal: None,
                     };
                 }
@@ -133,9 +137,9 @@ impl Session {
                 controller,
                 renewal,
             } => {
-                if controller.finished() {
+                if controller.as_ref().is_some_and(NativeTrial::finished) {
                     self.fallback("Native controller exited unexpectedly");
-                } else if started && let Err(error) = check.poll(controller) {
+                } else if started && let Err(error) = check.poll(controller.as_ref()) {
                     record_message(LOG, &error.to_string());
                     *check = ServiceCheck::Failed;
                     *renewal = None;
@@ -144,7 +148,7 @@ impl Session {
         }
     }
 
-    pub(super) fn finish(self) {
+    pub(super) fn finish(self, desktop: &mut host::DesktopHost) {
         let Services::Active {
             mut check,
             controller,
@@ -161,7 +165,8 @@ impl Session {
         let passed = matches!(check, ServiceCheck::Passed);
         drop(check);
 
-        let stopped = controller.shutdown();
+        let stopped =
+            controller.map_or_else(|| desktop.stop_desktop_view(), NativeTrial::shutdown);
         if stopped
             && passed
             && let Some(grant) = renewal
@@ -181,8 +186,9 @@ enum ServiceCheck {
 }
 
 impl ServiceCheck {
-    fn poll(&mut self, controller: &NativeTrial) -> io::Result<()> {
-        if matches!(self, Self::Waiting) && controller.take_started() {
+    fn poll(&mut self, controller: Option<&NativeTrial>) -> io::Result<()> {
+        if matches!(self, Self::Waiting) && controller.is_none_or(NativeTrial::take_started)
+        {
             let child = Command::new(std::env::current_exe()?)
                 .arg("--check-native-services")
                 .spawn()?;

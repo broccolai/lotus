@@ -206,7 +206,7 @@ pub fn run_runtimebroker_controller_probe(log_path: &std::path::Path) -> u32 {
         }
     };
     log("runtimebroker-host-enter");
-    let Some(shell_window) = ShellWindowGuard::register() else {
+    let Some(shell_window) = ShellWindowGuard::register(None) else {
         log("runtimebroker-shell-window-failed");
         return 1;
     };
@@ -366,7 +366,12 @@ fn run_host_with_parent(
         return ExitCode::FAILURE;
     }
     let mut presenter = auto_present::AutoPresent::new();
-    let Some(shell_window) = ShellWindowGuard::register() else {
+    let desktop = if readiness.0.is_some() {
+        ShellWindowGuard::local_desktop()
+    } else {
+        None
+    };
+    let Some(shell_window) = ShellWindowGuard::register(desktop) else {
         readiness.failed("host-shell-window", "shell window registration failed");
         return ExitCode::FAILURE;
     };

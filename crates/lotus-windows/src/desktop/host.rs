@@ -1,9 +1,10 @@
 //! The standalone desktop stays responsive independently of the dock process.
 mod background;
-#[cfg(debug_assertions)]
 mod desktop_view;
+mod view_process;
 #[cfg(debug_assertions)]
 pub use desktop_view::check_native_desktop;
+pub use view_process::run_desktop_view;
 mod material;
 mod native_trial;
 #[cfg(debug_assertions)]
@@ -85,12 +86,12 @@ pub(super) fn competing_desktop() -> bool {
         GetWindowThreadProcessId(shell, Some(&raw mut pid));
         GetWindowThreadProcessId(background, Some(&raw mut owner));
     }
-    if pid == 0 || pid != owner {
+    if pid == 0 || owner == 0 || (pid != owner && !view_process::owns(background, pid)) {
         return true;
     }
-    pid != std::process::id()
+    owner != std::process::id()
         && !Supervisor::inherited()
-            .is_some_and(|parent| parent.sign_in && parent.pid == pid)
+            .is_some_and(|parent| parent.sign_in && parent.pid == owner)
 }
 
 pub fn desktop_present() -> bool {
@@ -199,8 +200,11 @@ impl Supervisor {
             let mut pid = 0;
             (!target.is_invalid()
                 && GetWindowThreadProcessId(target, Some(&raw mut pid)) != 0
-                && pid == self.pid)
-                .then_some(target)
+                && (pid == self.pid
+                    || self
+                        .window()
+                        .is_some_and(|host| view_process::owns(host, pid))))
+            .then_some(target)
         }
     }
 
@@ -227,9 +231,11 @@ impl Supervisor {
         unsafe {
             let target = HWND(GetPropW(shell, nickel_uwu::VIEW_EVENT_RECEIVER).0);
             let mut owner = 0;
-            if target.is_invalid()
+            let mut shell_owner = 0;
+            if GetWindowThreadProcessId(shell, Some(&raw mut shell_owner)) == 0
+                || target.is_invalid()
                 || GetWindowThreadProcessId(target, Some(&raw mut owner)) == 0
-                || owner != self.pid
+                || owner != shell_owner
             {
                 return;
             }
@@ -322,7 +328,7 @@ pub fn can_arm_trial() -> bool {
                 GetWindowThreadProcessId(background, Some(&raw mut owner));
                 GetWindowThreadProcessId(shell, Some(&raw mut desktop));
             }
-            owner != 0 && owner == desktop
+            owner != 0 && (owner == desktop || view_process::owns(background, desktop))
         });
     pid != 0 && same_owner && !another_tray(pid) && responsive(pid)
 }

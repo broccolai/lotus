@@ -185,9 +185,32 @@ The screenshots did not demonstrate a usable second-window picker.
 Recheck focus after animations settle before claiming Snap Assist or
 introducing any focus override. Neither edge test exercised a real sign-in.
 
-Keep desktop extensions out of the daily supervisor. The same-process guest
-fixture does not establish desktop process isolation. Before enabling this
-at sign-in, verify isolated desktop recovery, a real sign-in and multiple monitors.
+### Isolated desktop and recovery
+
+In desk18ba the controller in the supervisor failed Start with 0x8001010E
+when the desktop ran in a separate process. In desk18bb both ran in the
+child on separate apartments. Windows created the desktop and icons. The
+supervisor replaced the dock without losing the desktop, then replaced
+the terminated desktop child without losing the dock. A second termination
+restored the visible supervisor wallpaper. The guest's test shell command
+also retried its own serial logger on child exit. The original logger kept
+the port. This run did not exercise Windows sign-in policy for the release.
+
+In desk18bc an orderly return left no registered shell and restored both
+daily markers with no pending marker. The test harness reported failure
+because it could not read the launcher exit code. The desk18bf repeat
+held a process handle before requesting shutdown. It confirmed exit 0,
+no shell owner, both daily markers restored and no native-running marker.
+Multi-monitor behavior still requires a physical desktop check.
+
+The desk18be VM stalled during a warm reboot with QEMU reporting CPU
+state errors. After stopping the unresponsive VM and checking the disk,
+a cold boot of the same guest completed a real policy-selected sign-in.
+The three release files matched the staging manifest. The desktop owner
+was PID 3604, the supervisor 3340 and the dock 448. The sign-in receipt
+confirmed native-running and no Explorer process. The captured desktop
+showed the two-color wallpaper, icons and dock. The guest then shut down
+normally. This was a single-display Enterprise LTSC guest.
 Keep Ctrl + right-click available as an independent route to Lotus recovery.
 Do not forward arbitrary private messages between processes or store a
 parallel desktop layout.

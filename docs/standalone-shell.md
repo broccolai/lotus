@@ -29,6 +29,21 @@ The revised trial explicitly selects Windows message handling, monitor managemen
 
 On an inactive desktop, the revised monitor group returned three connected monitors with unique, valid Win32 handles and the expected coordinates through the same object array used by the Windows capture picker. Subscription, completion and reverse teardown passed. Acrylic was excluded from this test to avoid changing session policy. The separate acrylic helper has previously been tested during sign-in. An inactive desktop cannot test controller ownership at sign-in. A controller failure can end the desktop session.
 
+### Daily desktop ownership
+
+On a verified recurring native sign-in, the supervisor owns a hidden
+Lotus.DesktopHost recovery window. A second lotus-shell.exe process runs
+the Windows desktop browser and the controller on separate apartments.
+The dock remains independent. The two launcher processes are expected.
+Only the supervisor launches startup apps and manages sign-in permission.
+
+Shell32 owns the wallpaper, icons, selection and context menu. Use Ctrl +
+right-click on the desktop for Lotus recovery. An unsupported Shell32 build
+keeps the Lotus wallpaper. If the desktop child exits, the supervisor tries
+one fresh process. A second failure returns to the recovery wallpaper.
+A replacement session cannot renew native permission. Ordinary Lotus sign-in
+remains independent. Use the same build for the supervisor and dock.
+
 ### One-time and recurring native services
 
 Use the policy-selected launcher with `--try-native-once` for one sign-in or `--enable-native-sign-in` for recurring service startup. Both require a healthy recurring Lotus setup. Either choice supersedes the other. Use `--cancel-native` to clear both without changing ordinary Lotus sign-in or interrupting a running controller.
@@ -57,7 +72,7 @@ This refuses an existing desktop shell or even a hidden taskbar. It will never s
 
 The host spans the virtual monitor bounds. Windows can report success from PaintDesktop while painting solid black. On first paint and after a display or wallpaper change, the host checks samples on each display. If the surface is flat or drawing failed, a worker decodes the configured local image and produces a centered Fill crop per display size. Matching displays share a buffer. The fallback currently supports one static image, without independent per-monitor images, other fit modes or live wallpaper providers.
 
-The desktop menu uses the shell desktop folder's IContextMenu in a separate process. Folder background actions and installed extensions come from Windows. The host does not provide an Explorer icon view. Hold **Ctrl** while right-clicking to open the direct recovery menu without loading extensions.
+On the fallback wallpaper, Lotus opens the desktop folder's IContextMenu in a separate process. Windows supplies folder actions and installed extensions. This fallback has no icon view. Hold **Ctrl** while right-clicking to open the direct recovery menu without loading extensions.
 
 The supervisor monitors the dock. The dock publishes readiness after its first frame. The host checks that window and its owning process once per second while the menu is closed. It allows 30 missed checks during startup or 20 consecutive misses after readiness. A requested stop gets five seconds before forced termination of that child only. Two retries are allowed. After 120 consecutive healthy checks, the failure count resets. An intentional quit ends the session. A settings restart goes through the same host and reopens Settings. A competing desktop or taskbar causes Lotus to yield.
 
