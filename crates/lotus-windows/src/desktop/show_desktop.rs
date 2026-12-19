@@ -12,11 +12,11 @@ use windows::core::BOOL;
 use crate::window_tracker::with_live_tracked_window;
 
 #[derive(Default)]
-pub struct StandaloneDesktop {
+pub struct ShowDesktop {
     minimized: Vec<TrackedWindowKey>,
 }
 
-impl StandaloneDesktop {
+impl ShowDesktop {
     pub fn toggle(&mut self, windows: impl Iterator<Item = TrackedWindowKey>) {
         if !self.minimized.is_empty() {
             self.restore();
@@ -63,7 +63,7 @@ impl StandaloneDesktop {
     }
 }
 
-impl Drop for StandaloneDesktop {
+impl Drop for ShowDesktop {
     fn drop(&mut self) {
         self.restore();
     }

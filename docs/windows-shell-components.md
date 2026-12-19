@@ -74,7 +74,7 @@ Three details mattered in the guest.
 2. IDesktopWallpaper::GetWallpaper reaches CDesktopWallpaper::_EnsureImagesInitialized. A control with repeated repaints alone remained black. A read followed by a repaint drew the two expected colours with the Lotus wallpaper window hidden. No wallpaper write was necessary to initialize the renderer.
 3. The icon list must repaint after the read. An earlier repaint of the outer window alone left most of the background black. A selection gesture could then expose the image only in the newly invalidated area.
 
-Use a separate debug supervisor binary with `--check-native-desktop` in the supervised guest after dock readiness. Supply the same supervisor environment as the dock. Keep the helper running for gestures and end the disposable guest after the trial. Verify that the original shell owner, dock and absence of Explorer hold before and after. The normal sign-in path never starts the probe.
+The original separate debug browser probe is retired. Reproduce this on the supervised desktop child in a disposable guest. Observe the registered owner and the dock separately. After replacement verify a new browser owner and a fresh external service check. Do not start a second browser beside a working one.
 
 #### Desktop ownership comparison, 18 December
 

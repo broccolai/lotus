@@ -58,6 +58,14 @@ The following RVAs are lookup aids for this build only.
   The [logon guard](../crates/lotus-windows/src/desktop/host/startup/logon.rs)
   reserves the batch after discovery and before dispatch. It never touches
   Explorer's own markers.
+  The classic discovery log separates rejected Run commands from skipped
+  folder items. Packaged enumeration and dispatch are timed independently.
+  Dispatch acceptance does not establish when a window became visible.
+  On 19 December a synthetic Run entry ran once during supervised sign-in.
+  No second launch appeared during desktop replacement, wallpaper recovery
+  or the 32 seconds observed after Explorer took over. This covers one
+  executable in one guest configuration. It does not cover Startup folders,
+  packaged tasks, delayed launches or restartable apps.
 * **Application taskbar requests.** The local TaskbarList COM registration
   points to ExplorerFrame.dll. On this build TaskbarList::_HwndGetTaskbarList
   (0x8974c) finds Shell_TrayWnd and reads its TaskbandHWND property.

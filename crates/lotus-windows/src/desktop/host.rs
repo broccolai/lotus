@@ -3,8 +3,6 @@ mod background;
 mod controller;
 mod desktop_view;
 mod view_process;
-#[cfg(debug_assertions)]
-pub use desktop_view::check_native_desktop;
 pub use view_process::run_desktop_view;
 mod material;
 mod native_trial;
@@ -19,7 +17,7 @@ mod startup;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 
-pub use background::{Action, DesktopHost, DesktopMode};
+pub use background::{Action, DesktopChange, DesktopHost, DesktopMode};
 pub use material::run_material_helper;
 pub use menu::show_desktop_menu;
 pub use policy::SessionProbe;
@@ -211,8 +209,8 @@ impl Supervisor {
         }
     }
 
-    /// In ordinary mode the wallpaper itself registers as the shell. Only the
-    /// embedded controller supplies a separate shell window for native flyouts.
+    /// A browser or local controller has a different shell HWND from the
+    /// recovery wallpaper. This routes requests without claiming a panel opened.
     pub fn has_native_flyouts(&self) -> bool {
         self.owned_shell()
             .is_some_and(|shell| self.window().is_some_and(|wallpaper| shell != wallpaper))

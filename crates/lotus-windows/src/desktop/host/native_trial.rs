@@ -19,8 +19,6 @@ use super::verified;
 use crate::diagnostics::{record_diagnostic, record_message};
 #[cfg(debug_assertions)]
 mod lab;
-#[cfg(debug_assertions)]
-pub(super) use lab::is_disposable_guest;
 mod monitors;
 mod selection;
 #[cfg(debug_assertions)]

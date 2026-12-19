@@ -76,29 +76,55 @@ pub fn run_desktop_view() -> Result<()> {
     desktop_view::start(pid)
 }
 
+const START_TIMEOUT: Duration = Duration::from_secs(45);
+
+enum Phase {
+    Original,
+    Replacing(Instant),
+    Replaced,
+    Stopping,
+}
+
 pub(super) struct DesktopView {
     host: HWND,
     child: Child,
-    restarted: bool,
+    phase: Phase,
 }
 
 impl DesktopView {
     pub(super) fn start(host: HWND) -> Option<Self> {
-        Self::spawn(host)
+        Self::initial(host)
             .map_err(|error| record_message(LOG, &error.to_string()))
             .ok()
     }
 
-    fn spawn(host: HWND) -> Result<Self> {
+    fn initial(host: HWND) -> Result<Self> {
+        // Before the dock starts, the caller needs a definite owner in order
+        // to choose between the browser and a local controller.
+        let mut view = Self::spawn(host, Phase::Original)?;
+        let deadline = Instant::now() + START_TIMEOUT;
+        while Instant::now() < deadline {
+            if view.child.try_wait()?.is_some() {
+                return Err("Desktop child exited before readiness".into());
+            }
+            if view.thread().is_some() {
+                return Ok(view);
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        Err("Timed out waiting for Windows desktop".into())
+    }
+
+    fn spawn(host: HWND, phase: Phase) -> Result<Self> {
         if !available(host) || super::ending_session() {
             return Err("Desktop unavailable".into());
         }
         let mut command = Command::new(std::env::current_exe()?);
         super::attach(&mut command, false);
-        let mut view = Self {
+        let view = Self {
             host,
             child: command.arg("--desktop-view").spawn()?,
-            restarted: false,
+            phase,
         };
         // SAFETY: The host outlives this child guard, including all error exits.
         unsafe {
@@ -110,17 +136,7 @@ impl DesktopView {
                 ))),
             )?;
         }
-        let deadline = Instant::now() + Duration::from_secs(45);
-        while Instant::now() < deadline {
-            if view.child.try_wait()?.is_some() {
-                return Err("Desktop child exited before readiness".into());
-            }
-            if view.thread().is_some() {
-                return Ok(view);
-            }
-            std::thread::sleep(Duration::from_millis(40));
-        }
-        Err("Timed out waiting for Windows desktop".into())
+        Ok(view)
     }
 
     fn thread(&self) -> Option<u32> {
@@ -135,27 +151,56 @@ impl DesktopView {
     }
 
     pub(super) fn original_ready(&self) -> bool {
-        !self.restarted && self.thread().is_some()
+        matches!(self.phase, Phase::Original) && self.thread().is_some()
     }
 
-    pub(super) fn maintain(&mut self) -> bool {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            return true;
+    // One observation per health tick. Keep the process handle and ownership
+    // claim until exit is observed, even if a status query or termination fails.
+    pub(super) fn maintain(&mut self) -> super::DesktopChange {
+        use super::DesktopChange::{Lost, Recovered, Replacing, Unchanged};
+
+        match self.child.try_wait() {
+            Err(error) => {
+                record_message(LOG, &format!("Desktop status unavailable: {error}"));
+                return Unchanged;
+            }
+            Ok(Some(_)) => {
+                if matches!(self.phase, Phase::Original) {
+                    match Self::spawn(self.host, Phase::Replacing(Instant::now())) {
+                        Ok(next) => {
+                            *self = next;
+                            crate::diagnostics::record_diagnostic(
+                                LOG,
+                                "Replacing desktop child",
+                            );
+                            return Replacing;
+                        }
+                        Err(error) => record_message(LOG, &error.to_string()),
+                    }
+                }
+                return Lost;
+            }
+            Ok(None) => {}
         }
-        if !self.restarted
-            && let Some(mut next) = Self::start(self.host)
+        if let Phase::Replacing(since) = self.phase {
+            if self.thread().is_some() {
+                self.phase = Phase::Replaced;
+                crate::diagnostics::record_diagnostic(LOG, "Replacement desktop ready");
+                return Recovered;
+            }
+            if since.elapsed() >= START_TIMEOUT {
+                record_message(LOG, "Replacement desktop timed out");
+                self.phase = Phase::Stopping;
+            }
+        }
+        if matches!(self.phase, Phase::Stopping)
+            && let Err(error) = self.child.kill()
         {
-            next.restarted = true;
-            *self = next;
-            record_message(LOG, "Desktop child replaced");
-            return true;
+            record_message(LOG, &format!("Stop replacement desktop: {error}"));
         }
-        record_message(LOG, "Returning to recovery wallpaper");
-        false
+        Unchanged
     }
-}
 
-impl DesktopView {
     pub(super) fn stop(&mut self) -> bool {
         if matches!(self.child.try_wait(), Ok(None)) {
             if let Some(tid) = self.thread() {
@@ -167,7 +212,7 @@ impl DesktopView {
                 }
             }
             if let Ok(Some(status)) = self.child.try_wait() {
-                return status.success() && !self.restarted;
+                return status.success() && matches!(self.phase, Phase::Original);
             }
             let _ = self.child.kill();
             let _ = self.child.wait();

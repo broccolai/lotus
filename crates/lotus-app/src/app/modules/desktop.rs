@@ -3,7 +3,7 @@
 use lotus_search::command::CommandSet;
 use lotus_settings_protocol::DesktopMode;
 use lotus_windows::WindowHandle;
-use lotus_windows::desktop::{NotificationArea, StandaloneDesktop};
+use lotus_windows::desktop::{NotificationArea, ShowDesktop};
 use lotus_windows::graphics::DeviceState;
 
 use super::ModuleHost;
@@ -16,7 +16,7 @@ use crate::app::{AppError, Session};
 pub(super) enum DesktopServices {
     Preview,
     Standalone {
-        desktop: StandaloneDesktop,
+        show_desktop: ShowDesktop,
         tray: NotificationArea,
     },
 }
@@ -31,7 +31,7 @@ impl DesktopServices {
                     return Err(AppError::DesktopAlreadyRunning);
                 }
                 Ok(Self::Standalone {
-                    desktop: StandaloneDesktop::default(),
+                    show_desktop: ShowDesktop::default(),
                     tray: NotificationArea::create()?,
                 })
             }
@@ -82,9 +82,9 @@ impl ModuleHost {
     }
 
     pub(in crate::app) fn toggle_desktop(&mut self) {
-        if let DesktopServices::Standalone { desktop, .. } = &mut self.desktop {
+        if let DesktopServices::Standalone { show_desktop, .. } = &mut self.desktop {
             let view = self.applications.view();
-            desktop.toggle(view.assignments().by_window.keys().copied());
+            show_desktop.toggle(view.assignments().by_window.keys().copied());
         }
     }
 

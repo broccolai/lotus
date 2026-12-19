@@ -90,7 +90,7 @@ fn tick(
     dock: &mut Dock,
     mut session: Option<&mut Session>,
     failures: &mut u8,
-    desktop: &DesktopHost,
+    desktop: &mut DesktopHost,
 ) -> Result<Option<Next>> {
     for completion in take_launch_completions() {
         if let Err(error) = completion.result {
@@ -98,7 +98,16 @@ fn tick(
         }
     }
 
-    let competing = host::another_desktop(dock.id());
+    let mut competing = host::another_desktop(dock.id());
+    if !dock.quitting() && !competing {
+        let change = desktop.maintain_desktop(dock.id());
+        if !matches!(change, host::DesktopChange::Unchanged) {
+            competing = host::another_desktop(dock.id());
+        }
+        if !competing && let Some(session) = &mut session {
+            session.desktop_changed(change);
+        }
+    }
     if competing {
         dock.stop(Next::Quit);
     }

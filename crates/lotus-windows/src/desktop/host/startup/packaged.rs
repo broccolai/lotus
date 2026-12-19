@@ -69,7 +69,12 @@ fn start(claims: Option<AliasCheck>) -> std::result::Result<(), &'static str> {
     verify().map_err(|_| "unverified registration or build")?;
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|_| "MTA unavailable")?;
     let _apartment = Apartment;
+    let enumeration = Instant::now();
     let view = enabled_tasks()?;
+    record_diagnostic(
+        LOG,
+        &format!("enumeration_ms={}", enumeration.elapsed().as_millis()),
+    );
     let mut size = 0;
     unsafe { (view.vtable().size)(view.as_raw(), &raw mut size).ok() }
         .map_err(|_| "task count unavailable")?;
@@ -228,6 +233,8 @@ fn dispatch<T>(
         }
     }
 
+    let mut handed_off = 0;
+    let mut deferred = 0;
     if let Some(check) = claims {
         let mut owned = Claims::new();
         let mut collisions = Vec::new();
@@ -247,7 +254,11 @@ fn dispatch<T>(
         }
         // Zero-capacity handoff precedes the first Activate. After a timeout
         // classic owns its registrations. Never race or retry a claimed alias.
-        if check.reply.send(owned).is_err() {
+        let matched = owned.len();
+        if check.reply.send(owned).is_ok() {
+            handed_off = matched;
+        } else {
+            deferred = collisions.len();
             for index in collisions {
                 tasks[index] = None;
             }
@@ -258,9 +269,10 @@ fn dispatch<T>(
     record_diagnostic(
         LOG,
         &format!(
-            "enumerated={size} selected={selected} blocked={blocked} duplicates={duplicates} unreadable={unreadable}"
+            "enumerated={size} selected={selected} blocked={blocked} duplicates={duplicates} unreadable={unreadable} aliases_claimed={handed_off} deferred={deferred}"
         ),
     );
+    let dispatch_started = Instant::now();
     let mut accepted = 0;
     let mut failed = 0;
     for item in tasks.into_iter().flatten() {
@@ -282,11 +294,12 @@ fn dispatch<T>(
             record_diagnostic(LOG, &format!("Activate failed hr={:#010x}", result.0));
         }
     }
+    let elapsed = dispatch_started.elapsed().as_millis();
     let skipped = selected - accepted - failed;
     record_diagnostic(
         LOG,
         &format!(
-            "selected={selected} accepted={accepted} failed={failed} skipped={skipped}"
+            "selected={selected} accepted={accepted} failed={failed} skipped={skipped} dispatch_ms={elapsed}"
         ),
     );
 }

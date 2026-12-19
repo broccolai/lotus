@@ -4,7 +4,7 @@ mod hover;
 pub use hover::DragHover;
 pub mod host;
 mod notification_area;
-mod standalone;
+mod show_desktop;
 pub use notification_area::NotificationArea;
 mod shortcuts;
 pub use shortcuts::{DesktopAction, desktop_action};
@@ -12,7 +12,7 @@ pub(crate) use shortcuts::{SNIP, post_shortcut};
 mod owner;
 mod run;
 mod work_area;
-pub use standalone::StandaloneDesktop;
+pub use show_desktop::ShowDesktop;
 pub use work_area::WorkAreas;
 
 /// A shell experiment must never take ownership from an existing desktop.

@@ -85,40 +85,12 @@ impl Drop for Apartment {
     }
 }
 
-#[cfg(debug_assertions)]
-pub fn check_native_desktop() -> Result<()> {
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-    if !super::native_trial::is_disposable_guest()? {
-        return Err("The desktop probe requires the disposable guest".into());
-    }
-    let parent = super::Supervisor::inherited().ok_or("Missing supervisor")?;
-    let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), w!("Lotus Notification Area"))? };
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(tray, Some(&raw mut pid)) };
-    if !parent.active_sign_in()
-        || !super::responsive(pid)
-        || super::another_desktop(pid)
-        || unsafe { GetPropW(tray, w!("TaskbarMonitor")) }.is_invalid()
-        || unsafe { FindWindowW(w!("Progman"), PCWSTR::null()) }.is_ok()
-    {
-        return Err("Expected a supervised Lotus tray and no desktop view".into());
-    }
-    super::verified::verify(&[], "shell32.dll", SHELL32)?;
-    // The supervisor sets process DPI awareness before it creates any windows.
-    if parent.pid != std::process::id() {
-        crate::dpi::enable_per_monitor_v2()?;
-    }
-    unsafe { OleInitialize(None)? };
-    let _apartment = Apartment;
-    run(parent.pid, false)
-}
-
 pub(super) fn start(parent: u32) -> Result<()> {
     crate::dpi::enable_per_monitor_v2()?;
     // SAFETY: This child owns the shell browser STA for its whole lifetime.
     unsafe { OleInitialize(None)? };
     let _apartment = Apartment;
-    run(parent, true)
+    run(parent)
 }
 
 // CDesktopBrowser caches the site HWND at creation and reads TaskbarMonitor
@@ -170,7 +142,7 @@ fn refresh_monitor(anchor: HWND) -> windows::core::Result<()> {
     }
 }
 
-fn run(supervisor: u32, supervised: bool) -> Result<()> {
+fn run(supervisor: u32) -> Result<()> {
     type Create = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
     type Pump = unsafe extern "system" fn(*mut c_void) -> BOOL;
     // Only the inspected x64 system DLL has this private ordinal pair. The
@@ -218,14 +190,10 @@ fn run(supervisor: u32, supervised: bool) -> Result<()> {
     // pointer that could outlive the pump during shutdown.
     unsafe { SetWindowSubclass(list, Some(recovery), 1, supervisor as usize).ok()? };
     prime_wallpaper(list)?;
-    let services = supervised
-        .then(|| super::NativeController::begin_browser(window))
-        .transpose()?;
+    let services = super::NativeController::begin_browser(window)?;
     crate::diagnostics::record_message("shell.desktop_view", "Native view ready");
     let _ = unsafe { pump(cookie) };
-    if let Some(services) = services
-        && !services.shutdown()
-    {
+    if !services.shutdown() {
         return Err("Desktop controller did not shut down cleanly".into());
     }
     Ok(())

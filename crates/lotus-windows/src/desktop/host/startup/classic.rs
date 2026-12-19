@@ -70,6 +70,7 @@ impl Selection {
 }
 
 pub(super) fn collect(policy: &super::logon::RunPolicy) -> Vec<Command> {
+    let started = std::time::Instant::now();
     let mut selection = Selection::default();
     for (allowed, root, view, group) in [
         (policy.machine, LOCAL_MACHINE, KEY_WOW64_64KEY, "Run"),
@@ -109,6 +110,7 @@ pub(super) fn collect(policy: &super::logon::RunPolicy) -> Vec<Command> {
     }
 
     let run = selection.items.len();
+    let invalid_command = selection.excluded;
     for (root, folder) in [
         (CURRENT_USER, FOLDERID_Startup),
         (LOCAL_MACHINE, FOLDERID_CommonStartup),
@@ -138,16 +140,18 @@ pub(super) fn collect(policy: &super::logon::RunPolicy) -> Vec<Command> {
     }
 
     let folder = selection.items.len() - run;
+    let skipped_folder_item = selection.excluded - invalid_command;
     record_diagnostic(
         "desktop.startup.selection",
         &format!(
-            "selected={} disabled={} unknown={} excluded={} duplicates={} unavailable={} run={run} folder={folder}",
+            "selected={} disabled={} unknown={} excluded={} duplicates={} unavailable={} run={run} folder={folder} invalid_command={invalid_command} skipped_folder_item={skipped_folder_item} discovery_ms={}",
             selection.items.len(),
             selection.disabled,
             selection.unknown,
             selection.excluded,
             selection.duplicates,
-            selection.unavailable
+            selection.unavailable,
+            started.elapsed().as_millis()
         ),
     );
     selection.items

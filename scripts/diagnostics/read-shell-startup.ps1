@@ -18,6 +18,37 @@ function Read-StartupValue($key, $name) {
     } catch { 'unavailable' }
 }
 
+# Report a choice, never infer a successful next boot. Compare paths locally
+# without emitting them. Do not read through a redirected marker.
+function Get-StartupSelection {
+    try {
+        $value = (Get-ItemProperty -LiteralPath "$currentVersion\Policies\System" -Name Shell).Shell
+        $launcher = $value.Trim()
+        if ($launcher -match '^"([^"]+)"$') { $launcher = $Matches[1] }
+        if ($launcher -notmatch '^[A-Za-z]:\\[^"]*\\lotus-shell\.exe$') { return 'Other shell or unrecognized path' }
+        $root = Join-Path $env:LOCALAPPDATA 'Lotus\standalone-lab'
+        $present = @{}
+        foreach ($name in 'daily-sign-in','starting','native-daily','native-running','native-once','next-sign-in') {
+            $path = Join-Path $root $name
+            if (!(Test-Path -LiteralPath $path)) { continue }
+            $file = Get-Item -LiteralPath $path -Force
+            if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $file.Length -gt 131072 -or [IO.File]::ReadAllText($path) -cne $launcher) {
+                return 'Unverified marker or launcher mismatch'
+            }
+            $present[$name] = $true
+        }
+        if ($present.starting -or $present.'native-running') { return 'Unconfirmed startup attempt' }
+        if ($present.'daily-sign-in') {
+            if ($present.'native-once') { return 'One-use native trial' }
+            if ($present.'native-daily') { return 'Recurring native requested' }
+            return 'Ordinary Lotus requested'
+        }
+        if ($present.'next-sign-in') { return 'One-use request (age unverified)' }
+        return 'No Lotus request'
+    } catch { return 'Unavailable' }
+}
+
 $now = Get-Date
 function Read-LatestShellEvent($log, $provider, $id) {
     # Classic Winlogon events can be in Application despite provider metadata.
@@ -50,6 +81,12 @@ foreach ($marker in 'daily-sign-in', 'starting', 'native-once', 'native-daily', 
     } catch { "$marker = unavailable" }
 }
 "Shell policy names lotus-shell.exe = $(Read-StartupValue 'Policies\System' 'Shell')"
+
+try {
+    $observation = & (Join-Path $PSScriptRoot 'observe-desktop-shell.ps1') -Seconds 0
+    "Current desktop owner = $($observation.DesktopOwner) (PID $($observation.ShellProcessId))"
+} catch { 'Current desktop owner = unavailable' }
+"Next sign-in selection = $(Get-StartupSelection)"
 
 'Latest events naming lotus-shell.exe (last 24 hours)'
 "Winlogon 1002 = $(Read-LatestShellEvent @('Application', 'System') 'Microsoft-Windows-Winlogon' 1002)"

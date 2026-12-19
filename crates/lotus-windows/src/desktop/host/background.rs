@@ -14,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::Error;
 
+use super::view_process::DesktopView;
 use super::{CLASS, RESTART};
 use crate::NativeError;
 use crate::interaction::next_message;
@@ -25,6 +26,14 @@ use crate::platform::windows::native_window::{
 const OPEN_MENU: u32 = WM_APP + 53;
 const REPOSITION: u32 = WM_APP + 54;
 const RETURN: u32 = WM_APP + 55;
+
+#[derive(Clone, Copy)]
+pub enum DesktopChange {
+    Unchanged,
+    Replacing,
+    Recovered,
+    Lost,
+}
 
 pub enum Action {
     Tick,
@@ -48,7 +57,7 @@ pub enum DesktopMode {
 }
 
 pub struct DesktopHost {
-    view: Option<super::view_process::DesktopView>,
+    view: Option<DesktopView>,
     window: NativeWindow<Wallpaper>,
     rehearsal: bool,
 }
@@ -80,7 +89,7 @@ impl DesktopHost {
         let window =
             unsafe { NativeWindow::create(instance, CLASS, spec, Box::default())? };
         let view = (mode == DesktopMode::Windows)
-            .then(|| super::view_process::DesktopView::start(window.hwnd()))
+            .then(|| DesktopView::start(window.hwnd()))
             .flatten();
         let host = Self {
             view,
@@ -105,9 +114,7 @@ impl DesktopHost {
     }
 
     pub fn original_desktop_ready(&self) -> bool {
-        self.view
-            .as_ref()
-            .is_some_and(super::view_process::DesktopView::original_ready)
+        self.view.as_ref().is_some_and(DesktopView::original_ready)
     }
 
     pub fn stop_desktop_view(&mut self) -> bool {
@@ -129,17 +136,33 @@ impl DesktopHost {
         )
     }
 
-    fn maintain_desktop(&mut self) {
-        if self.view.as_mut().is_some_and(|view| !view.maintain()) {
+    pub fn maintain_desktop(&mut self, dock: u32) -> DesktopChange {
+        let change = self
+            .view
+            .as_mut()
+            .map_or(DesktopChange::Unchanged, DesktopView::maintain);
+        if matches!(change, DesktopChange::Lost) {
             self.view = None;
-            if !super::desktop_present() && !super::ending_session() {
+            if !super::desktop_present()
+                && !super::another_tray(dock)
+                && !super::ending_session()
+            {
+                crate::diagnostics::record_message(
+                    "shell.desktop_view",
+                    "Returning to recovery wallpaper",
+                );
                 register_desktop(self.window.hwnd());
-                let _ = self.place();
+                if !super::competing_desktop()
+                    && let Err(error) = self.place()
+                {
+                    crate::diagnostics::record_message("shell.desktop", &error.to_string());
+                }
             }
         }
         if self.window.is_visible() && self.window.state().poll() {
             let _ = unsafe { InvalidateRect(Some(self.window.hwnd()), None, false) };
         }
+        change
     }
 
     pub fn next_action(&mut self) -> Result<Action, crate::interaction::MessagePumpError> {
@@ -150,7 +173,6 @@ impl DesktopHost {
             if message.target_window() == Some(self.window.handle()) {
                 match message.id() {
                     WM_TIMER if message.parameter() == 1 => {
-                        self.maintain_desktop();
                         return Ok(Action::Tick);
                     }
                     super::FIRST_FRAME if !self.rehearsal => {

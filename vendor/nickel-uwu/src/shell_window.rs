@@ -3,7 +3,6 @@
 #[cfg(target_os = "windows")]
 pub(crate) struct ShellWindowGuard {
     pub(crate) window: windows::Win32::Foundation::HWND,
-    _library: libloading::Library,
 }
 
 #[cfg(target_os = "windows")]
@@ -28,45 +27,16 @@ impl ShellWindowGuard {
     pub(crate) fn register(
         desktop: Option<windows::Win32::Foundation::HWND>,
     ) -> Option<Self> {
-        use std::ffi::c_void;
-        use std::path::PathBuf;
-
-        use windows::Win32::Foundation::GetLastError;
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetShellWindow, WINDOW_EX_STYLE, WS_POPUP,
+            CreateWindowExW, GetShellWindow, WINDOW_EX_STYLE, WS_POPUP,
         };
         use windows::core::w;
-
-        type SetShellWindowEx = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
 
         let existing = unsafe { GetShellWindow() };
         if !existing.is_invalid() && desktop != Some(existing) {
             eprintln!("phase=shell-window result=already-registered");
             return None;
         }
-        let system_root =
-            std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-        let path = PathBuf::from(system_root)
-            .join("System32")
-            .join("user32.dll");
-        // SAFETY: This absolute path targets the installed system user32 DLL.
-        let library = match unsafe { libloading::Library::new(path) } {
-            Ok(library) => library,
-            Err(error) => {
-                eprintln!("phase=load-user32 error={error}");
-                return None;
-            }
-        };
-        // SAFETY: The DLL remains loaded in the returned guard while the
-        // function pointer and registered window are in use.
-        let set_shell =
-            match unsafe { library.get::<SetShellWindowEx>(b"SetShellWindowEx\0") } {
-                Ok(symbol) => symbol,
-                Err(error) => {
-                    eprintln!("phase=resolve-SetShellWindowEx error={error}");
-                    return None;
-                }
-            };
         // SAFETY: STATIC is a system-defined class. The hidden top-level
         // window is owned by this thread for the lifetime of the guard.
         let window = match unsafe {
@@ -94,43 +64,33 @@ impl ShellWindowGuard {
                 return None;
             }
         };
-        // SAFETY: This process owns the valid top-level window; the null
-        // second argument means it has no separate desktop list-view window.
+        let guard = Self { window };
         if let Some(desktop) = desktop {
-            // The supervised desktop child owns Progman. Only the message
-            // window belongs to this thread and will be destroyed by Drop.
-            if unsafe { GetShellWindow() } != desktop {
-                let _ = unsafe { DestroyWindow(window) };
+            // Only the message window belongs to us. Revalidate the browser
+            // after CreateWindowExW, which can dispatch messages reentrantly.
+            return (Self::local_desktop() == Some(desktop)).then_some(guard);
+        }
+
+        // The local controller has no browser. Only this path registers its
+        // private HWND. User32 is already imported for the window's lifetime.
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        use windows::core::{BOOL, s};
+        type Register = unsafe extern "system" fn(HWND, HWND) -> BOOL;
+        // SAFETY: The optional export takes the shell HWND and an optional
+        // list view. Never replace a desktop claimed during window creation.
+        unsafe {
+            let user = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let procedure = GetProcAddress(user, s!("SetShellWindowEx"))?;
+            let register: Register = std::mem::transmute(procedure);
+            if !GetShellWindow().is_invalid()
+                || !register(window, HWND::default()).as_bool()
+                || GetShellWindow() != window
+            {
                 return None;
             }
-            return Some(Self {
-                window,
-                _library: library,
-            });
         }
-        let registered = unsafe { set_shell(window.0, std::ptr::null_mut()) } != 0;
-        if !registered {
-            let error = unsafe { GetLastError() };
-            eprintln!(
-                "phase=SetShellWindowEx result=failed last_error={}",
-                error.0
-            );
-            let _ = unsafe { DestroyWindow(window) };
-            return None;
-        }
-        let matches = unsafe { GetShellWindow() } == window;
-        println!(
-            "phase=SetShellWindowEx result=success shell_hwnd={:?} matches_own_window={matches}",
-            window.0
-        );
-        if !matches {
-            let _ = unsafe { DestroyWindow(window) };
-            return None;
-        }
-        Some(Self {
-            window,
-            _library: library,
-        })
+        Some(guard)
     }
 }
 

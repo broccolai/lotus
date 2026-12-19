@@ -28,6 +28,7 @@ enum Controller {
 enum Services {
     Material(Experiment),
     AwaitingTrial,
+    ReplacingDesktop,
     // Fields drop in order on errors too. Stop the external client before its server.
     Active {
         check: ServiceCheck,
@@ -72,6 +73,20 @@ impl Session {
                 renewal: Some(grant),
             },
         };
+        let mode_name = match &services {
+            Services::Material(_) => "Wallpaper",
+            Services::AwaitingTrial => "One-use native trial",
+            Services::Active {
+                controller: Controller::DesktopChild,
+                ..
+            } => "Recurring browser",
+            Services::Active {
+                controller: Controller::Local(_),
+                ..
+            } => "Recurring local controller",
+            Services::ReplacingDesktop => "Replacing desktop",
+        };
+        record_diagnostic("shell.mode", mode_name);
         let mut session = Self {
             startup,
             services,
@@ -132,9 +147,33 @@ impl Session {
         }
     }
 
+    pub(super) fn desktop_changed(&mut self, change: host::DesktopChange) {
+        match change {
+            host::DesktopChange::Unchanged => {}
+            host::DesktopChange::Replacing => {
+                // Drop the old probe and its pending grant together. A replacement
+                // cannot inherit a check or renew permission for its predecessor.
+                self.services = Services::ReplacingDesktop;
+            }
+            host::DesktopChange::Recovered => {
+                self.services = Services::Active {
+                    check: ServiceCheck::Waiting,
+                    controller: Controller::DesktopChild,
+                    renewal: None,
+                };
+            }
+            host::DesktopChange::Lost => self.fallback("Desktop services unavailable"),
+        }
+    }
+
     pub(super) fn disqualify_native(&mut self) {
-        if let Services::Active { renewal, .. } = &mut self.services {
-            *renewal = None;
+        if let Services::Active { renewal, .. } = &mut self.services
+            && renewal.take().is_some()
+        {
+            record_diagnostic(
+                "shell.native_daily",
+                "Startup lost ownership or dock readiness",
+            );
         }
     }
 
@@ -143,7 +182,7 @@ impl Session {
         self.probe.tick(started);
         match &mut self.services {
             Services::Material(helper) => helper.poll(&mut self.probe),
-            Services::AwaitingTrial => {}
+            Services::AwaitingTrial | Services::ReplacingDesktop => {}
             Services::Active {
                 check,
                 controller,
@@ -184,14 +223,10 @@ impl Session {
             self.disqualify_native();
             return;
         }
-        if let Some(grant) = renewal.take() {
-            match grant.restore() {
-                Ok(()) => record_diagnostic(
-                    "shell.native_daily",
-                    "Native startup check completed",
-                ),
-                Err(error) => record_message("shell.native_daily", &error.to_string()),
-            }
+        if let Some(grant) = renewal.take()
+            && let Err(error) = grant.restore()
+        {
+            record_message("shell.native_daily", &error.to_string());
         }
     }
 
@@ -209,12 +244,17 @@ impl Session {
             Controller::DesktopChild => desktop.stop_desktop_view(),
             Controller::Local(local) => local.shutdown(),
         };
-        if stopped
-            && passed
-            && let Some(grant) = renewal
-            && let Err(error) = grant.restore()
-        {
-            record_message("shell.native_daily", &error.to_string());
+        if let Some(grant) = renewal {
+            if stopped && passed {
+                if let Err(error) = grant.restore() {
+                    record_message("shell.native_daily", &error.to_string());
+                }
+            } else {
+                record_diagnostic(
+                    "shell.native_daily",
+                    &format!("Not confirmed before exit: check={passed} stopped={stopped}"),
+                );
+            }
         }
     }
 }

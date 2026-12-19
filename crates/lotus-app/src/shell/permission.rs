@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lotus_windows::desktop::host;
-use lotus_windows::diagnostics::record_message;
+use lotus_windows::diagnostics::{record_diagnostic, record_message};
 
 use super::Result;
 
@@ -126,6 +126,12 @@ impl Markers {
 
     fn native(self, executable: &Path) -> Result<Native> {
         let trial = self.matches(TRIAL, executable);
+        if self.matches(RUNNING, executable) {
+            record_diagnostic(
+                "shell.native_daily",
+                "Previous sign-in ended before confirmation",
+            );
+        }
         self.remove(&[TRIAL, RUNNING])?;
         if trial {
             // Even an interrupted or inconsistent choice cannot grant both.
@@ -163,7 +169,8 @@ impl Pending {
     pub(super) fn restore(self) -> Result<()> {
         let markers = Markers::open()?;
         if !self.path.try_exists()? {
-            return Ok(()); // Cancelled or superseded while running.
+            record_diagnostic("shell.permission", "Pending choice cancelled or superseded");
+            return Ok(());
         }
         let target = markers.root.join(self.armed);
         if target.try_exists()?
@@ -172,7 +179,12 @@ impl Pending {
         {
             return Err("Sign-in permission changed during startup".into());
         }
-        Ok(fs::rename(&self.path, target)?)
+        fs::rename(&self.path, target)?;
+        drop(markers);
+        if self.armed == NATIVE {
+            record_diagnostic("shell.native_daily", "Recurring native sign-in confirmed");
+        }
+        Ok(())
     }
 }
 

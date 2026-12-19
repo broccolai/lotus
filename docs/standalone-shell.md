@@ -17,9 +17,17 @@ The [sign-in session](../crates/lotus-app/src/shell/session.rs) distinguishes tw
 | Selection | Startup | Verified behavior |
 | --- | --- | --- |
 | One-time native trial | After the first responsive frame, start the seven-service controller. | [Capture and paste](native-clipboard.md) worked on the test PC. |
-| Recurring native sign-in | Start the embedded Windows controller before creating the wallpaper. | The guest demonstrated [application views](application-manager-startup.md), [Snap Assist](native-snap.md) and [native panels](windows-shell-components.md#embedded-desktop-checks). Real sign-in on Pro still needs verification. |
+| Recurring native sign-in | The supervised Shell32 desktop gets first claim. If it cannot start, the supervisor tries a local controller. | The guest demonstrated [application views](application-manager-startup.md), [Snap Assist](native-snap.md) and [native panels](windows-shell-components.md#embedded-desktop-checks). Verify each new build at sign-in. |
 
-The dock checks whether its own supervisor owns a separate Windows shell window before using native flyouts. When the wallpaper itself is the shell, volume and network still open their classic controls. The search commands `>volume mixer` and `>network connections` always open those controls.
+### Recovery and diagnosis
+
+Run [read-shell-startup.ps1](../scripts/diagnostics/read-shell-startup.ps1) to compare the current desktop owner with the request for the next sign-in. They can differ. A request is subject to executable verification and health checks. The desktop owner alone cannot prove that Snap works.
+
+The first desktop waits for readiness before startup continues. If it exits later, the supervisor starts one replacement and checks it on the regular health tick. The dock stays up. The replacement has 45 seconds to register and signal readiness. Lotus discards the old service check and runs a new one after readiness. A replacement cannot confirm a pending grant for its predecessor. An already confirmed choice survives.
+
+If the replacement exits or times out, Lotus waits for its exit before reclaiming the wallpaper, and yields to a competing shell. Neither change reruns sign-in apps. Returning to Windows starts Explorer separately. The search commands `>volume mixer` and `>network connections` open classic controls.
+
+On 19 December 2026, an offline 26100.8875 guest retained the same dock after forced exit of the desktop child. A second service check completed. A newly focused test window changed from unarranged to arranged after Win+Left with the replacement still owning the desktop. The recurring request remained present. A second child exit put the supervisor in charge of the wallpaper. This test covers keyboard arrangement after recovery. It leaves the picker, pointer gestures and recovery during a real logoff unverified.
 
 ### Earlier controller trials
 
