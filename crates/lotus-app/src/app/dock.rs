@@ -3,6 +3,7 @@ mod interaction;
 mod mascot;
 mod pinning;
 pub(super) mod pointer;
+pub(super) mod preview;
 mod projection;
 mod status_observation;
 

@@ -266,9 +266,69 @@ pub enum Reply {
     Update(Result<UpdateOutcome, UpdateIssue>),
     Support(SupportOutcome),
     Setup(SetupOutcome),
+    DockPreview(DockPreview),
     Busy,
     SaveFailed,
     Activate,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DockPart {
+    Apps = 1,
+    Media = 2,
+    Status = 4,
+}
+
+impl DockPart {
+    pub const ALL: [Self; 3] = [Self::Apps, Self::Media, Self::Status];
+
+    pub const fn zone(self, options: SetupOptions) -> DockZone {
+        match self {
+            Self::Apps => options.dock_zone,
+            Self::Media => options.media_zone,
+            Self::Status => options.system_status_zone,
+        }
+    }
+
+    pub const fn included(self, parts: u8) -> bool {
+        parts & self as u8 != 0
+    }
+}
+
+/// A bounded, lossless sample from the dock's own renderer. Never a desktop capture.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DockPreview {
+    pub parts: u8,
+    pub dividers: [Option<u32>; 2],
+    pub inset: u32,
+    pub bottom: u32,
+    png: String,
+}
+
+impl DockPreview {
+    pub fn new(
+        parts: u8,
+        dividers: [Option<u32>; 2],
+        inset: u32,
+        bottom: u32,
+        bytes: &[u8],
+    ) -> Option<Self> {
+        use base64::Engine as _;
+        (bytes.len() <= 35 * 1024).then(|| Self {
+            parts,
+            dividers,
+            inset,
+            bottom,
+            png: base64::engine::general_purpose::STANDARD.encode(bytes),
+        })
+    }
+
+    pub fn png(&self) -> Option<Vec<u8>> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(&self.png)
+            .ok()
+    }
 }
 
 pub fn read<T: DeserializeOwned>(input: &mut impl BufRead) -> io::Result<Option<T>> {

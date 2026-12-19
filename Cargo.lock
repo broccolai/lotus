@@ -1495,6 +1495,7 @@ dependencies = [
  "lotus-framework-ui",
  "lotus-settings-protocol",
  "lotus-window-material",
+ "resvg 0.48.1",
  "winresource",
 ]
 

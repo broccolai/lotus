@@ -458,6 +458,12 @@ impl Settings {
                 return self.search_apps();
             }
             Some(Reply::Support(outcome)) => return self.receive_support(outcome),
+            Some(Reply::DockPreview(sample)) => {
+                if let Some(setup) = &mut self.setup {
+                    setup.preview(&sample);
+                }
+                return Task::none();
+            }
             Some(Reply::Setup(outcome)) => return self.receive_setup(outcome),
             // Each companion belongs to a single dock session over inherited pipes.
             None => return iced::exit(),
@@ -608,7 +614,7 @@ fn main() -> iced::Result {
         decorations: false,
         transparent: true,
         size: if first_run {
-            iced::Size::new(444.0, 452.0)
+            iced::Size::new(704.0, 554.0)
         } else {
             iced::Size::new(900.0, 730.0)
         },

@@ -1,12 +1,16 @@
+mod preview;
+
 use iced::widget::{Space, column, container, row};
-use iced::{Center, Element, Fill};
+use iced::{Center, Element, Fill, Font, font};
 use lotus_framework_ui::controls::{ActionWidth, Button, Segment};
-use lotus_framework_ui::{settings, theme, ui};
-use lotus_settings_protocol::{DockZone, SetupAction, SetupOptions, SetupOutcome};
+use lotus_framework_ui::{layout, theme, ui};
+use lotus_settings_protocol::{
+    DockPart, DockZone, SetupAction, SetupOptions, SetupOutcome,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Event {
-    Align(DockZone),
+    Align(DockPart, DockZone),
     AutoHide,
     AllDisplays,
     Media,
@@ -14,6 +18,7 @@ pub(super) enum Event {
 }
 
 pub(super) struct FirstRun {
+    samples: preview::Samples,
     baseline: SetupOptions,
     value: SetupOptions,
     notice: Option<&'static str>,
@@ -22,6 +27,7 @@ pub(super) struct FirstRun {
 impl FirstRun {
     pub(super) fn new(options: SetupOptions) -> Self {
         Self {
+            samples: preview::Samples::default(),
             baseline: options,
             value: options,
             notice: None,
@@ -32,7 +38,14 @@ impl FirstRun {
         self.notice = None;
         let value = &mut self.value;
         match event {
-            Event::Align(zone) => value.dock_zone = zone,
+            Event::Align(part, zone) => match part {
+                DockPart::Apps => value.dock_zone = zone,
+                DockPart::Media => {
+                    value.media_zone = zone;
+                    value.show_media_controls = true;
+                }
+                DockPart::Status => value.system_status_zone = zone,
+            },
             Event::AutoHide => value.auto_hide_dock = !value.auto_hide_dock,
             Event::AllDisplays => value.show_on_all_monitors = !value.show_on_all_monitors,
             Event::Media => value.show_media_controls = !value.show_media_controls,
@@ -44,6 +57,10 @@ impl FirstRun {
             }
         }
         None
+    }
+
+    pub(super) fn preview(&mut self, sample: &lotus_settings_protocol::DockPreview) {
+        self.samples.insert(sample);
     }
 
     pub(super) fn receive(&mut self, outcome: &SetupOutcome) {
@@ -61,61 +78,97 @@ impl FirstRun {
 
     pub(super) fn view(&self, pending: bool) -> Element<'_, Event> {
         let value = self.value;
-        let positions = [
-            (DockZone::Left, "left"),
-            (DockZone::Center, "centre"),
-            (DockZone::Right, "right"),
+        let heading = row![
+            super::workspace::mark::<Event>(48.0),
+            iced::widget::text("your dock")
+                .font(Font {
+                    weight: font::Weight::Bold,
+                    ..Font::with_name("Georgia")
+                })
+                .size(27)
         ]
-        .map(|(zone, label)| {
-            Segment::new(
-                label,
-                zone == value.dock_zone,
-                (!pending).then_some(Event::Align(zone)),
-            )
-        });
-        let alignment = row![
-            theme::body("app position").width(Fill),
-            container(ui::menu_segments(positions)).width(204),
-        ]
+        .spacing(12)
         .align_y(Center);
-        let switch = |label: &'static str, enabled, event| {
-            ui::switch(label, enabled, (!pending).then_some(event)).view()
+        let align = |part: DockPart, label: &'static str| {
+            let media = part == DockPart::Media;
+            let mut segments = Vec::with_capacity(4);
+            if media {
+                segments.push(Segment::new(
+                    "off",
+                    !value.show_media_controls,
+                    (!pending && value.show_media_controls).then_some(Event::Media),
+                ));
+            }
+            segments.extend(
+                DockZone::ALL
+                    .into_iter()
+                    .zip(["left", "centre", "right"])
+                    .map(|(zone, name)| {
+                        Segment::new(
+                            name,
+                            (!media || value.show_media_controls)
+                                && part.zone(value) == zone,
+                            (!pending).then_some(Event::Align(part, zone)),
+                        )
+                    }),
+            );
+            container(
+                row![
+                    theme::body(label).width(Fill),
+                    container(ui::menu_segments(segments)).width(if media {
+                        288
+                    } else {
+                        216
+                    })
+                ]
+                .align_y(Center),
+            )
+            .padding([0, 8])
+            .center_y(46)
         };
-        let choices = settings::preference_group([
-            alignment.into(),
-            switch("auto-hide the dock", value.auto_hide_dock, Event::AutoHide),
-            switch(
-                "show on all displays",
-                value.show_on_all_monitors,
-                Event::AllDisplays,
-            ),
-            switch("media controls", value.show_media_controls, Event::Media),
-        ]);
-        let heading = column![
-            super::workspace::mark::<Event>(72.0),
-            super::workspace::wordmark(32.0),
-        ]
-        .align_x(Center);
+        let toggle = |label: &'static str, checked, event| {
+            container(ui::switch(label, checked, (!pending).then_some(event)).view())
+                .center_y(46)
+        };
         let done = Button::new("done", (!pending).then_some(Event::Finish))
             .primary()
-            .width(ActionWidth::Dialog)
+            .width(ActionWidth::Footer)
             .view();
+        let footer = row![
+            theme::caption(self.notice.unwrap_or(if value.auto_hide_dock {
+                "hover over the preview to reveal your dock"
+            } else {
+                "drag the pieces to arrange your dock"
+            }))
+            .width(Fill),
+            done
+        ]
+        .align_y(Center);
         let page = column![
             heading,
-            Space::new().height(20),
-            choices,
-            container(theme::caption(
-                self.notice
-                    .unwrap_or("you can change these later in settings")
-            ))
-            .center_y(44),
-            done,
-        ]
-        .align_x(Center)
-        .width(Fill);
+            Space::new().height(12),
+            self.samples.view(value, pending),
+            Space::new().height(8),
+            align(DockPart::Apps, "apps"),
+            layout::separator(),
+            align(DockPart::Media, "media controls"),
+            layout::separator(),
+            align(DockPart::Status, "system status"),
+            layout::separator(),
+            toggle("auto-hide the dock", value.auto_hide_dock, Event::AutoHide),
+            layout::separator(),
+            toggle(
+                "show on all displays",
+                value.show_on_all_monitors,
+                Event::AllDisplays
+            ),
+            Space::new().height(Fill),
+            footer
+        ];
         container(page)
             .padding(iced::Padding::new(0.0).horizontal(32).bottom(24))
-            .center(Fill)
+            .width(Fill)
+            .height(Fill)
             .into()
     }
 }

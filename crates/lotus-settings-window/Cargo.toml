@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 iced = { version = "=0.14.0", default-features = false }
 image.workspace = true
+resvg.workspace = true
 lotus-framework-ui.workspace = true
 lotus-settings-protocol.workspace = true
 lotus-window-material.workspace = true

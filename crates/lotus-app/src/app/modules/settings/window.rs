@@ -59,6 +59,9 @@ impl SettingsWindow {
         if focus.is_some() && !session.activate(focus) {
             return Ok(false);
         }
+        if setup.is_some() {
+            crate::app::dock::preview::prepare(settings.clone(), session.replies.clone());
+        }
         self.session = Some(session);
         self.generation += 1;
         Ok(true)

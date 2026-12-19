@@ -40,6 +40,9 @@ use crate::font::BundledFontCollection;
 use crate::resource_cache::BoundedResourceCache;
 use crate::responsiveness::CacheClass;
 
+mod preview;
+pub use preview::PreviewRenderer;
+
 const BITMAP_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) enum PresentationDrawResult {
@@ -71,6 +74,12 @@ impl PresentationRenderer {
         graphics: &GraphicsDevice,
         swap_chain: &IDXGISwapChain1,
     ) -> Result<Self, PresentationRendererError> {
+        let mut renderer = Self::new(graphics)?;
+        renderer.attach_target(swap_chain)?;
+        Ok(renderer)
+    }
+
+    fn new(graphics: &GraphicsDevice) -> Result<Self, PresentationRendererError> {
         let dxgi = graphics.dxgi_device()?;
         let factory: ID2D1Factory1 =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
@@ -83,7 +92,7 @@ impl PresentationRenderer {
         let bundled_fonts = BundledFontCollection::create(&write_factory5)?;
         let modern_symbol_font =
             system_font_family_exists(&write_factory, w!("Segoe Fluent Icons"))?;
-        let mut renderer = Self {
+        Ok(Self {
             factory,
             _device: device,
             context,
@@ -105,9 +114,7 @@ impl PresentationRenderer {
                 BITMAP_CACHE_BYTES,
             ),
             bundled_fonts,
-        };
-        renderer.attach_target(swap_chain)?;
-        Ok(renderer)
+        })
     }
 
     pub(super) fn detach_target(&mut self) {

@@ -116,6 +116,8 @@ options!(
     setup_options,
     set_setup_options {
         dock_zone: DockZone,
+        media_zone: DockZone,
+        system_status_zone: DockZone,
         auto_hide_dock: bool,
         show_media_controls: bool,
         show_on_all_monitors: bool,

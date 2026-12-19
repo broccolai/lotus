@@ -12,4 +12,5 @@ pub mod switcher_surface;
 
 pub use assets::AssetError;
 pub use device::{DeviceState, GraphicsDevice, GraphicsDeviceError, GraphicsDeviceHealth};
+pub use presentation_renderer::PreviewRenderer;
 pub use surface::{CompositionSurfaceState, SurfaceError, SurfaceSize};
