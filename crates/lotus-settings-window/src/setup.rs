@@ -10,6 +10,7 @@ pub(super) use preview::Wallpaper;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Event {
+    Select(Option<DockPart>),
     Align(DockPart, DockZone),
     AutoHide,
     AllDisplays,
@@ -19,6 +20,7 @@ pub(super) enum Event {
 
 pub(super) struct FirstRun {
     samples: preview::Samples,
+    selected: Option<DockPart>,
     baseline: SetupOptions,
     value: SetupOptions,
     notice: Option<&'static str>,
@@ -28,6 +30,7 @@ impl FirstRun {
     pub(super) fn new(options: SetupOptions) -> Self {
         Self {
             samples: preview::Samples::default(),
+            selected: None,
             baseline: options,
             value: options,
             notice: None,
@@ -37,7 +40,9 @@ impl FirstRun {
     pub(super) fn update(&mut self, event: Event) -> Option<SetupAction> {
         self.notice = None;
         let value = &mut self.value;
+        let previous = self.selected.take();
         match event {
+            Event::Select(part) => self.selected = part.filter(|p| Some(*p) != previous),
             Event::Align(part, zone) => match part {
                 DockPart::Apps => value.dock_zone = zone,
                 DockPart::Media => {
@@ -93,46 +98,6 @@ impl FirstRun {
         ]
         .spacing(12)
         .align_y(Center);
-        let align = |part: DockPart, label: &'static str| {
-            let media = part == DockPart::Media;
-            let enabled = !media || value.show_media_controls;
-            let mut segments = Vec::with_capacity(4);
-            if media {
-                segments.push((
-                    Segment::new(
-                        "hide media controls",
-                        !enabled,
-                        (!pending && enabled).then_some(Event::Media),
-                    ),
-                    container(theme::body("off")).center(Fill).into(),
-                ));
-            }
-            for (zone, name) in DockZone::ALL.into_iter().zip(["left", "centre", "right"]) {
-                let selected = enabled && part.zone(value) == zone;
-                segments.push((
-                    Segment::new(
-                        name,
-                        selected,
-                        (!pending).then_some(Event::Align(part, zone)),
-                    ),
-                    placement(zone, selected),
-                ));
-            }
-            container(
-                row![
-                    theme::body(label).width(Fill),
-                    container(lotus_framework_ui::controls::graphic_segments(segments))
-                        .width(if media {
-                            204
-                        } else {
-                            152
-                        })
-                ]
-                .align_y(Center),
-            )
-            .padding([0, 8])
-            .center_y(46)
-        };
         let toggle = |label: &'static str, checked, event| {
             container(ui::switch(label, checked, (!pending).then_some(event)).view())
                 .center_y(46)
@@ -141,26 +106,48 @@ impl FirstRun {
             .primary()
             .width(ActionWidth::Footer)
             .view();
-        let footer = row![
-            theme::caption(self.notice.unwrap_or(if value.auto_hide_dock {
-                "hover over the preview to reveal your dock"
-            } else {
-                "drag the pieces to arrange your dock"
-            }))
-            .width(Fill),
-            done
-        ]
-        .align_y(Center);
+        let action: Element<'_, Event> = if let Some(part) = self.selected {
+            let label = match part {
+                DockPart::Apps => "apps",
+                DockPart::Media => "media controls",
+                DockPart::Status => "system status",
+            };
+            let placements = DockZone::ALL
+                .into_iter()
+                .zip(["left", "centre", "right"])
+                .map(|(zone, name)| {
+                    let selected = part.zone(value) == zone;
+                    (
+                        Segment::new(
+                            name,
+                            selected,
+                            (!pending).then_some(Event::Align(part, zone)),
+                        ),
+                        placement(zone, selected),
+                    )
+                });
+            row![
+                theme::body(label),
+                container(lotus_framework_ui::controls::graphic_segments(placements))
+                    .width(152)
+            ]
+            .align_y(Center)
+            .spacing(12)
+            .into()
+        } else {
+            theme::caption(
+                self.notice
+                    .unwrap_or("drag the pieces to arrange your dock"),
+            )
+            .into()
+        };
+        let footer = row![action, Space::new().width(Fill), done].align_y(Center);
         let page = column![
             heading,
             Space::new().height(12),
-            self.samples.view(value, pending),
+            self.samples.view(value, self.selected, pending),
             Space::new().height(8),
-            align(DockPart::Apps, "apps"),
-            layout::separator(),
-            align(DockPart::Media, "media controls"),
-            layout::separator(),
-            align(DockPart::Status, "system status"),
+            toggle("media controls", value.show_media_controls, Event::Media),
             layout::separator(),
             toggle("auto-hide the dock", value.auto_hide_dock, Event::AutoHide),
             layout::separator(),
@@ -187,26 +174,30 @@ fn placement(zone: DockZone, selected: bool) -> Element<'static, Event> {
         DockZone::Center => Horizontal::Center,
         DockZone::Right => Horizontal::Right,
     };
-    let line = |width| {
-        container(Space::new())
-            .width(width)
-            .height(2)
-            .style(move |theme: &iced::Theme| {
-                let color = if selected {
-                    theme.palette().primary
-                } else {
-                    theme.palette().text.scale_alpha(0.72)
-                };
-                container::Style::default()
-                    .background(color)
-                    .border(iced::border::rounded(1))
-            })
+    let ink = move |theme: &iced::Theme| {
+        if selected {
+            theme.palette().primary
+        } else {
+            theme.palette().text.scale_alpha(0.72)
+        }
     };
-    container(
-        column![line(16), line(10), line(16), line(10)]
-            .align_x(align)
-            .spacing(2),
-    )
-    .center(Fill)
-    .into()
+    let dock = container(Space::new())
+        .width(8)
+        .height(3)
+        .style(move |theme| {
+            container::Style::default()
+                .background(ink(theme))
+                .border(iced::border::rounded(1))
+        });
+    let screen = container(dock)
+        .width(22)
+        .height(16)
+        .padding(3)
+        .align_x(align)
+        .align_y(iced::Bottom)
+        .style(move |theme| {
+            container::Style::default()
+                .border(iced::border::rounded(3).width(1).color(ink(theme)))
+        });
+    container(screen).center(Fill).into()
 }

@@ -6,8 +6,8 @@ use iced::time::Instant;
 use iced::widget::canvas::{self, Action, Frame, Path};
 use iced::widget::{image, row, stack, svg};
 use iced::{
-    Animation, Color, ContentFit, Element, Fill, Point, Rectangle, Renderer, Size, Theme,
-    keyboard, mouse, window,
+    Color, ContentFit, Element, Fill, Point, Rectangle, Renderer, Size, Theme, keyboard,
+    mouse, window,
 };
 use lotus_settings_protocol::{DockPart, DockPreview, DockZone, SetupOptions};
 
@@ -111,7 +111,9 @@ struct Strip {
 impl Samples {
     fn scale(&self, width: f32) -> f32 {
         self.strips[7].as_ref().map_or(0.0, |full| {
-            (width / (full.size.width + 2.0 * full.inset + 64.0)).min(0.78)
+            // Keep room for a centred group between unequal side groups.
+            // On two screens preserve enough height to grab individual pieces.
+            (width / (full.size.width + 2.0 * full.inset + 144.0)).min(0.60)
         })
     }
 
@@ -143,7 +145,12 @@ impl Samples {
         });
     }
 
-    pub(super) fn view(&self, value: SetupOptions, pending: bool) -> Element<'_, Event> {
+    pub(super) fn view(
+        &self,
+        value: SetupOptions,
+        selected: Option<DockPart>,
+        pending: bool,
+    ) -> Element<'_, Event> {
         // One panorama spans both displays. Clip the gutter in the artwork, so
         // the picture never competes with the dock for layout or pointer events.
         static SKY: OnceLock<svg::Handle> = OnceLock::new();
@@ -162,6 +169,7 @@ impl Samples {
             canvas::Canvas::new(Desktop {
                 samples: self,
                 replica,
+                selected,
                 value,
                 pending,
             })
@@ -193,6 +201,7 @@ fn dip(value: u32) -> f32 {
 struct Desktop<'a> {
     samples: &'a Samples,
     replica: bool,
+    selected: Option<DockPart>,
     value: SetupOptions,
     pending: bool,
 }
@@ -206,20 +215,10 @@ struct Grab {
 
 const LANDING: std::time::Duration = std::time::Duration::from_millis(220);
 
+#[derive(Default)]
 struct Interaction {
     grab: Option<Grab>,
-    reveal: Animation<bool>,
     landing: Option<(DockPart, Instant)>,
-}
-
-impl Default for Interaction {
-    fn default() -> Self {
-        Self {
-            grab: None,
-            landing: None,
-            reveal: Animation::new(true).quick(),
-        }
-    }
 }
 
 fn region(x: f32, width: f32) -> DockZone {
@@ -239,26 +238,26 @@ struct Placed<'a> {
 }
 
 impl Placed<'_> {
+    fn pieces(&self) -> impl Iterator<Item = (DockPart, Rectangle)> + '_ {
+        let mut end = self.rect.width;
+        self.strip.starts.iter().rev().map(move |&(part, start)| {
+            let x = start * self.scale;
+            let rect = Rectangle {
+                x: self.rect.x + x,
+                width: end - x,
+                ..self.rect
+            };
+            end = x;
+            (part, rect)
+        })
+    }
+
     fn hit(&self, point: Point) -> Option<(DockPart, Rectangle)> {
         if !self.rect.expand(4.0).contains(point) {
             return None;
         }
-        let mut end = self.rect.width;
-        for &(part, start) in self.strip.starts.iter().rev() {
-            let x = start * self.scale;
-            if point.x >= self.rect.x + x || x == 0.0 {
-                return Some((
-                    part,
-                    Rectangle {
-                        x: self.rect.x + x,
-                        width: end - x,
-                        ..self.rect
-                    },
-                ));
-            }
-            end = x;
-        }
-        None
+        self.pieces()
+            .find(|(_, rect)| point.x.max(self.rect.x) >= rect.x)
     }
 }
 
@@ -327,12 +326,7 @@ impl Desktop<'_> {
         frame.draw_image(rect, Image::new(strip.image.clone()));
     }
 
-    fn layout(
-        &self,
-        size: Size,
-        reveal: f32,
-        exclude: Option<DockPart>,
-    ) -> Vec<Placed<'_>> {
+    fn layout(&self, size: Size, exclude: Option<DockPart>) -> Vec<Placed<'_>> {
         // Reserve the same scale when the media segment is hidden or lifted.
         let Some(full) = &self.samples.strips[7] else {
             return Vec::new();
@@ -362,7 +356,7 @@ impl Desktop<'_> {
                 DockZone::Center => (size.width - width) / 2.0,
                 DockZone::Right => size.width - width - strip.inset * scale,
             };
-            let y = size.height - (height + strip.bottom * scale) * reveal;
+            let y = size.height - height - strip.bottom * scale;
             placed.push(Placed {
                 strip,
                 rect: Rectangle {
@@ -389,14 +383,8 @@ impl Desktop<'_> {
         placed
     }
 
-    fn hit(
-        &self,
-        size: Size,
-        point: Point,
-        state: &Interaction,
-    ) -> Option<(DockPart, Rectangle)> {
-        let reveal = state.reveal.interpolate(0.0, 1.0, Instant::now());
-        self.layout(size, reveal, None)
+    fn hit(&self, size: Size, point: Point) -> Option<(DockPart, Rectangle)> {
+        self.layout(size, None)
             .into_iter()
             .find_map(|p| p.hit(point))
     }
@@ -422,7 +410,11 @@ impl canvas::Program<Event> for Desktop<'_> {
         match event {
             Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let pos = point?;
-                let (part, rect) = self.hit(bounds.size(), pos, state)?;
+                let Some((part, rect)) = self.hit(bounds.size(), pos) else {
+                    return self
+                        .selected
+                        .map(|_| Action::publish(Event::Select(None)).and_capture());
+                };
                 state.landing = None;
                 state.grab = Some(Grab {
                     part,
@@ -445,7 +437,16 @@ impl canvas::Program<Event> for Desktop<'_> {
                             .and_capture(),
                     );
                 }
+                if point.is_some_and(|pos| pos.distance(start) <= 4.0) {
+                    return Some(Action::publish(Event::Select(Some(part))).and_capture());
+                }
                 return Some(Action::request_redraw().and_capture());
+            }
+            Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                ..
+            }) if self.selected.is_some() && state.grab.is_none() => {
+                return Some(Action::publish(Event::Select(None)).and_capture());
             }
             Window(window::Event::Unfocused)
             | Mouse(mouse::Event::CursorLeft)
@@ -462,18 +463,13 @@ impl canvas::Program<Event> for Desktop<'_> {
             }
             _ => {}
         }
-        let show = !self.value.auto_hide_dock || point.is_some() || state.grab.is_some();
-        if show != state.reveal.value() {
-            state.reveal.go_mut(show, now);
-        }
         if state
             .landing
             .is_some_and(|(_, start)| now.saturating_duration_since(start) >= LANDING)
         {
             state.landing = None;
         }
-        (state.landing.is_some() || state.reveal.is_animating(now))
-            .then(Action::request_redraw)
+        state.landing.is_some().then(Action::request_redraw)
     }
 
     fn mouse_interaction(
@@ -490,7 +486,7 @@ impl canvas::Program<Event> for Desktop<'_> {
         }
         if cursor
             .position_in(bounds)
-            .and_then(|p| self.hit(bounds.size(), p, state))
+            .and_then(|p| self.hit(bounds.size(), p))
             .is_some()
         {
             return mouse::Interaction::Grab;
@@ -502,7 +498,7 @@ impl canvas::Program<Event> for Desktop<'_> {
         &self,
         state: &Interaction,
         renderer: &Renderer,
-        _theme: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
@@ -512,8 +508,7 @@ impl canvas::Program<Event> for Desktop<'_> {
             .grab
             .zip(point)
             .filter(|(grab, p)| (p.x - grab.start.x).abs() > 4.0);
-        let reveal = state.reveal.interpolate(0.0, 1.0, Instant::now());
-        let strips = self.layout(bounds.size(), reveal, lifted.map(|(grab, _)| grab.part));
+        let strips = self.layout(bounds.size(), lifted.map(|(grab, _)| grab.part));
         if let Some((_, pos)) = lifted {
             let width = bounds.width / 3.0;
             let index = match region(pos.x, bounds.width) {
@@ -537,13 +532,34 @@ impl canvas::Program<Event> for Desktop<'_> {
                 item.rect.y -= 4.0 * (t * std::f32::consts::PI).sin() * (1.0 - t);
             }
             self.paint_strip(&mut frame, item.rect, item.strip);
-            if lifted.is_none()
-                && let Some((_, rect)) = point.and_then(|p| item.hit(p))
-            {
-                frame.fill(
-                    &Path::rounded_rectangle(rect.position(), rect.size(), 6.0.into()),
-                    Color::from_rgba8(255, 255, 255, 0.11),
-                );
+            if lifted.is_none() {
+                let hovered = point.and_then(|p| item.hit(p));
+                let selected = item.pieces().find(|(part, _)| Some(*part) == self.selected);
+                if let Some((part, rect)) = hovered.or(selected) {
+                    // A handle sits above the bitmap, even on software renderers
+                    // which compose all images after the canvas geometry.
+                    frame.fill(
+                        &Path::rounded_rectangle(
+                            Point::new(rect.center_x() - 11.0, rect.y - 8.0),
+                            Size::new(22.0, 5.0),
+                            2.5.into(),
+                        ),
+                        Color::BLACK.scale_alpha(0.45),
+                    );
+                    let handle = Path::rounded_rectangle(
+                        Point::new(rect.center_x() - 10.0, rect.y - 7.0),
+                        Size::new(20.0, 3.0),
+                        1.5.into(),
+                    );
+                    frame.fill(
+                        &handle,
+                        if Some(part) == self.selected {
+                            theme.palette().primary
+                        } else {
+                            Color::WHITE
+                        },
+                    );
+                }
             }
         }
         if let Some((grab, pos)) = lifted

@@ -626,7 +626,7 @@ fn main() -> iced::Result {
         decorations: false,
         transparent: true,
         size: if first_run {
-            iced::Size::new(704.0, 554.0)
+            iced::Size::new(704.0, 460.0)
         } else {
             iced::Size::new(900.0, 730.0)
         },
