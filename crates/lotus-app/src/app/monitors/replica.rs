@@ -1,21 +1,19 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use lotus_core::settings::DockSettings;
+use lotus_dock::auto_hide::{AutoHide, Reveal};
 use lotus_dock::scene::DockPresenter;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_windows::graphics::{CompositionSurfaceState, DeviceState, GraphicsDevice};
-use lotus_windows::responsiveness::{LayoutOperation, METRICS};
-use lotus_windows::window::{
-    DockContextRequest, DockEvent, DockReplicaWindow, DockWindow, PointerEvent,
-    PopupAlignment, SignedPoint,
-};
+use lotus_windows::responsiveness::LayoutOperation;
+use lotus_windows::window::{DockEvent, DockReplicaWindow, DockWindow, PointerEvent};
 
 use crate::app::AppError;
 use crate::app::monitors::DockAction;
-use crate::app::runtime::{AutoHideFrame, AutoHideTransition, resize_surface};
+use crate::app::runtime::resize_surface;
 use crate::app::surface_render::frame_outcome;
-use crate::app::visuals::{DockAnchor, DockHitTarget, DockScene, surface_size};
+use crate::app::visuals::{DockScene, surface_size};
 
 pub(super) struct MonitorDock {
     hover: Option<lotus_windows::desktop::DragHover>,
@@ -24,12 +22,8 @@ pub(super) struct MonitorDock {
     scene: DockScene,
     interaction_revision: u64,
     presenter: DockPresenter,
-    auto_hide_engaged: bool,
-    auto_hidden: bool,
-    sliding: bool,
+    auto_hide: AutoHide,
     deferred_display_refresh: bool,
-    last_auto_hide_interaction: Instant,
-    auto_hide_transition: AutoHideTransition,
 }
 
 pub(super) struct ReplicaEventDrain {
@@ -71,12 +65,8 @@ impl MonitorDock {
             scene,
             interaction_revision,
             presenter: DockPresenter::default(),
-            auto_hide_engaged: false,
-            auto_hidden: false,
-            sliding: false,
+            auto_hide: AutoHide::new(Instant::now()),
             deferred_display_refresh: false,
-            last_auto_hide_interaction: Instant::now(),
-            auto_hide_transition: AutoHideTransition::visible(),
         })
     }
 
@@ -89,7 +79,7 @@ impl MonitorDock {
         let physical = NonZeroPhysicalSize::new(size.width(), size.height())
             .ok_or(AppError::ZeroSizedSurface)?;
         dock.place_secondary_dock_window(&self.window, physical, settings)?;
-        if !self.sliding {
+        if !self.auto_hide.frame().sliding() {
             self.deferred_display_refresh = false;
         }
         Ok(())
@@ -100,7 +90,7 @@ impl MonitorDock {
     }
 
     pub(super) fn dpi(&self) -> u32 {
-        if self.sliding {
+        if self.auto_hide.frame().sliding() {
             self.scene.dpi()
         } else {
             self.window.dpi()
@@ -132,92 +122,31 @@ impl MonitorDock {
     }
 
     pub(super) fn display_refresh_pending(&self) -> bool {
-        !self.sliding && self.deferred_display_refresh
+        !self.auto_hide.frame().sliding() && self.deferred_display_refresh
     }
 
     pub(super) fn dpi_changed(&self) -> bool {
         self.dpi() != self.scene.dpi()
     }
 
-    fn set_slide_progress(&mut self, progress: f32) -> Result<(), AppError> {
-        self.window.set_auto_hide_progress(progress)?;
-        self.sliding = progress < 1.0;
-        Ok(())
-    }
-
     pub(super) fn sync_auto_hide(
         &mut self,
-        enabled: bool,
-        popup_open: bool,
-        maximized: &lotus_windows::window_tracker::MaximizedDisplays,
+        tick: &crate::app::auto_hide::AutoHideTick<'_>,
     ) -> Result<bool, AppError> {
-        let enabled = enabled || maximized.contains(&self.window);
-        if !enabled || self.window.is_fullscreen_occluded() {
-            if !self.auto_hide_engaged {
-                return Ok(false);
-            }
-            let changed =
-                self.auto_hide_transition.is_active() || (!enabled && self.auto_hidden);
-            self.auto_hide_transition =
-                AutoHideTransition::settled(!enabled || !self.auto_hidden);
-            self.set_slide_progress(1.0)?;
-            if !enabled {
-                self.auto_hidden = false;
-                self.window.set_auto_hidden(false);
-                self.window.set_visible(true);
-                self.auto_hide_engaged = false;
-            }
-            self.last_auto_hide_interaction = Instant::now();
-            return Ok(changed);
-        }
-        self.auto_hide_engaged = true;
-        let interacting = self.window.pointer_at_monitor_bottom_edge()?
-            || (!self.auto_hidden && popup_open)
-            || (!self.auto_hidden && self.window.pointer_in_reveal_corridor()?);
-        if interacting {
-            self.last_auto_hide_interaction = Instant::now();
-            return self.set_auto_hide_visible(true);
-        }
-        if self.last_auto_hide_interaction.elapsed() >= Duration::from_millis(450) {
-            return self.set_auto_hide_visible(false);
-        }
-        self.advance_auto_hide()
-    }
-
-    fn set_auto_hide_visible(&mut self, visible: bool) -> Result<bool, AppError> {
-        if !self.auto_hide_transition.retarget(visible) {
-            return self.advance_auto_hide();
-        }
-        if visible {
-            self.set_slide_progress(self.auto_hide_transition.progress())?;
-            self.auto_hidden = false;
-            self.window.set_auto_hidden(false);
-            self.window.set_visible(true);
+        let previous = self.auto_hide.frame();
+        let frame = tick.update(
+            &mut self.auto_hide,
+            self.window.surface(),
+            tick.maximized.contains(&self.window),
+            false,
+            |_| false,
+        )?;
+        if frame == Some(Reveal::Hidden) {
+            self.surface.stop_animation();
+        } else if previous == Reveal::Hidden && frame.is_some() {
             self.surface.invalidate();
-            return Ok(true);
         }
-        self.advance_auto_hide()
-    }
-
-    fn advance_auto_hide(&mut self) -> Result<bool, AppError> {
-        if self.auto_hidden {
-            return Ok(false);
-        }
-        match self.auto_hide_transition.frame() {
-            AutoHideFrame::Sliding(progress) => {
-                self.set_slide_progress(progress)?;
-                return Ok(true);
-            }
-            AutoHideFrame::Visible => {
-                self.set_slide_progress(1.0)?;
-                return Ok(false);
-            }
-            AutoHideFrame::Hidden => self.window.set_auto_hidden(true),
-        }
-        self.set_slide_progress(1.0)?;
-        self.auto_hidden = true;
-        self.surface.stop_animation();
-        Ok(true)
+        Ok(frame.is_some())
     }
 
     pub(super) fn refresh(
@@ -296,7 +225,12 @@ impl MonitorDock {
                 }
                 DockEvent::ContextMenuRequested(request) => {
                     if let Some((target, anchor, alignment)) =
-                        self.popup_target_anchor(*request)
+                        crate::app::dock::pointer::popup_target_anchor(
+                            &self.scene,
+                            self.window.handle(),
+                            *request,
+                            LayoutOperation::MonitorPopup,
+                        )
                     {
                         actions.push(DockAction::Context {
                             interaction_revision: self.interaction_revision,
@@ -357,94 +291,19 @@ impl MonitorDock {
     }
 
     fn handle_pointer(&mut self, event: PointerEvent) -> Option<DockAction> {
-        let (action, scene_changed) = match event {
-            PointerEvent::Moved { x, y } => {
-                let target = hit_test(&self.scene, x, y);
-                (None, self.scene.set_hovered(target))
-            }
-            PointerEvent::Left => (None, self.scene.set_hovered(None)),
-            PointerEvent::LeftButtonPressed { x, y } => {
-                let target = hit_test(&self.scene, x, y);
-                (None, self.scene.set_pressed(target))
-            }
-            PointerEvent::LeftButtonReleased { x, y } => {
-                let target = hit_test(&self.scene, x, y);
-                let pressed = self.scene.interaction().pressed;
-                let changed = self.scene.set_pressed(None);
-                let action = if pressed == target {
-                    target.map(|target| DockAction::Activate {
-                        interaction_revision: self.interaction_revision,
-                        target,
-                        owner: self.window.handle(),
-                        anchor: self.window.client_to_screen(SignedPoint { x, y }).ok(),
-                    })
-                } else {
-                    None
-                };
-                (action, changed)
-            }
-            PointerEvent::Cancelled => (None, self.scene.set_pressed(None)),
-        };
-        if scene_changed {
+        let (click, changed) = crate::app::dock::pointer::button_event(
+            &mut self.scene,
+            event,
+            LayoutOperation::MonitorHitTest,
+        );
+        if changed {
             self.surface.invalidate();
         }
-        action
-    }
-
-    fn popup_target_anchor(
-        &self,
-        request: DockContextRequest,
-    ) -> Option<(DockHitTarget, SignedPoint, PopupAlignment)> {
-        let DockContextRequest::Pointer { screen, client, .. } = request else {
-            return None;
-        };
-        let target = hit_test(&self.scene, client.x, client.y)?;
-        let size = self.scene.desired_size();
-        let started = Instant::now();
-        let layout = self.scene.layout(size.width(), size.height());
-        METRICS.record_layout(LayoutOperation::MonitorPopup, started.elapsed());
-        let bounds = match target {
-            DockHitTarget::Item(source_index) => layout
-                .items
-                .iter()
-                .find(|item| item.source_index == source_index)
-                .map(|item| item.bounds)?,
-            DockHitTarget::Jirachi => layout.jirachi,
-            DockHitTarget::Media(_)
-            | DockHitTarget::SystemStatus(_)
-            | DockHitTarget::ShowDesktop => return None,
-        };
-        let (anchor_x, alignment) = match (target, self.scene.anchor()) {
-            (DockHitTarget::Jirachi, DockAnchor::Left) => (0, PopupAlignment::Start),
-            (DockHitTarget::Jirachi, DockAnchor::Right) => {
-                (size.width(), PopupAlignment::End)
-            }
-            _ => (
-                bounds.left.saturating_add(bounds.width / 2),
-                PopupAlignment::Center,
-            ),
-        };
-        let anchor_x = i32::try_from(anchor_x).ok()?;
-        Some((
+        click.map(|(target, point)| DockAction::Activate {
+            interaction_revision: self.interaction_revision,
             target,
-            SignedPoint {
-                x: screen.x.saturating_sub(client.x).saturating_add(anchor_x),
-                y: self
-                    .window
-                    .handle()
-                    .dock_popup_y(screen.y.saturating_sub(client.y), self.scene.dpi()),
-            },
-            alignment,
-        ))
+            owner: self.window.handle(),
+            anchor: self.window.client_to_screen(point).ok(),
+        })
     }
-}
-
-fn hit_test(scene: &DockScene, x: i32, y: i32) -> Option<DockHitTarget> {
-    let x = u32::try_from(x).ok()?;
-    let y = u32::try_from(y).ok()?;
-    let size = scene.desired_size();
-    let started = Instant::now();
-    let target = scene.layout(size.width(), size.height()).hit_test(x, y);
-    METRICS.record_layout(LayoutOperation::MonitorHitTest, started.elapsed());
-    target
 }

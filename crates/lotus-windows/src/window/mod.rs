@@ -9,6 +9,7 @@ mod status;
 mod switcher;
 mod transient;
 
+pub use auto_hide::{DockPointer, DockSurface};
 pub use context_menu::{ContextMenuWindow, PopupAlignment};
 pub use dock::DockWindow;
 pub use events::{

@@ -83,26 +83,21 @@ impl StatusRuntime {
         }
     }
 
-    pub(super) fn set_auto_hidden(&self, hidden: bool) {
-        for zone in &self.zones {
-            zone.set_auto_hidden(hidden);
-        }
-    }
-
-    pub(super) fn set_auto_hide_progress(&mut self, progress: f32) -> Result<(), AppError> {
+    pub(super) fn apply_reveal(
+        &mut self,
+        frame: lotus_dock::auto_hide::Reveal,
+    ) -> Result<(), AppError> {
         for zone in &mut self.zones {
-            zone.set_auto_hide_progress(progress)?;
+            zone.apply_reveal(frame)?;
         }
         Ok(())
     }
 
-    pub(super) fn pointer_in_reveal_corridor(&self) -> Result<bool, AppError> {
-        for zone in &self.zones {
-            if zone.pointer_in_reveal_corridor()? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    pub(super) fn contains_pointer(
+        &self,
+        pointer: lotus_windows::window::DockPointer,
+    ) -> bool {
+        self.zones.iter().any(|zone| zone.contains_pointer(pointer))
     }
 
     pub(super) fn set_fullscreen_occluded(

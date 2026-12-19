@@ -122,14 +122,12 @@ impl MonitorDocks {
 
     pub(super) fn sync_auto_hide(
         &mut self,
-        enabled: bool,
-        popup_open: bool,
-        maximized: &lotus_windows::window_tracker::MaximizedDisplays,
+        tick: &crate::app::auto_hide::AutoHideTick<'_>,
     ) -> Result<bool, AppError> {
         let mut changed = false;
         let mut refresh = false;
         for dock in &mut self.docks {
-            changed |= dock.sync_auto_hide(enabled, popup_open, maximized)?;
+            changed |= dock.sync_auto_hide(tick)?;
             refresh |= dock.display_refresh_pending();
         }
         if refresh {

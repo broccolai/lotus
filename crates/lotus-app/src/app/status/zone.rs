@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use lotus_core::settings::{DockSettings, DockZone};
 use lotus_dock::scene::DockPresenter;
 use lotus_ui::embedded_icon::EmbeddedIcon;
@@ -7,8 +5,8 @@ use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_windows::WindowHandle;
 use lotus_windows::graphics::{CompositionSurfaceState, DeviceState, GraphicsDevice};
-use lotus_windows::responsiveness::{LayoutOperation, METRICS};
-use lotus_windows::window::{DockWindow, PointerEvent, StatusEvent, StatusWindow};
+use lotus_windows::responsiveness::LayoutOperation;
+use lotus_windows::window::{DockWindow, StatusEvent, StatusWindow};
 
 use crate::app::AppError;
 use crate::app::dock::{dock_anchor, metrics, status_items};
@@ -25,7 +23,6 @@ pub(super) struct StatusZone {
     surface: Option<ScheduledSurface<CompositionSurfaceState>>,
     scene: DockScene,
     zone: Option<DockZone>,
-    auto_hide_progress: f32,
     presenter: DockPresenter,
 }
 
@@ -39,7 +36,6 @@ impl StatusZone {
             window,
             surface: None,
             zone: None,
-            auto_hide_progress: 1.0,
             presenter: DockPresenter::default(),
         })
     }
@@ -97,8 +93,6 @@ impl StatusZone {
             .ok_or(AppError::ZeroSizedSurface)?;
 
         dock.place_status_window(&self.window, physical, zone, settings)?;
-        self.window
-            .set_auto_hide_progress(self.auto_hide_progress)?;
         lotus_windows::backdrop::apply_dock_settings(self.window.handle(), settings);
 
         if let Some(surface) = &mut self.surface {
@@ -113,6 +107,9 @@ impl StatusZone {
         }
         self.scene = scene;
         self.zone = Some(zone);
+        self.window
+            .surface()
+            .apply_reveal(dock.surface().reveal())?;
         if self.window.is_fullscreen_occluded() != dock.is_fullscreen_occluded() {
             self.set_fullscreen_occluded(dock.is_fullscreen_occluded())?;
         }
@@ -149,24 +146,29 @@ impl StatusZone {
         self.window.set_visible(dock_visible && self.zone.is_some());
     }
 
-    pub(super) fn set_auto_hidden(&self, hidden: bool) {
-        self.window.set_auto_hidden(hidden);
-        if !hidden {
-            self.window.set_visible(self.zone.is_some());
-        }
-    }
-
-    pub(super) fn set_auto_hide_progress(&mut self, progress: f32) -> Result<(), AppError> {
-        // Remember the current slide even while the HWND has no content.
-        self.auto_hide_progress = progress;
+    pub(super) fn apply_reveal(
+        &mut self,
+        frame: lotus_dock::auto_hide::Reveal,
+    ) -> Result<(), AppError> {
         if self.zone.is_some() {
-            self.window.set_auto_hide_progress(progress)?;
+            let previous = self.window.surface().reveal();
+            self.window.surface().apply_reveal(frame)?;
+            if frame == lotus_dock::auto_hide::Reveal::Hidden {
+                if let Some(surface) = &mut self.surface {
+                    surface.stop_animation();
+                }
+            } else if previous == lotus_dock::auto_hide::Reveal::Hidden {
+                self.invalidate();
+            }
         }
         Ok(())
     }
 
-    pub(super) fn pointer_in_reveal_corridor(&self) -> Result<bool, AppError> {
-        Ok(self.zone.is_some() && self.window.pointer_in_reveal_corridor()?)
+    pub(super) fn contains_pointer(
+        &self,
+        pointer: lotus_windows::window::DockPointer,
+    ) -> bool {
+        self.zone.is_some() && self.window.surface().contains_pointer(pointer)
     }
 
     pub(super) fn set_fullscreen_occluded(
@@ -221,24 +223,14 @@ impl StatusZone {
             return Ok(None);
         }
         let (action, scene_changed) = match event {
-            StatusEvent::Pointer(pointer) => match pointer {
-                PointerEvent::Moved { x, y } => {
-                    let target = self.hit_test(x, y);
-                    (None, self.scene.set_hovered(target))
-                }
-                PointerEvent::Left => (None, self.scene.set_hovered(None)),
-                PointerEvent::LeftButtonPressed { x, y } => {
-                    let target = self.hit_test(x, y);
-                    (None, self.scene.set_pressed(target))
-                }
-                PointerEvent::LeftButtonReleased { x, y } => {
-                    let target = self.hit_test(x, y);
-                    let pressed = self.scene.interaction().pressed;
-                    let changed = self.scene.set_pressed(None);
-                    ((pressed == target).then_some(target).flatten(), changed)
-                }
-                PointerEvent::Cancelled => (None, self.scene.set_pressed(None)),
-            },
+            StatusEvent::Pointer(pointer) => {
+                let (click, changed) = crate::app::dock::pointer::button_event(
+                    &mut self.scene,
+                    pointer,
+                    LayoutOperation::StatusHitTest,
+                );
+                (click.map(|(target, _)| target), changed)
+            }
             StatusEvent::DpiChanged { .. } => {
                 self.sync(dock, self.zone, settings, media, graphics)?;
                 return Ok(None);
@@ -291,19 +283,6 @@ impl StatusZone {
             surface.value_mut().recover(device)?;
         }
         Ok(())
-    }
-
-    fn hit_test(&self, x: i32, y: i32) -> Option<DockHitTarget> {
-        let x = u32::try_from(x).ok()?;
-        let y = u32::try_from(y).ok()?;
-        let size = self.scene.desired_size();
-        let started = Instant::now();
-        let target = self
-            .scene
-            .layout(size.width(), size.height())
-            .hit_test(x, y);
-        METRICS.record_layout(LayoutOperation::StatusHitTest, started.elapsed());
-        target
     }
 }
 

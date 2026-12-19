@@ -2,7 +2,6 @@ mod debug_snapshot;
 mod dock_events;
 mod message_loop;
 mod presentation;
-pub(super) use presentation::{AutoHideFrame, AutoHideTransition};
 mod settings_commit;
 mod settings_events;
 mod settings_support;

@@ -7,12 +7,11 @@ use lotus_ui::geometry::{DpiScale, NonZeroPhysicalSize};
 use windows::Win32::Foundation::{E_INVALIDARG, HWND, POINT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::Error;
 
-use super::auto_hide::RestingPlacement;
+use super::DockSurface;
 use crate::NativeError;
 
 type Result<T> = std::result::Result<T, NativeError>;
@@ -24,8 +23,7 @@ use crate::platform::windows::backdrop;
 use crate::platform::windows::display::{ScreenArea, primary_display};
 use crate::platform::windows::interaction::drag_threshold;
 use crate::platform::windows::native_window::{
-    Activation, NativeWindow, WindowCreation, WindowHandle, WindowLayer, WindowPlacement,
-    current_instance,
+    Activation, WindowCreation, WindowHandle, WindowPlacement, current_instance,
 };
 use crate::window::events::SignedPoint;
 use crate::window::procedure::{DockEvent, WindowClass, WindowState};
@@ -34,16 +32,11 @@ use crate::window::status::{DockReplicaWindow, StatusWindow};
 
 pub struct DockWindow {
     hover: Option<crate::desktop::DragHover>,
-    window: NativeWindow<WindowState>,
+    surface: DockSurface,
     class: Rc<WindowClass>,
     reservation: Cell<Option<ScreenArea>>,
     secondary: RefCell<Vec<(ScreenArea, ScreenRect)>>,
     reservation_revision: Cell<u64>,
-    fullscreen_occluded: Cell<bool>,
-    auto_hidden: Cell<bool>,
-    auto_hide_progress: Cell<f32>,
-    resting_placement: Cell<Option<RestingPlacement>>,
-    corner_radius: Cell<u32>,
 }
 
 impl DockWindow {
@@ -73,16 +66,11 @@ impl DockWindow {
         backdrop::apply_dock_settings(window.handle(), settings);
         Ok(Self {
             hover: crate::desktop::DragHover::register(window.handle()),
-            window,
+            surface: DockSurface::new(window),
             class,
             reservation: Cell::new(None),
             secondary: RefCell::default(),
             reservation_revision: Cell::new(0),
-            fullscreen_occluded: Cell::new(false),
-            auto_hidden: Cell::new(false),
-            auto_hide_progress: Cell::new(1.0),
-            resting_placement: Cell::new(None),
-            corner_radius: Cell::new(0),
         })
     }
 
@@ -112,100 +100,36 @@ impl DockWindow {
         self.reservation_revision.get()
     }
 
+    pub fn surface(&self) -> &DockSurface {
+        &self.surface
+    }
+
     pub fn set_visible(&self, visible: bool) -> bool {
-        self.apply_visibility(visible && !self.auto_hidden.get())
+        self.surface.set_visible(visible)
     }
 
     pub fn set_fullscreen_occluded(&self, occluded: bool) -> Result<bool> {
-        let changed = self.fullscreen_occluded.replace(occluded) != occluded;
-        if self.auto_hidden.get() && changed {
-            self.window.set_layer(self.presentation_layer())?;
-        } else if !self.auto_hidden.get() && (changed || !self.window.is_visible()) {
-            self.window.present_at_layer(self.presentation_layer())?;
-        }
-        Ok(changed)
+        self.surface.set_occluded(occluded)
     }
 
     pub fn is_visible(&self) -> bool {
-        self.window.is_visible()
+        self.surface.window.is_visible()
     }
 
     pub fn is_fullscreen_occluded(&self) -> bool {
-        self.fullscreen_occluded.get()
+        self.surface.occluded()
     }
 
-    pub fn set_auto_hidden(&self, hidden: bool) -> bool {
-        let changed = self.auto_hidden.replace(hidden) != hidden;
-        if hidden {
-            self.window.hide();
-        }
-        changed
-    }
-
-    pub fn set_auto_hide_progress(&self, progress: f32) -> Result<()> {
-        let progress = progress.clamp(0.0, 1.0);
-        if (self.auto_hide_progress.get() - progress).abs() < f32::EPSILON {
-            return Ok(());
-        }
-        let previous = self.auto_hide_progress.replace(progress);
-        if let Err(error) = self.apply_auto_hide_position() {
-            self.auto_hide_progress.set(previous);
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    pub fn resting_bottom_gap(&self) -> Result<(i32, u32)> {
-        let display = primary_display()?;
-        let gap = self.resting_placement.get().map_or(0, |placement| {
-            display.bounds.bottom.saturating_sub(
+    fn resting_bottom_gap(&self) -> (i32, u32) {
+        let gap = self.surface.resting.get().map_or(0, |placement| {
+            placement.display.bottom.saturating_sub(
                 placement
                     .placement
                     .y
                     .saturating_add(placement.placement.height),
             )
         });
-        Ok((gap.max(0), self.dpi()))
-    }
-
-    pub fn pointer_in_reveal_corridor(&self) -> Result<bool> {
-        let Some(resting) = self.resting_placement.get() else {
-            return Ok(false);
-        };
-        let bounds = resting.placement;
-        let mut point = POINT::default();
-        if unsafe { GetCursorPos(&raw mut point) }.is_err() {
-            return Ok(false);
-        }
-        let display =
-            crate::platform::windows::display::nearest_display_to_point(point.x, point.y)?;
-        let dock_display = crate::platform::windows::display::nearest_display_to_point(
-            bounds.x, bounds.y,
-        )?;
-
-        Ok(display.bounds == dock_display.bounds
-            && point.y >= bounds.y
-            && point.y < display.bounds.bottom
-            && point.x >= bounds.x
-            && point.x < bounds.x.saturating_add(bounds.width))
-    }
-
-    pub fn pointer_at_monitor_bottom_edge(&self) -> Result<bool> {
-        let Some(resting) = self.resting_placement.get() else {
-            return Ok(false);
-        };
-        let bounds = resting.placement;
-        let mut point = POINT::default();
-        if unsafe { GetCursorPos(&raw mut point) }.is_err() {
-            return Ok(false);
-        }
-        let pointer_display =
-            crate::platform::windows::display::nearest_display_to_point(point.x, point.y)?;
-        let dock_display = crate::platform::windows::display::nearest_display_to_point(
-            bounds.x, bounds.y,
-        )?;
-        Ok(pointer_display.bounds == dock_display.bounds
-            && point.y >= dock_display.bounds.bottom.saturating_sub(1))
+        (gap.max(0), self.dpi())
     }
 
     pub fn apply_appbar_layout(
@@ -222,19 +146,15 @@ impl DockWindow {
         let area = ScreenArea::from(reserved);
         let x = zone_x(area, width, settings.dock_zone, inset);
         if self.reservation.get() == Some(area)
-            && self.corner_radius.get() == settings.corner_radius
-            && self.resting_placement.get().is_some_and(|resting| {
+            && self.surface.resting.get().is_some_and(|resting| {
                 let pos = resting.placement;
-                (pos.x, pos.y, pos.width, pos.height) == (x, rect.top, width, height)
+                resting.radius == settings.corner_radius
+                    && (pos.x, pos.y, pos.width, pos.height) == (x, rect.top, width, height)
             })
         {
             return Ok(());
         }
-        self.window
-            .state()
-            .set_corner_radius(settings.corner_radius);
-        self.corner_radius.set(settings.corner_radius);
-        self.place_resting(
+        self.surface.place(
             WindowPlacement {
                 x,
                 y: rect.top,
@@ -243,24 +163,11 @@ impl DockWindow {
                 activation: Activation::KeepInactive,
                 show: false,
             },
-            primary_display()?.bounds.bottom,
+            primary_display()?.bounds,
+            settings.corner_radius,
         )?;
         self.reservation.set(Some(area));
         Ok(())
-    }
-
-    fn apply_visibility(&self, visible: bool) -> bool {
-        let current = self.window.is_visible();
-        let Some(action) = visibility_action(current, visible) else {
-            return false;
-        };
-        match action {
-            VisibilityAction::ShowNoActivate => {
-                self.window.reveal(Activation::KeepInactive);
-            }
-            VisibilityAction::Hide => self.window.hide(),
-        }
-        true
     }
 
     pub fn resize_content(
@@ -270,10 +177,6 @@ impl DockWindow {
         settings: &DockSettings,
     ) -> Result<()> {
         let size = ContentSize::new(width, height)?;
-        self.window
-            .state()
-            .set_corner_radius(settings.corner_radius);
-        self.corner_radius.set(settings.corner_radius);
         let dpi = DpiScale::from_system(self.dpi());
         let display = primary_display()?;
         // A display broadcast can arrive before the work-area lease is
@@ -297,7 +200,7 @@ impl DockWindow {
             dpi.physical_i32(settings.screen_edge_inset),
         );
 
-        self.place_resting(
+        self.surface.place(
             WindowPlacement {
                 x,
                 y,
@@ -306,26 +209,27 @@ impl DockWindow {
                 activation: Activation::KeepInactive,
                 show: false,
             },
-            display.bounds.bottom,
+            display.bounds,
+            settings.corner_radius,
         )?;
 
         Ok(())
     }
 
     pub(crate) fn hwnd(&self) -> HWND {
-        self.window.hwnd()
+        self.surface.window.hwnd()
     }
 
     pub fn handle(&self) -> WindowHandle {
-        self.window.handle()
+        self.surface.window.handle()
     }
 
     pub fn dpi(&self) -> u32 {
-        self.window.dpi().dpi()
+        self.surface.window.dpi().dpi()
     }
 
     pub fn client_size(&self) -> Result<(u32, u32)> {
-        self.window.client_size()
+        self.surface.window.client_size()
     }
 
     pub fn client_to_screen(&self, point: SignedPoint) -> Result<SignedPoint> {
@@ -349,15 +253,20 @@ impl DockWindow {
         &mut self,
         limit: usize,
     ) -> impl Iterator<Item = DockEvent> + '_ {
-        self.window.state().drain_events_up_to(limit).into_iter()
+        self.surface
+            .window
+            .state()
+            .drain_events_up_to(limit)
+            .into_iter()
     }
 
     pub fn has_pending_events(&self) -> bool {
-        self.window.state().has_pending_events()
+        self.surface.window.state().has_pending_events()
     }
 
     pub fn set_animation_active(&self, active: bool) -> Result<()> {
-        self.window
+        self.surface
+            .window
             .state()
             .set_animation_active(self.hwnd(), active)
     }
@@ -393,48 +302,19 @@ impl DockWindow {
         StatusWindow::create_secondary_displays(&self.class, self.hwnd())
     }
 
-    fn presentation_layer(&self) -> WindowLayer {
-        if self.fullscreen_occluded.get() {
-            WindowLayer::Bottom
-        } else {
-            WindowLayer::Topmost
-        }
-    }
-
-    fn place_resting(&self, placement: WindowPlacement, display_bottom: i32) -> Result<()> {
-        self.resting_placement.set(Some(RestingPlacement {
-            placement,
-            display_bottom,
-        }));
-        self.apply_auto_hide_position()
-    }
-
-    fn apply_auto_hide_position(&self) -> Result<()> {
-        let Some(resting) = self.resting_placement.get() else {
-            return Ok(());
-        };
-        resting.apply(
-            &self.window,
-            self.presentation_layer(),
-            self.corner_radius.get(),
-            self.auto_hide_progress.get(),
-        )
-    }
-
     pub fn place_secondary_dock_window(
         &self,
         window: &DockReplicaWindow,
         size: NonZeroPhysicalSize,
         settings: &DockSettings,
     ) -> Result<()> {
-        let (gap, dpi) = self.resting_bottom_gap()?;
         let reserved = self
             .secondary
             .borrow()
             .iter()
             .find(|(bounds, _)| Some(*bounds) == window.display_bounds())
             .map(|(_, area)| ScreenArea::from(*area));
-        window.place_replica(gap, dpi, size, settings, reserved)
+        window.place_replica(self.resting_bottom_gap(), size, settings, reserved)
     }
 
     pub fn place_status_window(
@@ -444,22 +324,7 @@ impl DockWindow {
         zone: DockZone,
         settings: &DockSettings,
     ) -> Result<()> {
-        let (gap, _) = self.resting_bottom_gap()?;
-        status.place_aligned(gap, size, zone, settings)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum VisibilityAction {
-    ShowNoActivate,
-    Hide,
-}
-
-const fn visibility_action(current: bool, requested: bool) -> Option<VisibilityAction> {
-    match (current, requested) {
-        (false, true) => Some(VisibilityAction::ShowNoActivate),
-        (true, false) => Some(VisibilityAction::Hide),
-        (false, false) | (true, true) => None,
+        status.place_aligned(self.resting_bottom_gap(), size, zone, settings, None)
     }
 }
 

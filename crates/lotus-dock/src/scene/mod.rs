@@ -239,8 +239,9 @@ impl DockMetrics {
     }
 }
 
-#[derive(Debug, PartialEq, Clone)]
+#[derive(Debug, Clone)]
 pub struct DockScene<Asset> {
+    hit_regions: std::sync::OnceLock<Vec<pointer::HitRegion>>,
     dpi: NonZeroU32,
     metrics: DockMetrics,
     mascot: DockIcon<Asset>,
@@ -264,6 +265,7 @@ impl<Asset: Clone> DockScene<Asset> {
         items: Vec<DockItem<Asset>>,
     ) -> Option<Self> {
         NonZeroU32::new(dpi).map(|dpi| Self {
+            hit_regions: std::sync::OnceLock::new(),
             dpi,
             metrics,
             mascot,
@@ -308,6 +310,7 @@ impl<Asset: Clone> DockScene<Asset> {
         if self.dpi == dpi {
             return false;
         }
+        self.hit_regions.take();
         self.dpi = dpi;
         self.interaction = DockInteractionState::default();
         self.drag = None;
@@ -328,6 +331,7 @@ impl<Asset: Clone> DockScene<Asset> {
 
     pub fn replace_items(&mut self, items: Vec<DockItem<Asset>>) {
         self.departure_targets = None;
+        self.hit_regions.take();
         self.items = items;
         if self.drag.is_some_and(|drag| {
             !self
@@ -356,6 +360,7 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     pub fn set_launcher_button_visible(&mut self, visible: bool) {
+        self.hit_regions.take();
         self.launcher_button_visible = visible;
     }
 
@@ -364,11 +369,13 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     pub fn set_show_desktop_button(&mut self, visible: bool) {
+        self.hit_regions.take();
         self.show_desktop_button = visible;
     }
 
     pub fn replace_media(&mut self, media: Option<MediaItem<Asset>>) -> bool {
         let targets = self.pointer_targets();
+        self.hit_regions.take();
         self.media = media;
         self.reconcile_pointer_targets(&targets)
     }
@@ -379,6 +386,7 @@ impl<Asset: Clone> DockScene<Asset> {
 
     pub fn replace_status_items(&mut self, items: Vec<SystemStatusItem<Asset>>) -> bool {
         let targets = self.pointer_targets();
+        self.hit_regions.take();
         self.status_items = items;
         self.reconcile_pointer_targets(&targets)
     }
@@ -568,45 +576,6 @@ pub struct DockLayout<Asset> {
 }
 
 impl<Asset> DockLayout<Asset> {
-    pub fn hit_test(&self, x: u32, y: u32) -> Option<DockHitTarget> {
-        self.items
-            .iter()
-            .find(|item| !item.exiting && item.hit_bounds.contains(x, y))
-            .map_or_else(
-                || {
-                    (self.launcher_button_visible && self.jirachi_hit_bounds.contains(x, y))
-                        .then_some(DockHitTarget::Jirachi)
-                        .or_else(|| {
-                            self.media.as_ref().and_then(|media| {
-                                if media.artwork.bounds.contains(x, y)
-                                    || media.metadata.contains(x, y)
-                                {
-                                    Some(DockHitTarget::Media(MediaHitTarget::Metadata))
-                                } else {
-                                    media
-                                        .controls
-                                        .iter()
-                                        .find(|control| control.bounds.contains(x, y))
-                                        .map(|control| DockHitTarget::Media(control.target))
-                                }
-                            })
-                        })
-                        .or_else(|| {
-                            self.status_items
-                                .iter()
-                                .find(|item| item.hit_bounds.contains(x, y))
-                                .map(|item| DockHitTarget::SystemStatus(item.kind))
-                        })
-                        .or_else(|| {
-                            self.show_desktop
-                                .filter(|bounds| bounds.contains(x, y))
-                                .map(|_| DockHitTarget::ShowDesktop)
-                        })
-                },
-                |item| Some(DockHitTarget::Item(item.source_index)),
-            )
-    }
-
     pub fn insertion_slot(&self, x: i32) -> usize {
         self.items
             .iter()

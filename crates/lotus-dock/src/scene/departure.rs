@@ -51,6 +51,7 @@ impl<Asset: Clone> DockScene<Asset> {
         if self.items.len() == previous_length {
             return false;
         }
+        self.hit_regions.take();
         if !self.has_departures()
             && let Some(targets) = self.departure_targets.take()
         {

@@ -15,66 +15,23 @@ use lotus_windows::window::{
 use super::projection::media_source_matches_item;
 use super::{DockRuntime, NATIVE_ICON_SAMPLE_SCALE};
 use crate::app::activation;
-use crate::app::visuals::{DockAnchor, DockHitTarget, DockIcon, NativePickerWindow};
+use crate::app::visuals::{DockHitTarget, DockIcon, NativePickerWindow};
 
 impl DockRuntime {
     pub(in crate::app) fn hit_test(&self, x: i32, y: i32) -> Option<DockHitTarget> {
-        let x = u32::try_from(x).ok()?;
-        let y = u32::try_from(y).ok()?;
-        let size = self.scene.desired_size();
-        let started = Instant::now();
-        let target = self
-            .scene
-            .layout(size.width(), size.height())
-            .hit_test(x, y);
-        METRICS.record_layout(LayoutOperation::DockHitTest, started.elapsed());
-        target
+        super::pointer::hit_test(&self.scene, x, y, LayoutOperation::DockHitTest)
     }
 
     pub(in crate::app) fn popup_target_anchor(
         &self,
         request: DockContextRequest,
     ) -> Option<(DockHitTarget, SignedPoint, PopupAlignment)> {
-        let DockContextRequest::Pointer { screen, client, .. } = request else {
-            return None;
-        };
-        let target = self.hit_test(client.x, client.y)?;
-        let size = self.scene.desired_size();
-        let started = Instant::now();
-        let layout = self.scene.layout(size.width(), size.height());
-        METRICS.record_layout(LayoutOperation::DockPopup, started.elapsed());
-        let bounds = match target {
-            DockHitTarget::Item(source_index) => layout
-                .items
-                .iter()
-                .find(|item| item.source_index == source_index)
-                .map(|item| item.bounds)?,
-            DockHitTarget::Jirachi => layout.jirachi,
-            DockHitTarget::SystemStatus(_)
-            | DockHitTarget::Media(_)
-            | DockHitTarget::ShowDesktop => return None,
-        };
-        let (anchor_x, alignment) = match (target, self.scene.anchor()) {
-            (DockHitTarget::Jirachi, DockAnchor::Left) => (0, PopupAlignment::Start),
-            (DockHitTarget::Jirachi, DockAnchor::Right) => {
-                (size.width(), PopupAlignment::End)
-            }
-            _ => (
-                bounds.left.saturating_add(bounds.width / 2),
-                PopupAlignment::Center,
-            ),
-        };
-        let anchor_x = i32::try_from(anchor_x).ok()?;
-        Some((
-            target,
-            SignedPoint {
-                x: screen.x.saturating_sub(client.x).saturating_add(anchor_x),
-                y: self
-                    .status_owner
-                    .dock_popup_y(screen.y.saturating_sub(client.y), self.scene.dpi()),
-            },
-            alignment,
-        ))
+        super::pointer::popup_target_anchor(
+            &self.scene,
+            self.status_owner,
+            request,
+            LayoutOperation::DockPopup,
+        )
     }
 
     pub(in crate::app) fn item(&self, source_index: usize) -> Option<&DockItem> {

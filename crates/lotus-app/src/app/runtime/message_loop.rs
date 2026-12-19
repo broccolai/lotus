@@ -54,7 +54,7 @@ pub(crate) fn run_message_loop(
         continuation_queued: false,
         pending_monitor_sync: false,
         pending_frame: false,
-        auto_hide: presentation::AutoHideDock::new(),
+        auto_hide: lotus_dock::auto_hide::AutoHide::new(std::time::Instant::now()),
     }
     .run()
 }
@@ -86,7 +86,7 @@ struct MessageLoop<'a, 'runtime> {
     continuation_queued: bool,
     pending_monitor_sync: bool,
     pending_frame: bool,
-    auto_hide: presentation::AutoHideDock,
+    auto_hide: lotus_dock::auto_hide::AutoHide,
 }
 
 impl MessageLoop<'_, '_> {
@@ -409,6 +409,8 @@ impl MessageLoop<'_, '_> {
     }
 
     fn sync_auto_hide(&mut self) -> Result<bool, AppError> {
+        use lotus_dock::auto_hide::Reveal;
+
         let enabled = self.runtime.session.auto_hide(self.dock_model.settings());
         self.maximized.refresh(
             self.window_tracker,
@@ -416,16 +418,30 @@ impl MessageLoop<'_, '_> {
                 && self.runtime.session == crate::app::Session::Standalone
                 && !self.runtime.integration.owns_work_area(),
         );
-        let auto_hide_changed = self.auto_hide.sync(
-            self.primary_dock,
-            self.dock_model,
-            self.auxiliary,
-            enabled || self.maximized.primary(),
+        let tick = crate::app::auto_hide::AutoHideTick::new(
+            enabled,
+            self.auxiliary.context_menu_is_visible(),
+            &self.maximized,
+        );
+        let previous = self.auto_hide.frame();
+        let frame = tick.update(
+            &mut self.auto_hide,
+            self.primary_dock.window().surface(),
+            self.maximized.primary(),
+            self.dock_model.scene().drag().is_some()
+                || self.auxiliary.launcher_is_visible(),
+            |pointer| self.auxiliary.status_contains_pointer(pointer),
         )?;
-        let monitor_auto_hide_changed = self
-            .auxiliary
-            .sync_monitor_auto_hide(enabled, &self.maximized)?;
-        self.auto_hide_transition = auto_hide_changed || monitor_auto_hide_changed;
+        if let Some(frame) = frame {
+            self.auxiliary.apply_status_reveal(frame)?;
+            if frame == Reveal::Hidden {
+                self.primary_dock.stop_animation();
+            } else if previous == Reveal::Hidden {
+                self.primary_dock.invalidate();
+            }
+        }
+        let monitors_changed = self.auxiliary.sync_monitor_auto_hide(&tick)?;
+        self.auto_hide_transition = frame.is_some() || monitors_changed;
         Ok(self.auto_hide_transition)
     }
 

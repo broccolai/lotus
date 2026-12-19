@@ -2,6 +2,7 @@ mod assets;
 mod interaction;
 mod mascot;
 mod pinning;
+pub(super) mod pointer;
 mod projection;
 mod status_observation;
 
