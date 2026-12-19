@@ -89,7 +89,7 @@ impl FirstRun {
         let value = self.value;
         let heading = row![
             super::workspace::mark::<Event>(48.0),
-            iced::widget::text("your dock")
+            iced::widget::text("dock")
                 .font(Font {
                     weight: font::Weight::Bold,
                     ..Font::with_name("Georgia")
