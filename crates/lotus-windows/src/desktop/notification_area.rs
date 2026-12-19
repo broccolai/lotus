@@ -123,11 +123,11 @@ impl NotificationArea {
         })
     }
 
-    pub fn sync_buttons(
+    pub fn sync_buttons<'a>(
         &self,
         dock: crate::WindowHandle,
         revision: u64,
-        windows: impl Iterator<Item = lotus_core::window::TrackedWindowKey>,
+        windows: impl Iterator<Item = &'a lotus_core::window::WindowInfo>,
         slots: impl FnOnce() -> Vec<(
             lotus_core::window::TrackedWindowKey,
             lotus_dock::scene::PixelRect,

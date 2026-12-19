@@ -46,9 +46,7 @@ impl ModuleHost {
                 .items()
                 .iter()
                 .filter(|_| dock_model.settings().show_app_dock)
-                .flat_map(|app| {
-                    app.windows.iter().map(lotus_core::window::WindowInfo::key)
-                });
+                .flat_map(|app| app.windows.iter());
             tray.sync_buttons(dock.handle(), dock_model.revision(), windows, || {
                 let slots = dock_model.button_slots(dock_model.scene());
                 if let Some(hover) = dock.drag_hover() {

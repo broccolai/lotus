@@ -2,7 +2,7 @@
 //! resolves `TaskbandHWND` before posting progress or sending a borrowed icon.
 use std::collections::HashMap;
 
-use lotus_core::window::TrackedWindowKey;
+use lotus_core::window::{TrackedWindowKey, WindowInfo};
 use lotus_dock::activity::{Activity, Progress, State};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -16,9 +16,22 @@ const VALUE: u32 = WM_USER + 64;
 const STATE: u32 = WM_USER + 65;
 const OVERLAY: u32 = WM_USER + 79;
 
+// Playback position should not replace the normal running mark. Keep the
+// native overlay and attention channels independent of progress.
+fn shows_task_progress(executable: &std::path::Path) -> bool {
+    !executable
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Spotify.exe"))
+}
+
+struct Button {
+    activity: Activity,
+    show_progress: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Buttons {
-    windows: HashMap<TrackedWindowKey, Activity>,
+    windows: HashMap<TrackedWindowKey, Button>,
     sequence: u64,
     dirty: bool,
     hide_badges: bool,
@@ -26,29 +39,40 @@ pub(super) struct Buttons {
 }
 
 impl Buttons {
-    pub(super) fn sync(
+    pub(super) fn sync<'a>(
         &mut self,
         tray: HWND,
         button_created: u32,
-        keys: impl Iterator<Item = TrackedWindowKey>,
+        windows: impl Iterator<Item = &'a WindowInfo>,
     ) {
         let mut old = std::mem::take(&mut self.windows);
-        for key in keys {
+        for window in windows {
+            let key = window.key();
             if self.windows.contains_key(&key) {
                 continue;
             }
-            if let Some(activity) = old.remove(&key) {
-                self.windows.insert(key, activity);
+            if let Some(mut button) = old.remove(&key) {
+                button.show_progress = shows_task_progress(&window.executable_path);
+                if !button.show_progress && button.activity.progress.take().is_some() {
+                    self.changed(tray);
+                }
+                self.windows.insert(key, button);
             } else if with_live_tracked_window(key, |window| {
                 // Never block the dock on an application's message pump.
                 unsafe { PostMessageW(Some(window), button_created, WPARAM(0), LPARAM(0)) }
                     .is_ok()
             }) == Some(true)
             {
-                self.windows.insert(key, Activity::EMPTY);
+                self.windows.insert(
+                    key,
+                    Button {
+                        activity: Activity::EMPTY,
+                        show_progress: shows_task_progress(&window.executable_path),
+                    },
+                );
             }
         }
-        if old.values().any(|item| *item != Activity::EMPTY) {
+        if old.values().any(|item| item.activity != Activity::EMPTY) {
             self.changed(tray);
         }
     }
@@ -74,9 +98,9 @@ impl Buttons {
         Some(
             self.windows
                 .iter()
-                .filter(|(_, item)| **item != Activity::EMPTY)
+                .filter(|(_, item)| item.activity != Activity::EMPTY)
                 .map(|(key, item)| {
-                    let mut visible = item.clone();
+                    let mut visible = item.activity.clone();
                     if self.hide_badges {
                         visible.overlay = None;
                     }
@@ -107,13 +131,17 @@ impl Buttons {
         else {
             return;
         };
-        let Some((&key, current)) = self
+        let Some((&key, button)) = self
             .windows
             .iter_mut()
             .find(|(key, _)| key.id.get() == u64::from(id))
         else {
             return;
         };
+        if !button.show_progress && matches!(message, VALUE | STATE) {
+            return;
+        }
+        let current = &mut button.activity;
         let Some(hwnd) = with_live_tracked_window(key, |hwnd| hwnd) else {
             return;
         };
