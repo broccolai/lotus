@@ -12,7 +12,6 @@ use crate::NativeError;
 
 type Result<T> = std::result::Result<T, NativeError>;
 
-use crate::platform::windows::backdrop;
 use crate::platform::windows::display::nearest_display_to_point;
 use crate::platform::windows::interaction::OutsideClickObserver;
 use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
@@ -52,7 +51,6 @@ impl ContextMenuWindow {
             },
             Box::new(WindowState::context_menu()),
         )?;
-        backdrop::apply_context_menu(window.hwnd());
         Ok(Self {
             tray_tips: None,
             outside_click: None,

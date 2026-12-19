@@ -2,6 +2,8 @@
 //! sign-in once. Confirm recurring services after a successful live check.
 mod service_check;
 
+use std::time::Instant;
+
 use lotus_windows::desktop::host::{
     self, DesktopHost, DesktopMode, NativeController, SessionProbe,
 };
@@ -14,10 +16,10 @@ use super::permission::{Mode, Native, Pending};
 
 const LOG: &str = "shell.native_trial";
 
-enum Startup {
-    Once,
-    Daily(Pending),
-    Complete,
+struct Startup {
+    daily: Option<Pending>,
+    started: Instant,
+    desktop_created: Instant,
 }
 
 enum Controller {
@@ -38,19 +40,19 @@ enum Services {
 }
 
 pub(super) struct Session {
-    startup: Startup,
+    startup: Option<Startup>,
     services: Services,
     probe: SessionProbe,
 }
 
 impl Session {
     pub(super) fn begin(mode: Mode) -> Result<(DesktopHost, Option<Self>)> {
-        let (startup, native) = match mode {
+        let (daily, native) = match mode {
             Mode::Rehearsal => {
                 return Ok((DesktopHost::create(DesktopMode::Rehearsal)?, None));
             }
-            Mode::Once => (Startup::Once, Native::Off),
-            Mode::Daily(grant, native) => (Startup::Daily(grant), native),
+            Mode::Once => (None, Native::Off),
+            Mode::Daily(grant, native) => (Some(grant), native),
         };
         // Shell32 gets first claim on the desktop. Only start the local
         // controller if the child could not establish ownership.
@@ -58,7 +60,9 @@ impl Session {
             Native::Recurring(_) => DesktopMode::Windows,
             Native::Off | Native::Trial => DesktopMode::Wallpaper,
         };
+        let started = Instant::now();
         let desktop = DesktopHost::create(mode)?;
+        let desktop_created = Instant::now();
         let probe = SessionProbe::begin();
         let services = match native {
             Native::Off => Services::Material(Experiment::default()),
@@ -88,7 +92,11 @@ impl Session {
         };
         record_diagnostic("shell.mode", mode_name);
         let mut session = Self {
-            startup,
+            startup: Some(Startup {
+                daily,
+                started,
+                desktop_created,
+            }),
             services,
             probe,
         };
@@ -116,15 +124,25 @@ impl Session {
     }
 
     pub(super) fn first_frame(&mut self, pid: u32) -> Result<()> {
-        let daily = match std::mem::replace(&mut self.startup, Startup::Complete) {
-            Startup::Complete => return Ok(()),
-            Startup::Daily(grant) => {
-                grant.restore()?;
-                true
-            }
-            Startup::Once => false,
+        let Some(startup) = self.startup.take() else {
+            return Ok(());
         };
+        let responsive = Instant::now();
+        let daily = startup.daily.is_some();
+        if let Some(grant) = startup.daily {
+            grant.restore()?;
+        }
         host::finish_desktop_switch();
+        // Measure readiness boundaries, never infer when the wallpaper became visible.
+        record_diagnostic(
+            "shell.startup",
+            &format!(
+                "desktop_ms={} responsive_ms={} handoff_ms={}",
+                (startup.desktop_created - startup.started).as_millis(),
+                (responsive - startup.started).as_millis(),
+                startup.started.elapsed().as_millis(),
+            ),
+        );
         if matches!(self.services, Services::AwaitingTrial) {
             record_diagnostic(LOG, "Consumed one-sign-in request");
             match NativeController::begin_trial(pid) {
@@ -185,7 +203,7 @@ impl Session {
     }
 
     pub(super) fn tick(&mut self) {
-        let started = matches!(self.startup, Startup::Complete);
+        let started = self.startup.is_none();
         self.probe.tick(started);
         match &mut self.services {
             Services::Material(helper) => helper.poll(&mut self.probe),

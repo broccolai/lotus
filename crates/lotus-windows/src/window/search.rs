@@ -11,7 +11,6 @@ use crate::NativeError;
 
 type Result<T> = std::result::Result<T, NativeError>;
 
-use crate::platform::windows::backdrop;
 use crate::platform::windows::display::{ScreenArea, nearest_display, primary_display};
 use crate::platform::windows::interaction::{OutsideClickObserver, claim_keyboard_focus};
 use crate::platform::windows::native_window::{WindowCreation, WindowHandle};
@@ -85,7 +84,6 @@ impl SearchWindow {
             },
             state,
         )?;
-        backdrop::apply_search_popup(window.hwnd());
         Ok(Self {
             window: TransientWindow::new(window),
             outside_click: None,

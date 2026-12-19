@@ -12,7 +12,6 @@ use windows::core::{PCWSTR, w};
 
 use crate::NativeError;
 use crate::launch::ComApartment;
-use crate::platform::windows::backdrop;
 use crate::platform::windows::interaction::request_exit;
 use crate::platform::windows::native_window::{WindowHandle, current_instance};
 
@@ -74,7 +73,6 @@ impl PhotoWindow {
                 None,
             )?
         };
-        backdrop::apply(hwnd);
         Ok(Self {
             hwnd,
             _class: class,

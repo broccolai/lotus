@@ -20,12 +20,37 @@ function Read-StartupValue($key, $name) {
 
 # Report a choice, never infer a successful next boot. Compare paths locally
 # without emitting them. Do not read through a redirected marker.
-function Get-StartupSelection {
+function Get-LotusLauncher($value) {
+    if ($value -isnot [string]) { return }
+    $launcher = $value.Trim()
+    if ($launcher -match '^"([^"]+)"$') { $launcher = $Matches[1] }
+    if ($launcher -match '^[A-Za-z]:\\(?:[^\\/:*?"<>|\x00-\x1f]+\\)*lotus-shell\.exe$' -and
+        [IO.Path]::GetFullPath($launcher) -eq $launcher) { return $launcher }
+}
+
+# Userinit consults two different keys. Neither value proves a signal was sent.
+function Read-ShellRegistration($machine, $launcher) {
+    if (!$launcher) { return 'Shell registration = No recognized Lotus launcher' }
+    $root = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms'
+    $byPath = $machine.OpenSubKey("$root\$launcher")
     try {
-        $value = (Get-ItemProperty -LiteralPath "$currentVersion\Policies\System" -Name Shell).Shell
-        $launcher = $value.Trim()
-        if ($launcher -match '^"([^"]+)"$') { $launcher = $Matches[1] }
-        if ($launcher -notmatch '^[A-Za-z]:\\[^"]*\\lotus-shell\.exe$') { return 'Other shell or unrecognized path' }
+        $value = if ($byPath) { $byPath.GetValue('HandlesShellDesktopSwitchEvent') }
+        $delegated = $value -is [int] -and $value -eq 1
+        "Welcome handoff delegated to Lotus = $delegated"
+    } finally { if ($byPath) { $byPath.Dispose() } }
+
+    $byName = $machine.OpenSubKey("$root\$([IO.Path]::GetFileName($launcher))")
+    try {
+        $name = 'InitializationCompleteEvent'
+        $registered = $byName -and $byName.GetValueNames() -contains $name -and
+            $byName.GetValueKind($name) -eq [Microsoft.Win32.RegistryValueKind]::String
+        "Separate initialization wait registered = $registered"
+    } finally { if ($byName) { $byName.Dispose() } }
+}
+
+function Get-StartupSelection($launcher) {
+    try {
+        if (!$launcher) { return 'Other shell or unrecognized path' }
         $root = Join-Path $env:LOCALAPPDATA 'Lotus\standalone-lab'
         $present = @{}
         foreach ($name in 'daily-sign-in','starting','native-daily','native-running','native-once','next-sign-in') {
@@ -113,7 +138,12 @@ try {
     $observation = & (Join-Path $PSScriptRoot 'observe-desktop-shell.ps1') -Seconds 0
     "Current desktop owner = $($observation.DesktopOwner) (PID $($observation.ShellProcessId))"
 } catch { 'Current desktop owner = unavailable' }
-"Next sign-in selection = $(Get-StartupSelection)"
+try {
+    $launcher = Get-LotusLauncher (Get-ItemProperty -LiteralPath "$currentVersion\Policies\System" -Name Shell).Shell
+    "Next sign-in selection = $(Get-StartupSelection $launcher)"
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try { Read-ShellRegistration $machine $launcher } finally { $machine.Dispose() }
+} catch { 'Shell selection or registration unavailable' }
 "Last recurring native outcome = $(Get-LastNativeOutcome)"
 
 'Latest events naming lotus-shell.exe (last 24 hours)'

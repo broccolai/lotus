@@ -17,7 +17,6 @@ use crate::WindowHandle;
 const WINDOW_COMPOSITION_ATTRIBUTE_ACCENT_POLICY: i32 = 19;
 const ACCENT_DISABLED: i32 = 0;
 const ACCENT_ENABLE_ACRYLIC_BLUR_BEHIND: i32 = 4;
-const DEFAULT_ACRYLIC_TINT: u32 = 0x8F1A_1411;
 
 #[repr(C)]
 struct AccentPolicy {
@@ -37,61 +36,24 @@ struct CompositionAttributeData {
 type SetWindowCompositionAttribute =
     unsafe extern "system" fn(HWND, *mut CompositionAttributeData) -> BOOL;
 
-pub(crate) fn apply(hwnd: HWND) {
-    apply_common(hwnd, DWMWCP_ROUNDSMALL);
-}
-
 pub fn apply_dock_settings(window: WindowHandle, settings: &DockSettings) {
-    let hwnd = window.raw();
-    apply_unified_material(hwnd, DWMWCP_ROUNDSMALL, settings);
-}
-
-pub(crate) fn apply_search_popup(hwnd: HWND) {
-    apply_common(hwnd, DWMWCP_ROUND);
-}
-
-pub(crate) fn apply_context_menu(hwnd: HWND) {
-    apply_common(hwnd, DWMWCP_ROUND);
-}
-
-pub fn apply_search_settings(window: WindowHandle, settings: &DockSettings) {
-    apply_popup_settings(window, settings);
-}
-
-pub fn apply_popup_settings(window: WindowHandle, settings: &DockSettings) {
-    let hwnd = window.raw();
-    apply_unified_material(hwnd, DWMWCP_ROUND, settings);
+    apply_material(window.raw(), DWMWCP_ROUNDSMALL, settings);
 }
 
 pub fn apply_context_menu_settings(window: WindowHandle, settings: &DockSettings) {
-    let hwnd = window.raw();
-    apply_unified_material(hwnd, DWMWCP_ROUNDSMALL, settings);
+    apply_material(window.raw(), DWMWCP_ROUNDSMALL, settings);
 }
 
-fn apply_common(
-    hwnd: HWND,
-    corner: windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE,
-) {
-    apply_material(hwnd, corner, Some(DEFAULT_ACRYLIC_TINT));
-}
-
-fn apply_unified_material(
-    hwnd: HWND,
-    corner: windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE,
-    settings: &DockSettings,
-) {
-    apply_material(
-        hwnd,
-        corner,
-        settings.use_acrylic.then(|| acrylic_tint(settings)),
-    );
+pub fn apply_popup_settings(window: WindowHandle, settings: &DockSettings) {
+    apply_material(window.raw(), DWMWCP_ROUND, settings);
 }
 
 fn apply_material(
     hwnd: HWND,
     corner: windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE,
-    tint: Option<u32>,
+    settings: &DockSettings,
 ) {
+    let tint = settings.use_acrylic.then(|| acrylic_tint(settings));
     // Match Petal and Settings. The explicit accent owns the blur on every host.
     let backdrop = DWMSBT_NONE;
     let border_color = DWMWA_COLOR_NONE;

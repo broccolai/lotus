@@ -160,7 +160,7 @@ impl LauncherSurface {
     }
 
     pub(super) fn use_material(&self, settings: &DockSettings) {
-        lotus_windows::backdrop::apply_search_settings(self.window.handle(), settings);
+        lotus_windows::backdrop::apply_popup_settings(self.window.handle(), settings);
     }
 
     pub(super) fn invalidate(&mut self) {

@@ -12,7 +12,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::procedure::{SignedPoint, SwitcherEvent, WindowClass};
 use crate::NativeError;
-use crate::platform::windows::backdrop;
 use crate::platform::windows::display::{
     Display, ScreenArea, nearest_display, primary_display,
 };
@@ -97,7 +96,6 @@ impl SwitcherWindow {
             },
             Box::new(WindowState::switcher()),
         )?;
-        backdrop::apply_context_menu(window.hwnd());
         Ok(Self {
             window: TransientWindow::new(window),
             _class: class,

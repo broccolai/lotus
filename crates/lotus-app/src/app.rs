@@ -46,6 +46,7 @@ use lotus_core::settings::{DockSettings, SettingsDecodeError, SettingsStoreError
 use lotus_windows::dpi::enable_per_monitor_v2;
 use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth, SurfaceError};
 use lotus_windows::startup::{RestartWaitError, StartupArgsError, StartupMode};
+use lotus_windows::window::DockWindow;
 use lotus_windows::window_tracker::WindowTracker;
 use modules::{ModuleHost, ModuleHostServices};
 use primary_dock::PrimaryDock;
@@ -196,7 +197,9 @@ struct StartupPhases {
     initial_window_tracking: Duration,
     dock_model: Duration,
     auxiliary_windows: Duration,
-    shell_integration_placement: Duration,
+    shell_integration: Duration,
+    placement: Duration,
+    input_surfaces: Duration,
 }
 
 impl StartupPhases {
@@ -210,7 +213,9 @@ impl StartupPhases {
             initial_window_tracking: Duration::ZERO,
             dock_model: Duration::ZERO,
             auxiliary_windows: Duration::ZERO,
-            shell_integration_placement: Duration::ZERO,
+            shell_integration: Duration::ZERO,
+            placement: Duration::ZERO,
+            input_surfaces: Duration::ZERO,
         }
     }
 
@@ -224,13 +229,15 @@ impl StartupPhases {
         lotus_windows::diagnostics::record_diagnostic(
             "startup.cold_boot",
             &format!(
-                "settings_ms={} graphics_window_ms={} initial_window_tracking_ms={} dock_model_ms={} auxiliary_windows_ms={} shell_integration_placement_ms={} first_frame_ms={} total_ms={}",
+                "settings_ms={} graphics_window_ms={} initial_window_tracking_ms={} dock_model_ms={} auxiliary_windows_ms={} shell_integration_ms={} placement_ms={} input_surfaces_ms={} first_frame_ms={} total_ms={}",
                 self.settings.as_millis(),
                 self.graphics_window.as_millis(),
                 self.initial_window_tracking.as_millis(),
                 self.dock_model.as_millis(),
                 self.auxiliary_windows.as_millis(),
-                self.shell_integration_placement.as_millis(),
+                self.shell_integration.as_millis(),
+                self.placement.as_millis(),
+                self.input_surfaces.as_millis(),
                 first_frame.as_millis(),
                 self.started.elapsed().as_millis(),
             ),
@@ -262,7 +269,10 @@ pub fn run() -> Result<(), AppError> {
     let usage = usage_store.load().unwrap_or_default();
     startup_phases.settings = startup_phases.complete();
     let mut graphics = DeviceState::create()?;
-    let mut primary_dock = PrimaryDock::create(&graphics, &settings)?;
+    // The native handle supplies monitor DPI. Allocate graphics buffers only
+    // after the model has measured the dock at that DPI.
+    let window = DockWindow::create(&settings)?;
+    let mut primary_dock;
     startup_phases.graphics_window = startup_phases.complete();
     let mut window_tracker = WindowTracker::start(startup_mode)?;
     startup_phases.initial_window_tracking = startup_phases.complete();
@@ -272,15 +282,18 @@ pub fn run() -> Result<(), AppError> {
         window_tracker.window_revision(),
     )?;
     let mut dock_model = DockRuntime::new(
-        primary_dock.window().handle(),
+        window.handle(),
         settings,
         window_tracker.current_windows(),
         applications.view(),
-        primary_dock.window().dpi(),
-        primary_dock.window().drag_threshold(),
+        window.dpi(),
+        window.drag_threshold(),
     )?;
     startup_phases.dock_model = startup_phases.complete();
 
+    primary_dock = PrimaryDock::create(&graphics, window, &dock_model)?;
+    let surface_creation = startup_phases.complete();
+    startup_phases.graphics_window += surface_creation;
     let mut auxiliary = ModuleHost::create(
         primary_dock.window(),
         &mut dock_model,
@@ -293,13 +306,13 @@ pub fn run() -> Result<(), AppError> {
         startup_mode.allows_update_operations(),
     )?;
     startup_phases.auxiliary_windows = startup_phases.complete();
-    primary_dock.resize_for_model(&mut graphics, &dock_model)?;
     let mut integration = integration::IntegrationRecovery::new(
         dock_model.settings(),
         primary_dock.window(),
         session,
     );
     window_tracker.refresh_fullscreen();
+    startup_phases.shell_integration = startup_phases.complete();
     let mut initial_windows = InitialWindows {
         primary_dock: &mut primary_dock,
         dock_model: &mut dock_model,
@@ -309,12 +322,13 @@ pub fn run() -> Result<(), AppError> {
     };
 
     prepare_initial_windows(open_settings, session, &mut initial_windows)?;
+    startup_phases.placement = startup_phases.complete();
     auxiliary.prepare_input_presentations(
         primary_dock.window(),
         &dock_model,
         &mut graphics,
     );
-    startup_phases.shell_integration_placement = startup_phases.complete();
+    startup_phases.input_surfaces = startup_phases.complete();
     let first_frame_started = Instant::now();
     flush_frame(
         &mut primary_dock,

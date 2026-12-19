@@ -13,7 +13,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::auto_hide::RestingPlacement;
 use super::procedure::{DockEvent, StatusEvent, WindowClass, WindowState};
 use crate::NativeError;
-use crate::platform::windows::backdrop;
 use crate::platform::windows::display::{
     Display, ScreenArea, primary_display, secondary_displays,
 };
@@ -78,7 +77,6 @@ impl StatusWindow {
                 WindowState::status()
             }),
         )?;
-        backdrop::apply(window.hwnd());
         Ok(Self {
             window,
             _class: class,

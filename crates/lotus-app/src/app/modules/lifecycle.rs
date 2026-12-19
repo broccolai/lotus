@@ -40,7 +40,7 @@ impl ModuleHost {
         let mut search_window = dock.create_search_window()?;
         search_window.set_outside_click_allowed(shell_effects_allowed);
         dock_model.attach_icon_hydrator(services.applications.dock_icon_client());
-        lotus_windows::backdrop::apply_search_settings(
+        lotus_windows::backdrop::apply_popup_settings(
             search_window.handle(),
             dock_model.settings(),
         );

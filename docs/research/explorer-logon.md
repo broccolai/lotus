@@ -10,6 +10,21 @@
 4. CreateDesktopAndTray (357bc) calls SHCreateDesktop and CTray::Init (c9404). Lotus hosts the Shell32 browser in a supervised child, with a stable monitor anchor, and deliberately owns its dock and tray receiver. The browser pumps its own messages. A dock replacement must leave the browser intact.
 5. Explorer enters SHDesktopMessageLoop and closes the handle on exit. Lotus supervises desktop readiness, service checks and dock ownership independently. See [recovery](../standalone-shell.md#recovery-and-diagnosis).
 
+## What releases Welcome
+
+Userinit and Explorer use two distinct mechanisms on this build. The read-only [startup report](../../scripts/diagnostics/read-shell-startup.ps1) checks both in the 64-bit machine Winlogon ShellPrograms key for the selected Lotus launcher.
+
+* The full executable path selects HandlesShellDesktopSwitchEvent. With DWORD 1, Lotus checks ownership and signals the existing desktop switch event on the first responsive dock frame. See [desktop switch observations](../explorer-parity.md). Leave machine registration alone until failure recovery is verified.
+* The executable basename selects InitializationCompleteEvent. Userinit.exe (SHA-256 6557BB7316E1BFD6FCAB7A91459BB8C47C61E112CE20D806931F7CBFE0AB83AA) extracts the name at 13870, builds the key at 46eb and reads the value at 472c. Missing registration skips the wait. A configured empty string selects Local\ShellStartupEvent at 1321c. The wait at 1326c has a 60-second timeout. Explorer calls its completion signal at dfba6 after controller start and opens the event at 9cb30. No corresponding registration was present for Lotus on the inspected host.
+
+The [timing reader](../../scripts/diagnostics/read-startup-timings.ps1) shows cumulative milliseconds since the supervisor entered desktop creation. desktop_ms ends when the host returns, responsive_ms when the first dock passes verification, and handoff_ms after permission restoration and the optional switch attempt. It records one row per successful startup, even if the dock is later replaced. Check shell.desktop_switch separately for signal delivery. The dock's startup.cold_boot row uses its own clock, includes replacement launches and overlaps the supervisor interval. Do not sum them or infer visible wallpaper from either.
+
+## Work deliberately left to Windows
+
+AppResolverWork (88334) handles Start layout upgrades and system shortcut maintenance. AppResolverWaitMethod (10850) waits on AppResolverReadyEvent. LaunchExperienceHostStartWork (7d038) deals with readiness for Microsoft's Start and Search. None establishes readiness of Lotus search. MarkAppReadinessLogonComplete (19ccec) publishes service state through paths at 6c954 and 6e5e6. Lotus has no evidence that provisioning finished and must not advertise that it did. Keep these paths out of the dock startup sequence.
+
+ShellPrep checks upgrade state and can alter account values. The PreRoaming and Inbox groups both check ShouldRunAppReadinessFirstLogonTasks. The PreShell group enters a separate readiness phase. Treat those as Windows provisioning work. Do not discard the feature-specific questions with them. File sync at f440 checks permission and service state before StartFileSyncIfAllowed. Input Dial at 5f360 queries an immersive shell service. Handwriting at 19e860 checks session and feature state. Investigate these only with a matching user feature and a reproducible gap. Do not start a second sync client or publish a readiness flag speculatively.
+
 ## Tray sequence
 
 These are the 14 named descriptors at 203fc8 through 204118, stride 18 hex. The empty separator is omitted. Final desktop work also has a separate callback at 82460. The task groups can run in parallel.
@@ -37,6 +52,8 @@ On this image, IsAppRestartEnabled (7cf9c) tests UnifiedAppRestart before readin
 
 The worker pairs 81b0 with a01c0 for classic commands and e68e0 with e7090 for packaged apps. The first enumerates user RunOnce and checks the 21-character Application Restart # prefix in e80c0. The second reads Explorer's SavedApps state and uses packaged activation with ShellShouldLaunchAppMinimized. Registration, filtering, consumption and activation are separate. A synthetic registry entry tests dispatch only. It cannot establish which real applications Windows saves at logoff.
 
+The observed direct call to AppSaver::SaveUwpApps at 1ec7a in CTray::v_WndProc follows an app restart preference check at 1ec5c and a clean-boot check at 1ec65. Lotus does not synthesize Explorer's private packaged-app state. A classic app registering with Windows can be tested independently.
+
 ## Paired cold boots, 19 December 2026
 
 Two disposable offline guests started at the same frame18-ready checkpoint on 26100.8875. Each entry used a distinct tag. The test application recorded its process ID at entry. An independent PowerShell receipt checked the owner, counted arrivals and inspected the two test RunOnce names. These are counts at observation, without a launch-order assertion.
@@ -55,6 +72,14 @@ Lotus also preserved a missing target and both special prefixes. The saved-app f
 
 Local evidence under D:/LotusVM/results, in each run's control/serial.log, is labelled snap-site-20261219T120241544340Z for Explorer and snap-site-20261219T120808918850Z for Lotus. Both shut down cleanly.
 
+## Restart registration across shutdown
+
+On separate stock and Lotus guests, a normal unelevated WinForms application called [RegisterApplicationRestart](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-registerapplicationrestart) with --restored and flags zero. It wrote the HRESULT, stayed responsive for at least 65 seconds after registration and was still running at ACPI power-down. No fixture restart command was written to the registry by the test. A separate Run entry verified the actual shell and RestartApps preference and counted --restored arrivals 30 seconds after its checks on the next power-on.
+
+With RestartApps enabled, Explorer and Lotus each delivered exactly one restoration and left no matching Application Restart # entry. The Explorer logs are 121505192184Z and 121805230217Z, Lotus 122038009926Z and 122226134730Z, all under snap-site-20261219T in the results directory above. The supervisor reported desktop, responsiveness and handoff at 1363/2546/2547 ms and 1757/2033/2036 ms. These are power cycles with Windows fast startup available. LastBootUpTime stayed unchanged within each pair. This covers ordinary shutdown for this registered classic app only. No reason to force a special restart flag, synthesize saved commands or maintain a Lotus list of open windows.
+
+A fresh Lotus pair with RestartApps off (122444835782Z and 122629058331Z) registered the same application, observed zero restorations and found no matching leftover entry. These checks do not cover a preference change after a restart entry has already been written. The dock phase measurements preceded the removal of the provisional dock surface.
+
 ## Independent process recovery
 
 A third cold boot (snap-site-20261219T121046162819Z) replaced dock 4948 with 4912. Desktop process 3328 and the message-only site window 65726 remained the same. The supervisor identified the new dock as responsive. The site and the new notification receiver both reported the dock monitor. The six shared fixture counts stayed unchanged. The test then replaced the desktop, retained the second dock, observed a fresh service check and arranged a newly focused window with Win+Left. This exercises one display. It cannot establish monitor selection after a primary switch or hot-unplug.
@@ -72,12 +97,12 @@ A third cold boot (snap-site-20261219T121046162819Z) replaced dock 4948 with 491
 | ID | Windows task | Start / wait RVAs | Responsibility |
 |---:|---|---|---|
 | 175 | BackupRestoreCoordinator | 195ae0 / - | Windows setup |
-| 102 | ShellPrep | 6e4b0 / - | Windows service gap |
+| 102 | ShellPrep | 6e4b0 / - | Windows setup |
 | 103 | DefaultAssociations | 885b0 / - | Windows setup |
-| 104 | AppReadinessPreRoamingGroup | 1955a0 / 195640 | Windows service gap |
-| 105 | AppReadinessPreShellGroup | 828a0 / 80390 | Windows service gap |
-| 106 | AppResolver | 1957a0 / 10850 | Windows service gap |
-| 107 | AppReadinessInboxGroup | 195090 / 195140 | Windows service gap |
+| 104 | AppReadinessPreRoamingGroup | 1955a0 / 195640 | Windows setup |
+| 105 | AppReadinessPreShellGroup | 828a0 / 80390 | Windows setup |
+| 106 | AppResolver | 1957a0 / 10850 | Lotus owns UI |
+| 107 | AppReadinessInboxGroup | 195090 / 195140 | Windows setup |
 | 108 | GetLanguageOverlayPackage | 1993c0 / - | Windows setup |
 | 109 | SkydrivePrep | 1a0630 / - | Windows setup |
 | 110 | RunOnce | b5f0 / - | Deliberate omission |
@@ -96,12 +121,12 @@ A third cold boot (snap-site-20261219T121046162819Z) replaced dock 4948 with 491
 | 164 | LaunchProgrammableTaskbarCloudManager | 7d350 / - | Deliberate omission |
 | 173 | DownloadEduThemes | 198af0 / - | Deliberate omission |
 | 179 | ShellHandwriting | 19e860 / - | Windows service gap |
-| 122 | AppReadinessLogonGroup | a7280 / 195250 | Windows service gap |
+| 122 | AppReadinessLogonGroup | a7280 / 195250 | Windows setup |
 | 123 | UpdatePCSettingsShellInit | 1a0f20 / - | Windows setup |
 | 171 | InstallPWAs | 7c2a0 / 81950 | Windows setup |
 | 125 | LaunchUserOobe | 19c920 / - | Windows setup |
 | 126 | LaunchBasicCXH | 19b250 / - | Windows setup |
-| 127 | LaunchExperienceHost | 894b0 / 894f0 | Windows service gap |
+| 127 | LaunchExperienceHost | 894b0 / 894f0 | Lotus owns UI |
 | 128 | LaunchContentDeliveryManagerStart | 886d0 / - | Deliberate omission |
 | 129 | PerformSignInSuggestionsStart | 8acc0 / - | Deliberate omission |
 | 130 | UpdatePCSettingsPreStart | a0a50 / - | Windows setup |
@@ -113,7 +138,7 @@ A third cold boot (snap-site-20261219T121046162819Z) replaced dock 4948 with 491
 | 186 | RemoveC2DShortcut | 19e300 / - | Windows setup |
 | 134 | PerUserSetup | 895e0 / 19cf00 | Windows setup |
 | 138 | PerUserSetupPostStart | 19ce60 / - | Windows setup |
-| 139 | LaunchExperienceHostPostStart | 7d020 / - | Windows service gap |
+| 139 | LaunchExperienceHostPostStart | 7d020 / - | Lotus owns UI |
 | 140 | LaunchPeopleExperiencePostStart | a7b10 / - | Deliberate omission |
 | 141 | LaunchLockAppHostPostStart | a7740 / - | Windows service gap |
 | 142 | LaunchInputDialListenerPostStart | 5f360 / - | Windows service gap |
@@ -121,7 +146,7 @@ A third cold boot (snap-site-20261219T121046162819Z) replaced dock 4948 with 491
 | 189 | LaunchParentalControlsUX | 19b780 / - | Account policy |
 | 190 | PinWebsitesToTaskbar | 19dbe0 / - | Deliberate omission |
 | 144 | AssignedAccessAutoLaunch | a8d90 / - | Account policy |
-| 147 | AppReadinessNotifyLogonComplete | 6c8d0 / - | Windows service gap |
+| 147 | AppReadinessNotifyLogonComplete | 6c8d0 / - | Windows setup |
 | 148 | StartSkydriveSync | f440 / - | Windows service gap |
 | 150 | RemoveTempOOBEUser | 19e3c0 / - | Windows setup |
 | 151 | OEMFirstRunTelemetry | 65920 / - | Deliberate omission |

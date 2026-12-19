@@ -21,13 +21,10 @@ pub(super) struct PrimaryDock {
 impl PrimaryDock {
     pub(super) fn create(
         graphics: &DeviceState,
-        settings: &lotus_core::settings::DockSettings,
+        window: DockWindow,
+        model: &DockRuntime,
     ) -> Result<Self, AppError> {
-        let window = DockWindow::create()?;
-        lotus_windows::backdrop::apply_dock_settings(window.handle(), settings);
-        window.prepare(settings)?;
-        let (width, height) = window.client_size()?;
-        let size = SurfaceSize::new(width, height).ok_or(AppError::ZeroSizedSurface)?;
+        let size = Self::place(&window, model)?;
         let device = graphics.ready().ok_or(AppError::GraphicsUnavailable)?;
         let surface = CompositionSurfaceState::create(device, window.handle(), size)?;
 
@@ -51,10 +48,14 @@ impl PrimaryDock {
         graphics: &mut DeviceState,
         model: &DockRuntime,
     ) -> Result<(), AppError> {
+        let size = Self::place(&self.window, model)?;
+        self.apply_surface_size(graphics, size)
+    }
+
+    fn place(window: &DockWindow, model: &DockRuntime) -> Result<SurfaceSize, AppError> {
         let size = model.scene().desired_size();
-        self.window
-            .resize_content(size.width(), size.height(), model.settings())?;
-        self.apply_surface_size(graphics, surface_size(size))
+        window.resize_content(size.width(), size.height(), model.settings())?;
+        Ok(surface_size(size))
     }
 
     pub(super) fn resize_surface(

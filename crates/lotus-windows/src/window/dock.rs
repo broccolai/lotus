@@ -32,8 +32,6 @@ use crate::window::procedure::{DockEvent, WindowClass, WindowState};
 use crate::window::search::SearchWindow;
 use crate::window::status::{DockReplicaWindow, StatusWindow};
 
-const PREVIEW_WIDTH: u32 = 118;
-
 pub struct DockWindow {
     hover: Option<crate::desktop::DragHover>,
     window: NativeWindow<WindowState>,
@@ -49,7 +47,7 @@ pub struct DockWindow {
 }
 
 impl DockWindow {
-    pub fn create() -> Result<Self> {
+    pub fn create(settings: &DockSettings) -> Result<Self> {
         let instance = current_instance()?;
         let class = Rc::new(WindowClass::register(instance)?);
         let work_area = primary_work_area()?;
@@ -72,7 +70,7 @@ impl DockWindow {
             state,
         )?;
 
-        backdrop::apply(window.hwnd());
+        backdrop::apply_dock_settings(window.handle(), settings);
         Ok(Self {
             hover: crate::desktop::DragHover::register(window.handle()),
             window,
@@ -86,13 +84,6 @@ impl DockWindow {
             resting_placement: Cell::new(None),
             corner_radius: Cell::new(0),
         })
-    }
-
-    pub fn prepare(&self, settings: &DockSettings) -> Result<()> {
-        let dpi = DpiScale::from_system(self.dpi());
-        let width = dpi.physical(PREVIEW_WIDTH);
-        let height = dpi.physical(settings.dock_height());
-        self.resize_content(width, height, settings)
     }
 
     pub fn refresh_placement(&self, settings: &DockSettings) -> Result<()> {
