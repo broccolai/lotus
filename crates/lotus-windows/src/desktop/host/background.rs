@@ -104,6 +104,12 @@ impl DesktopHost {
         self.view.is_some()
     }
 
+    pub fn original_desktop_ready(&self) -> bool {
+        self.view
+            .as_ref()
+            .is_some_and(super::view_process::DesktopView::original_ready)
+    }
+
     pub fn stop_desktop_view(&mut self) -> bool {
         self.view.take().is_some_and(|mut view| view.stop())
     }

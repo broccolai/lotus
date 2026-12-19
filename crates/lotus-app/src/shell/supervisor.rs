@@ -64,13 +64,15 @@ fn supervise(
                 }
             }
             Action::Return => dock.stop(Next::Quit),
-            Action::Tick => match tick(&mut dock, session.as_mut(), &mut failures)? {
-                None => {}
-                Some(Next::Quit) => break End::Return,
-                Some(Next::Restart { settings }) => {
-                    dock = Dock::start(executable, settings, rehearsal)?;
+            Action::Tick => {
+                match tick(&mut dock, session.as_mut(), &mut failures, background)? {
+                    None => {}
+                    Some(Next::Quit) => break End::Return,
+                    Some(Next::Restart { settings }) => {
+                        dock = Dock::start(executable, settings, rehearsal)?;
+                    }
                 }
-            },
+            }
         }
     };
     if let Some(mut session) = session {
@@ -88,6 +90,7 @@ fn tick(
     dock: &mut Dock,
     mut session: Option<&mut Session>,
     failures: &mut u8,
+    desktop: &DesktopHost,
 ) -> Result<Option<Next>> {
     for completion in take_launch_completions() {
         if let Err(error) = completion.result {
@@ -131,6 +134,7 @@ fn tick(
         Poll::Responsive { stable } => {
             if let Some(session) = session {
                 session.first_frame(dock.id())?;
+                session.confirm_native(desktop);
             }
             if stable {
                 *failures = 0;

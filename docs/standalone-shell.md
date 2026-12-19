@@ -41,14 +41,14 @@ Shell32 owns the wallpaper, icons, selection and context menu. Use Ctrl +
 right-click on the desktop for Lotus recovery. An unsupported Shell32 build
 keeps the Lotus wallpaper. If the desktop child exits, the supervisor tries
 one fresh process. A second failure returns to the recovery wallpaper.
-A replacement session cannot renew native permission. Ordinary Lotus sign-in
+A replacement desktop cannot confirm pending native permission. Once startup has been confirmed, a later desktop restart does not revoke that choice. Ordinary Lotus sign-in
 remains independent. Use the same build for the supervisor and dock.
 
 ### One-time and recurring native services
 
 Use the policy-selected launcher with `--try-native-once` for one sign-in or `--enable-native-sign-in` for recurring service startup. Both require a healthy recurring Lotus setup. Either choice supersedes the other. Use `--cancel-native` to clear both without changing ordinary Lotus sign-in or interrupting a running controller.
 
-At sign-in Lotus consumes the request before starting the dock. A failure before the first responsive frame leaves Explorer recovery selected. After that frame, ordinary Lotus permission is restored independently. The recurring request moves from `native-daily` to `native-running`. Only a passed external check and clean controller shutdown restore `native-daily`. An interrupted session or unverified Windows build leaves the next sign-in on ordinary Lotus. Inspect markers and recent failures with `scripts/diagnostics/read-shell-startup.ps1`.
+At sign-in Lotus consumes the request before starting the dock. A failure before the first responsive frame leaves Explorer recovery selected. After that frame, ordinary Lotus permission is restored independently. The recurring request moves from `native-daily` to `native-running`. After the external check passes and the dock responds, Lotus restores `native-daily` while the original desktop is still present. This keeps the choice through a shutdown where Windows ends the desktop process first. If sign-out beats the next health tick, a completed check and clean controller stop can still confirm the pending request. A failed check, an unverified Windows build or loss of the original desktop before confirmation prevents renewal. Cancellation and newer choices take precedence. The files indicate future permission, so use the shell process and service log to identify the active mode. Inspect markers and recent failures with `scripts/diagnostics/read-shell-startup.ps1`.
 
 The supervisor holds an exclusive lock on `session.lock` in the profile while it owns a real sign-in. A second Windows session sharing that profile returns to Explorer without consuming the first session's pending grants. The shorter `permission.lock` protects changes to the six permission files. Cancelling a future sign-in remains possible while Lotus runs. Both lock files may stay empty on disk after exit. Only a held lock indicates ownership.
 

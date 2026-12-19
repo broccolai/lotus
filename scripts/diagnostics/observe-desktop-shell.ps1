@@ -7,12 +7,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not ('LotusLab.Desktop' -as [type])) {
+if (-not ('LotusLab.DesktopOwner' -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 namespace LotusLab {
-    public static class Desktop {
+    public static class DesktopOwner {
         [DllImport("user32.dll")]
         public static extern IntPtr GetShellWindow();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -21,9 +21,24 @@ namespace LotusLab {
         private static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetWindowText(IntPtr window, System.Text.StringBuilder title, int length);
-        public static bool OwnsDesktop(IntPtr shell) {
-            return shell != IntPtr.Zero &&
-                shell == FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Lotus.DesktopHost", null);
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr GetProp(IntPtr window, string key);
+
+        public static uint ProcessId(IntPtr window) {
+            uint pid;
+            return window != IntPtr.Zero && GetWindowThreadProcessId(window, out pid) != 0 ? pid : 0;
+        }
+        public static string Ownership(IntPtr shell, uint owner) {
+            if (shell == IntPtr.Zero) return "Absent";
+            if (owner == 0) return "Changing";
+            IntPtr host = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Lotus.DesktopHost", null);
+            if (host == IntPtr.Zero) return "Other";
+            if (shell == host) return "Wallpaper";
+            if (ProcessId(host) == owner) return "Supervisor";
+            if (GetProp(host, "Lotus.DesktopView.Process").ToInt64() != owner) return "Other";
+            return GetProp(shell, "Lotus.DesktopView.Ready") == shell ? "DesktopChild" : "StartingChild";
         }
         public static int Count(string name, bool visibleOnly, bool lotusReceiver) {
             int count = 0;
@@ -89,15 +104,19 @@ namespace LotusLab {
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $last = ''
 do {
-    $shellWindow = [LotusLab.Desktop]::GetShellWindow()
+    $shellWindow = [LotusLab.DesktopOwner]::GetShellWindow()
     $desktop = $shellWindow -ne [IntPtr]::Zero
-    $lotusOwnsDesktop = [LotusLab.Desktop]::OwnsDesktop($shellWindow)
-    $bars = [LotusLab.Desktop]::Count('Shell_TrayWnd', $false, $false) +
-        [LotusLab.Desktop]::Count('Shell_SecondaryTrayWnd', $false, $false)
-    $receivers = [LotusLab.Desktop]::Count('Shell_TrayWnd', $false, $true)
-    $folders = [LotusLab.Desktop]::Count('CabinetWClass', $true, $false)
-    $hosts = [LotusLab.Desktop]::Count('Lotus.DesktopHost', $false, $false)
-    $current = "$desktop/$lotusOwnsDesktop/$bars/$receivers/$folders/$hosts"
+    $owner = [LotusLab.DesktopOwner]::ProcessId($shellWindow)
+    $ownership = [LotusLab.DesktopOwner]::Ownership($shellWindow, $owner)
+    if ($shellWindow -ne [LotusLab.DesktopOwner]::GetShellWindow() -or
+        $owner -ne [LotusLab.DesktopOwner]::ProcessId($shellWindow)) { $ownership = 'Changing' }
+    $lotusOwnsDesktop = $ownership -in 'Wallpaper','Supervisor','DesktopChild','StartingChild'
+    $bars = [LotusLab.DesktopOwner]::Count('Shell_TrayWnd', $false, $false) +
+        [LotusLab.DesktopOwner]::Count('Shell_SecondaryTrayWnd', $false, $false)
+    $receivers = [LotusLab.DesktopOwner]::Count('Shell_TrayWnd', $false, $true)
+    $folders = [LotusLab.DesktopOwner]::Count('CabinetWClass', $true, $false)
+    $hosts = [LotusLab.DesktopOwner]::Count('Lotus.DesktopHost', $false, $false)
+    $current = "$shellWindow/$owner/$ownership/$bars/$receivers/$folders/$hosts"
     if ($IncludeTransparency) {
         $policy = [LotusLab.Transparency]::Read()
         $current += "/$policy"
@@ -106,6 +125,8 @@ do {
         $observation = [ordered]@{
             ElapsedMs = $timer.ElapsedMilliseconds
             ShellWindow = $desktop
+            ShellProcessId = $owner
+            DesktopOwner = $ownership
             LotusOwnsDesktop = $lotusOwnsDesktop
             TaskbarsIncludingHidden = $bars
             LotusTrayReceivers = $receivers

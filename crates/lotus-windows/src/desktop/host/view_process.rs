@@ -134,6 +134,10 @@ impl DesktopView {
         }
     }
 
+    pub(super) fn original_ready(&self) -> bool {
+        !self.restarted && self.thread().is_some()
+    }
+
     pub(super) fn maintain(&mut self) -> bool {
         if matches!(self.child.try_wait(), Ok(None)) {
             return true;

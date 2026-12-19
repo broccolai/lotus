@@ -1,5 +1,5 @@
 //! Sign-in effects outlive the dock. A responsive frame confirms ordinary
-//! sign-in once. Only a checked, cleanly stopped controller can renew native mode.
+//! sign-in once. Confirm recurring services after a successful live check.
 mod service_check;
 
 use lotus_windows::desktop::host::{
@@ -160,6 +160,37 @@ impl Session {
                     *check = ServiceCheck::Failed;
                     *renewal = None;
                 }
+            }
+        }
+    }
+
+    // Windows can end the desktop child before the supervisor during logoff.
+    // Commit a healthy sign-in now, while both owners are still observable.
+    pub(super) fn confirm_native(&mut self, desktop: &DesktopHost) {
+        let Services::Active {
+            check: ServiceCheck::Passed,
+            controller,
+            renewal,
+        } = &mut self.services
+        else {
+            return;
+        };
+        if renewal.is_none() {
+            return;
+        }
+        if matches!(controller, Controller::DesktopChild)
+            && !desktop.original_desktop_ready()
+        {
+            self.disqualify_native();
+            return;
+        }
+        if let Some(grant) = renewal.take() {
+            match grant.restore() {
+                Ok(()) => record_diagnostic(
+                    "shell.native_daily",
+                    "Native startup check completed",
+                ),
+                Err(error) => record_message("shell.native_daily", &error.to_string()),
             }
         }
     }
