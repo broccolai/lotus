@@ -123,6 +123,9 @@ impl<Asset: Clone> DockScene<Asset> {
     pub fn retain_interaction_from(&mut self, previous: &Self) {
         self.interaction = previous.interaction;
         self.reconcile_pointer_targets(&previous.pointer_targets());
+        self.drag = previous.drag.filter(|drag| {
+            self.interaction.pressed == Some(DockHitTarget::Item(drag.source_index))
+        });
     }
 
     pub(super) fn pointer_targets(&self) -> [Option<PointerTarget>; 2] {

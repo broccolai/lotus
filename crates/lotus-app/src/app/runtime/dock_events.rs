@@ -4,7 +4,7 @@ use lotus_windows::WindowHandle;
 use lotus_windows::dialog::show_error;
 use lotus_windows::graphics::{DeviceState, SurfaceSize};
 use lotus_windows::window::{
-    DockContextRequest, DockEvent, DockWindow, PointerEvent, PopupAlignment, SignedPoint,
+    DockContextRequest, DockEvent, PointerEvent, PopupAlignment, SignedPoint,
 };
 
 use super::presentation::present_dock_change;
@@ -53,7 +53,14 @@ pub(super) fn handle_window_event(
             )?;
         }
         DockEvent::ContextMenuRequested(request) => {
-            handle_context_menu(request, primary_dock, graphics, dock_model, auxiliary)?;
+            handle_context_menu(
+                request,
+                primary_dock,
+                graphics,
+                dock_model,
+                auxiliary,
+                settings_persistence,
+            )?;
         }
         DockEvent::AnimationFrame => {
             auxiliary.advance_launcher_animation();
@@ -122,26 +129,11 @@ fn handle_dock_pointer(
         return Ok(());
     };
     match intent {
-        DockInteractionIntent::Reorder(request) => {
-            if let Some(reorder) = dock_model.prepare_reorder(&request) {
-                match settings_persistence
-                    .request_save(SettingsSaveReason::Reorder, reorder.settings().clone())
-                {
-                    Ok(()) => {
-                        dock_model.preview_reorder(reorder);
-                        if let PointerEvent::LeftButtonReleased { x, y } = event {
-                            dock_model.pointer_moved(x, y);
-                        }
-                        primary_dock.invalidate();
-                    }
-                    Err(error) => {
-                        show_error(
-                            primary_dock.window().handle(),
-                            "Lotus",
-                            error.message(),
-                        );
-                    }
-                }
+        DockInteractionIntent::Reorder(movement) => {
+            if apply_reorder(movement, primary_dock, dock_model, settings_persistence)
+                && let PointerEvent::LeftButtonReleased { x, y } = event
+            {
+                dock_model.pointer_moved(x, y);
             }
             auxiliary.hide_launcher();
             Ok(())
@@ -149,6 +141,7 @@ fn handle_dock_pointer(
         DockInteractionIntent::Activate(target) => execute_dock_activation(
             target,
             release_request,
+            settings_persistence,
             primary_dock,
             graphics,
             dock_model,
@@ -157,10 +150,34 @@ fn handle_dock_pointer(
     }
 }
 
+fn apply_reorder(
+    movement: lotus_dock::interaction::DockMove,
+    primary_dock: &mut PrimaryDock,
+    dock_model: &mut DockRuntime,
+    settings_persistence: &SettingsPersistence,
+) -> bool {
+    let Some(reorder) = movement
+        .request(dock_model.items())
+        .and_then(|request| dock_model.prepare_reorder(&request))
+    else {
+        return false;
+    };
+    if let Err(error) = settings_persistence
+        .request_save(SettingsSaveReason::Reorder, reorder.settings().clone())
+    {
+        show_error(primary_dock.window().handle(), "Lotus", error.message());
+        return false;
+    }
+    dock_model.preview_reorder(reorder);
+    primary_dock.invalidate();
+    true
+}
+
 fn execute_dock_activation(
     target: DockHitTarget,
     release_request: Option<DockContextRequest>,
-    primary_dock: &PrimaryDock,
+    settings_persistence: &SettingsPersistence,
+    primary_dock: &mut PrimaryDock,
     graphics: &mut DeviceState,
     dock_model: &mut DockRuntime,
     auxiliary: &mut ModuleHost,
@@ -175,10 +192,11 @@ fn execute_dock_activation(
             owner: primary_dock.window().handle(),
             anchor,
         },
-        primary_dock.window(),
+        primary_dock,
         graphics,
         dock_model,
         auxiliary,
+        settings_persistence,
     )
 }
 
@@ -213,6 +231,7 @@ fn handle_context_menu(
     graphics: &mut DeviceState,
     dock_model: &mut DockRuntime,
     auxiliary: &mut ModuleHost,
+    settings_persistence: &SettingsPersistence,
 ) -> Result<(), AppError> {
     let Some((target, anchor, alignment)) = dock_model.popup_target_anchor(request) else {
         return Ok(());
@@ -228,10 +247,11 @@ fn handle_context_menu(
             alignment,
             shift_held: request.shift_held(),
         },
-        primary_dock.window(),
+        primary_dock,
         graphics,
         dock_model,
         auxiliary,
+        settings_persistence,
     )
 }
 
@@ -266,16 +286,21 @@ fn open_context_target(
 
 pub(super) fn execute_dock_action(
     action: DockAction,
-    dock: &DockWindow,
+    primary_dock: &mut PrimaryDock,
     graphics: &mut DeviceState,
     dock_model: &mut DockRuntime,
     auxiliary: &mut ModuleHost,
+    settings_persistence: &SettingsPersistence,
 ) -> Result<(), AppError> {
     // Replica events can have been queued against a scene preceding a tracker or settings update.
     if action.interaction_revision() != dock_model.interaction_revision() {
         return Ok(());
     }
     match action {
+        DockAction::Reorder { movement, .. } => {
+            apply_reorder(movement, primary_dock, dock_model, settings_persistence);
+            auxiliary.hide_launcher();
+        }
         DockAction::Activate {
             target,
             owner,
@@ -292,7 +317,7 @@ pub(super) fn execute_dock_action(
                 auxiliary,
             )?,
             DockHitTarget::Jirachi => {
-                auxiliary.toggle_launcher(dock, dock_model, graphics)?;
+                auxiliary.toggle_launcher(primary_dock.window(), dock_model, graphics)?;
             }
 
             DockHitTarget::Media(target) => {

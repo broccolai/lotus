@@ -608,10 +608,11 @@ impl MessageLoop<'_, '_> {
             for action in outcome.actions {
                 dock_events::execute_dock_action(
                     action,
-                    self.primary_dock.window(),
+                    self.primary_dock,
                     self.graphics,
                     self.dock_model,
                     self.auxiliary,
+                    &self.runtime.settings_persistence,
                 )?;
             }
             timing.record(UiMessagePhase::MonitorDrain, started.elapsed());

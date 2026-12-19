@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use lotus_dock::interaction::{DockInteraction, DockInteractionOutcome};
 use lotus_windows::WindowHandle;
 use lotus_windows::responsiveness::{LayoutOperation, METRICS};
 use lotus_windows::window::{
@@ -21,7 +22,41 @@ pub(in crate::app) fn hit_test(
     target
 }
 
-// The primary strip also supports reordering. Auxiliary strips only handle clicks.
+pub(in crate::app) fn dock_event(
+    scene: &mut DockScene,
+    interaction: &mut DockInteraction,
+    event: PointerEvent,
+    operation: LayoutOperation,
+) -> DockInteractionOutcome {
+    let changed = match event {
+        PointerEvent::Moved { x, y } => {
+            let target = hit_test(scene, x, y, operation);
+            interaction.pointer_moved(scene, target, x, y)
+        }
+        PointerEvent::Left => scene.set_hovered(None),
+        PointerEvent::LeftButtonPressed { x, y } => {
+            let target = hit_test(scene, x, y, operation);
+            interaction.pointer_pressed(scene, target, x, y)
+        }
+        PointerEvent::LeftButtonReleased { x, y } => {
+            let had_drag = scene.drag().is_some();
+            let started = Instant::now();
+            let target = hit_test(scene, x, y, operation);
+            let outcome = interaction.pointer_released(scene, target, x);
+            if had_drag {
+                METRICS.record_layout(LayoutOperation::DockDrag, started.elapsed());
+            }
+            return outcome;
+        }
+        PointerEvent::Cancelled => interaction.cancel(scene),
+    };
+    DockInteractionOutcome {
+        changed,
+        intent: None,
+    }
+}
+
+// Standalone status strips only handle clicks.
 pub(in crate::app) fn button_event(
     scene: &mut DockScene,
     event: PointerEvent,

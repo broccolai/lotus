@@ -14,6 +14,10 @@ use self::replica::{MonitorDock, ReplicaEventDrain};
 
 #[derive(Clone, Copy)]
 pub(super) enum DockAction {
+    Reorder {
+        interaction_revision: u64,
+        movement: lotus_dock::interaction::DockMove,
+    },
     Activate {
         interaction_revision: u64,
         target: DockHitTarget,
@@ -32,7 +36,11 @@ pub(super) enum DockAction {
 impl DockAction {
     pub(super) const fn interaction_revision(self) -> u64 {
         match self {
-            Self::Activate {
+            Self::Reorder {
+                interaction_revision,
+                ..
+            }
+            | Self::Activate {
                 interaction_revision,
                 ..
             }

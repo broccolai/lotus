@@ -2,12 +2,15 @@ use std::time::Instant;
 
 use lotus_core::settings::DockSettings;
 use lotus_dock::auto_hide::{AutoHide, Reveal};
+use lotus_dock::interaction::{DockInteraction, DockInteractionIntent};
 use lotus_dock::scene::DockPresenter;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_windows::graphics::{CompositionSurfaceState, DeviceState, GraphicsDevice};
 use lotus_windows::responsiveness::LayoutOperation;
-use lotus_windows::window::{DockEvent, DockReplicaWindow, DockWindow, PointerEvent};
+use lotus_windows::window::{
+    DockEvent, DockReplicaWindow, DockWindow, PointerEvent, SignedPoint,
+};
 
 use crate::app::AppError;
 use crate::app::monitors::DockAction;
@@ -20,6 +23,7 @@ pub(super) struct MonitorDock {
     window: DockReplicaWindow,
     surface: ScheduledSurface<CompositionSurfaceState>,
     scene: DockScene,
+    interaction: DockInteraction,
     interaction_revision: u64,
     presenter: DockPresenter,
     auto_hide: AutoHide,
@@ -62,6 +66,7 @@ impl MonitorDock {
             hover,
             window,
             surface: ScheduledSurface::new(surface),
+            interaction: DockInteraction::new(replica_threshold(dock, scene.dpi())),
             scene,
             interaction_revision,
             presenter: DockPresenter::default(),
@@ -138,7 +143,7 @@ impl MonitorDock {
             &mut self.auto_hide,
             self.window.surface(),
             tick.maximized.contains(&self.window),
-            false,
+            self.scene.drag().is_some(),
             |_| false,
         )?;
         if frame == Some(Reveal::Hidden) {
@@ -181,6 +186,13 @@ impl MonitorDock {
         }
         if let Some(target) = &self.hover {
             target.update(slots);
+        }
+        if scene.interaction().pressed.is_none() {
+            self.interaction.release();
+        }
+        if self.scene.dpi() != scene.dpi() {
+            self.interaction
+                .set_drag_threshold(replica_threshold(dock, scene.dpi()));
         }
         self.scene = scene;
         self.interaction_revision = interaction_revision;
@@ -232,6 +244,9 @@ impl MonitorDock {
                             LayoutOperation::MonitorPopup,
                         )
                     {
+                        if self.interaction.cancel(&mut self.scene) {
+                            self.surface.invalidate();
+                        }
                         actions.push(DockAction::Context {
                             interaction_revision: self.interaction_revision,
                             target,
@@ -291,19 +306,42 @@ impl MonitorDock {
     }
 
     fn handle_pointer(&mut self, event: PointerEvent) -> Option<DockAction> {
-        let (click, changed) = crate::app::dock::pointer::button_event(
+        let outcome = crate::app::dock::pointer::dock_event(
             &mut self.scene,
+            &mut self.interaction,
             event,
             LayoutOperation::MonitorHitTest,
         );
-        if changed {
+        if outcome.changed {
             self.surface.invalidate();
         }
-        click.map(|(target, point)| DockAction::Activate {
-            interaction_revision: self.interaction_revision,
-            target,
-            owner: self.window.handle(),
-            anchor: self.window.client_to_screen(point).ok(),
-        })
+        let interaction_revision = self.interaction_revision;
+        match outcome.intent? {
+            DockInteractionIntent::Reorder(movement) => Some(DockAction::Reorder {
+                interaction_revision,
+                movement,
+            }),
+            DockInteractionIntent::Activate(target) => {
+                let PointerEvent::LeftButtonReleased { x, y } = event else {
+                    return None;
+                };
+                Some(DockAction::Activate {
+                    interaction_revision,
+                    target,
+                    owner: self.window.handle(),
+                    anchor: self.window.client_to_screen(SignedPoint { x, y }).ok(),
+                })
+            }
+        }
     }
+}
+
+fn replica_threshold(dock: &DockWindow, dpi: u32) -> (u32, u32) {
+    let (x, y) = dock.drag_threshold();
+    let primary = u64::from(dock.dpi().max(1));
+    let scale = |value: u32| {
+        u32::try_from((u64::from(value) * u64::from(dpi) + primary / 2) / primary)
+            .unwrap_or(u32::MAX)
+    };
+    (scale(x), scale(y))
 }

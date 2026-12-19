@@ -12,7 +12,25 @@ pub struct DockInteractionOutcome {
 #[derive(Debug)]
 pub enum DockInteractionIntent {
     Activate(DockHitTarget),
-    Reorder(DockReorderRequest),
+    Reorder(DockMove),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DockMove {
+    source: usize,
+    insertion_slot: usize,
+}
+
+impl DockMove {
+    pub fn request(self, items: &[DockItem]) -> Option<DockReorderRequest> {
+        let insert_after = self.insertion_slot == items.len();
+        let target = self.insertion_slot.checked_sub(usize::from(insert_after))?;
+        Some(DockReorderRequest {
+            source_id: items.get(self.source)?.id.clone(),
+            target_id: items.get(target)?.id.clone(),
+            insert_after,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,16 +102,12 @@ impl DockInteraction {
     ) -> bool {
         let mut changed = scene.set_hovered(target);
         if scene.drag().is_some() {
-            changed |= scene.update_drag(x, y);
+            changed |= scene.update_drag(x);
         } else if let Some(candidate) = self.candidate
             && threshold_crossed(candidate, x, y, self.threshold)
         {
-            changed |= scene.begin_drag(
-                candidate.source_index,
-                candidate.origin_x,
-                candidate.origin_y,
-            );
-            changed |= scene.update_drag(x, y);
+            changed |= scene.begin_drag(candidate.source_index, candidate.origin_x);
+            changed |= scene.update_drag(x);
         }
         changed
     }
@@ -136,43 +150,16 @@ impl DockInteraction {
         scene: &mut DockScene<Asset>,
         released_over: Option<DockHitTarget>,
         x: i32,
-        y: i32,
-        items: &[DockItem],
     ) -> DockInteractionOutcome {
         let pressed = scene.interaction().pressed;
         let mut changed = scene.set_pressed(None) | scene.set_hovered(released_over);
         self.candidate = None;
 
-        if let Some(drag) = scene.drag() {
-            changed |= scene.update_drag(x, y);
-            let size = scene.desired_size();
-            let insertion_slot = scene.drag_insertion_slot(size.width(), size.height());
-            let source_index = drag.source_index;
-            let visible_sources = scene
-                .layout(size.width(), size.height())
-                .items
-                .iter()
-                .map(|item| item.source_index)
-                .collect::<Vec<_>>();
+        if scene.drag().is_some() {
+            scene.update_drag(x);
+            let intent = drop_move(scene).map(DockInteractionIntent::Reorder);
             changed |= scene.cancel_drag();
-            let Some(insertion_slot) = insertion_slot.and_then(|slot| {
-                map_visual_insertion_slot(items.len(), &visible_sources, slot)
-            }) else {
-                return DockInteractionOutcome {
-                    changed,
-                    intent: None,
-                };
-            };
-            let Some(request) = reorder_request(items, source_index, insertion_slot) else {
-                return DockInteractionOutcome {
-                    changed,
-                    intent: None,
-                };
-            };
-            return DockInteractionOutcome {
-                changed,
-                intent: Some(DockInteractionIntent::Reorder(request)),
-            };
+            return DockInteractionOutcome { changed, intent };
         }
         let intent = if pressed == released_over {
             pressed.map(DockInteractionIntent::Activate)
@@ -183,45 +170,29 @@ impl DockInteraction {
     }
 }
 
-fn reorder_request(
-    items: &[DockItem],
-    source_index: usize,
-    insertion_slot: usize,
-) -> Option<DockReorderRequest> {
-    let source_id = items.get(source_index)?.id.clone();
-    let (target_index, insert_after) = if insertion_slot == items.len() {
-        (items.len().checked_sub(1)?, true)
-    } else {
-        (insertion_slot, false)
-    };
-    Some(DockReorderRequest {
-        source_id,
-        target_id: items.get(target_index)?.id.clone(),
-        insert_after,
-    })
-}
-
-pub fn map_visual_insertion_slot(
-    item_count: usize,
-    visible_source_indices: &[usize],
-    visual_slot: usize,
-) -> Option<usize> {
-    if visual_slot > visible_source_indices.len()
-        || visible_source_indices
-            .iter()
-            .any(|source| *source >= item_count)
-    {
+fn drop_move<Asset: Clone>(scene: &DockScene<Asset>) -> Option<DockMove> {
+    let size = scene.desired_size();
+    let layout = scene.layout(size.width(), size.height());
+    let placement = scene.drag()?.placement(&layout.items)?;
+    if placement.source == placement.destination {
         return None;
     }
-    if let Some(source) = visible_source_indices.get(visual_slot) {
-        return Some(*source);
-    }
-    Some(
-        visible_source_indices
-            .last()
-            .map_or(0, |source| source.saturating_add(1))
-            .min(item_count),
-    )
+
+    // Preserve hidden applications in the model by inserting before the next
+    // visible item, or directly after the last visible item at the right edge.
+    let destination = placement.destination;
+    let slot = destination + usize::from(destination > placement.source);
+    let insertion_slot = layout.items[slot..]
+        .iter()
+        .find(|item| !item.exiting)
+        .map_or_else(
+            || layout.items[destination].source_index.saturating_add(1),
+            |item| item.source_index,
+        );
+    Some(DockMove {
+        source: layout.items[placement.source].source_index,
+        insertion_slot,
+    })
 }
 
 fn threshold_crossed(

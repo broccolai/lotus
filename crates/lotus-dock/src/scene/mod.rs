@@ -19,7 +19,6 @@ const DEFAULT_ICON_SIZE_DIP: u32 = 38;
 const DEFAULT_ITEM_SPACING_DIP: u32 = 8;
 const DEFAULT_HORIZONTAL_PADDING_DIP: u32 = 12;
 const DEFAULT_VERTICAL_PADDING_DIP: u32 = 8;
-const DRAG_VERTICAL_TOLERANCE_DIP: u32 = 24;
 const DIPS_PER_INCH: u64 = 96;
 pub const EXIT_DURATION: Duration = Duration::from_millis(80);
 
@@ -411,7 +410,7 @@ impl<Asset: Clone> DockScene<Asset> {
         replace_if_changed(&mut self.interaction.pressed, target)
     }
 
-    pub fn begin_drag(&mut self, source_index: usize, x: i32, y: i32) -> bool {
+    pub fn begin_drag(&mut self, source_index: usize, origin_x: i32) -> bool {
         if !self
             .items
             .iter()
@@ -423,20 +422,16 @@ impl<Asset: Clone> DockScene<Asset> {
             &mut self.drag,
             Some(DockDragState {
                 source_index,
-                pointer_x: x,
-                pointer_y: y,
+                origin_x,
+                pointer_x: origin_x,
             }),
         )
     }
 
-    pub fn update_drag(&mut self, x: i32, y: i32) -> bool {
-        let Some(drag) = &mut self.drag else {
-            return false;
-        };
-        let changed = (drag.pointer_x, drag.pointer_y) != (x, y);
-        drag.pointer_x = x;
-        drag.pointer_y = y;
-        changed
+    pub fn update_drag(&mut self, x: i32) -> bool {
+        self.drag
+            .as_mut()
+            .is_some_and(|drag| replace_if_changed(&mut drag.pointer_x, x))
     }
 
     pub fn cancel_drag(&mut self) -> bool {
@@ -445,30 +440,6 @@ impl<Asset: Clone> DockScene<Asset> {
 
     pub const fn drag(&self) -> Option<DockDragState> {
         self.drag
-    }
-
-    pub fn drag_insertion_slot(
-        &self,
-        surface_width: u32,
-        surface_height: u32,
-    ) -> Option<usize> {
-        let drag = self.drag?;
-        if !self.drag_drop_eligible(surface_height) {
-            return None;
-        }
-        Some(
-            self.layout(surface_width, surface_height)
-                .insertion_slot(drag.pointer_x),
-        )
-    }
-
-    pub fn drag_drop_eligible(&self, surface_height: u32) -> bool {
-        let Some(drag) = self.drag else {
-            return false;
-        };
-        let tolerance = i64::from(scale_dips(DRAG_VERTICAL_TOLERANCE_DIP, self.dpi));
-        let pointer_y = i64::from(drag.pointer_y);
-        pointer_y >= -tolerance && pointer_y <= i64::from(surface_height) + tolerance
     }
 }
 
@@ -575,18 +546,6 @@ pub struct DockLayout<Asset> {
     pub icon_size: NonZeroU32,
 }
 
-impl<Asset> DockLayout<Asset> {
-    pub fn insertion_slot(&self, x: i32) -> usize {
-        self.items
-            .iter()
-            .position(|item| {
-                i64::from(x)
-                    < i64::from(item.bounds.left.saturating_add(item.bounds.width / 2))
-            })
-            .unwrap_or(self.items.len())
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DockHitTarget {
     Item(usize),
@@ -605,8 +564,48 @@ pub struct DockInteractionState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DockDragState {
     pub source_index: usize,
-    pub pointer_x: i32,
-    pub pointer_y: i32,
+    origin_x: i32,
+    pointer_x: i32,
+}
+
+pub(crate) struct DragPlacement {
+    pub source: usize,
+    pub destination: usize,
+    pub left: u32,
+}
+
+impl DockDragState {
+    pub(crate) fn placement<Asset>(
+        self,
+        items: &[LaidOutItem<Asset>],
+    ) -> Option<DragPlacement> {
+        let apps = items.iter().enumerate().filter(|(_, item)| !item.exiting);
+        let (source, item) = apps
+            .clone()
+            .find(|(_, item)| item.source_index == self.source_index)?;
+        // Equal icon widths let us translate left edges without rounding half-pixel centers.
+        let first = apps.clone().next()?.1.bounds.left;
+        let last = apps.clone().next_back()?.1.bounds.left;
+        let delta = i64::from(self.pointer_x) - i64::from(self.origin_x);
+        let left = u32::try_from(
+            (i64::from(item.bounds.left) + delta).clamp(i64::from(first), i64::from(last)),
+        )
+        .ok()?;
+
+        // At a midpoint, prefer the slot farther from the original grab.
+        let (destination, _) = apps.min_by_key(|(_, other)| {
+            let x = other.bounds.left;
+            (
+                x.abs_diff(left),
+                std::cmp::Reverse(x.abs_diff(item.bounds.left)),
+            )
+        })?;
+        Some(DragPlacement {
+            source,
+            destination,
+            left,
+        })
+    }
 }
 
 fn replace_if_changed<T: PartialEq>(slot: &mut T, value: T) -> bool {

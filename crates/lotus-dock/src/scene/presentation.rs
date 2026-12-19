@@ -536,36 +536,6 @@ fn transformed(value: PixelRect, scale: f32, x: f32, y: f32) -> PresentationRect
     )
 }
 
-fn dragged_rect(
-    drag: DockDragState,
-    side: u32,
-    width: u32,
-    height: u32,
-) -> PresentationRect {
-    let half = as_f32(side) * 0.5;
-    let center_x = clamped_drag_center(drag.pointer_x, width, half);
-    let center_y = clamped_drag_center(drag.pointer_y, height, half);
-    PresentationRect::new(
-        center_x - half,
-        center_y - half,
-        center_x + half,
-        center_y + half,
-    )
-}
-
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "captured dock pointer coordinates remain below f32 exact range"
-)]
-fn clamped_drag_center(pointer: i32, extent: u32, half: f32) -> f32 {
-    let extent = as_f32(extent);
-    if extent <= half * 2.0 {
-        extent * 0.5
-    } else {
-        (pointer as f32).clamp(half, extent - half)
-    }
-}
-
 fn running_indicator(icon: PresentationRect, height: u32, dpi: u32) -> PresentationRect {
     let width = scaled(8.0, dpi);
     let line_height = scaled(2.0, dpi);
@@ -830,32 +800,31 @@ impl ReorderAnimator {
         }
         self.items
             .retain(|identity, _| items.iter().any(|item| item.identity == *identity));
+        let Some(placement) = drag.placement(items) else {
+            return (Vec::new(), false);
+        };
         let mut animating = false;
         let offsets = items
             .iter()
-            .zip(reorder_targets(items, drag))
-            .map(|(item, target)| {
+            .enumerate()
+            .map(|(index, item)| {
+                let target = placement.neighbour_offset(items, index);
                 let motion = self
                     .items
                     .entry(item.identity.clone())
                     .or_insert_with(|| OffsetMotion::new(now));
                 motion.retarget(target, now);
                 animating |= motion.animating(now);
-                let lifted = item.source_index == drag.source_index;
-                let mut x = motion.sample(now);
+                let lifted = index == placement.source;
+                let mut x = if lifted {
+                    as_f32(placement.left) - as_f32(item.bounds.left)
+                } else {
+                    motion.sample(now)
+                };
                 if matches!(item.icon, Icon::Raster(_)) {
                     x = x.round();
                 }
-                let offset = if lifted {
-                    let bounds = dragged_rect(drag, item.bounds.width, extent.0, extent.1);
-                    ReorderOffset {
-                        x: bounds.left - as_f32(item.bounds.left),
-                        y: bounds.top - as_f32(item.bounds.top),
-                        lifted,
-                    }
-                } else {
-                    ReorderOffset { x, y: 0.0, lifted }
-                };
+                let offset = ReorderOffset { x, y: 0.0, lifted };
                 // Remember what actually reached the screen, including unfinished
                 // neighbour movement. The model can change indices before release.
                 motion.last = ReorderOffset {
@@ -870,39 +839,17 @@ impl ReorderAnimator {
     }
 }
 
-fn reorder_targets<Asset>(items: &[LaidOutItem<Asset>], drag: DockDragState) -> Vec<f32> {
-    let Some(source) = items
-        .iter()
-        .position(|item| item.source_index == drag.source_index)
-    else {
-        return vec![0.0; items.len()];
-    };
-    let insertion = items
-        .iter()
-        .position(|item| {
-            i64::from(drag.pointer_x)
-                < i64::from(item.bounds.left.saturating_add(item.bounds.width / 2))
-        })
-        .unwrap_or(items.len());
-    let destination = if insertion == items.len() {
-        items.len().saturating_sub(1)
-    } else if source < insertion {
-        insertion.saturating_sub(1)
-    } else {
-        insertion
-    };
-    let slot = as_f32(items[source].hit_bounds.width);
-    (0..items.len())
-        .map(|index| {
-            if destination > source && index > source && index <= destination {
-                -slot
-            } else if destination < source && index >= destination && index < source {
-                slot
-            } else {
-                0.0
-            }
-        })
-        .collect()
+impl super::DragPlacement {
+    fn neighbour_offset<Asset>(&self, items: &[LaidOutItem<Asset>], index: usize) -> f32 {
+        let slot = as_f32(items[self.source].hit_bounds.width);
+        if index > self.source && index <= self.destination {
+            -slot
+        } else if index >= self.destination && index < self.source {
+            slot
+        } else {
+            0.0
+        }
+    }
 }
 
 struct OffsetMotion {

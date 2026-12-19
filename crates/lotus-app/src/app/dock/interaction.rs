@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use lotus_core::dock::DockItem;
 use lotus_core::window::{TrackedWindowKey, WindowId, WindowInfo};
 use lotus_dock::popup::order_picker_windows;
@@ -7,7 +5,7 @@ use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_windows::WindowHandle;
 use lotus_windows::activation::foreground_window;
 use lotus_windows::dialog::show_error;
-use lotus_windows::responsiveness::{LayoutOperation, METRICS};
+use lotus_windows::responsiveness::LayoutOperation;
 use lotus_windows::window::{
     DockContextRequest, PointerEvent, PopupAlignment, SignedPoint,
 };
@@ -192,50 +190,12 @@ impl DockRuntime {
         &mut self,
         event: PointerEvent,
     ) -> super::DockInteractionOutcome {
-        let changed = match event {
-            PointerEvent::Moved { x, y } => self.pointer_moved(x, y),
-            PointerEvent::Left => self.pointer_left(),
-            PointerEvent::LeftButtonPressed { x, y } => self.pointer_pressed(x, y),
-            PointerEvent::LeftButtonReleased { x, y } => {
-                return self.pointer_released(x, y);
-            }
-            PointerEvent::Cancelled => self.pointer_cancelled(),
-        };
-        super::DockInteractionOutcome {
-            changed,
-            intent: None,
-        }
-    }
-
-    pub(in crate::app) fn pointer_left(&mut self) -> bool {
-        self.scene.set_hovered(None)
-    }
-
-    pub(in crate::app) fn pointer_pressed(&mut self, x: i32, y: i32) -> bool {
-        let target = self.hit_test(x, y);
-        self.interaction
-            .pointer_pressed(&mut self.scene, target, x, y)
-    }
-
-    pub(in crate::app) fn pointer_released(
-        &mut self,
-        x: i32,
-        y: i32,
-    ) -> super::DockInteractionOutcome {
-        let had_drag = self.scene.drag().is_some();
-        let started = Instant::now();
-        let released_over = self.hit_test(x, y);
-        let result = self.interaction.pointer_released(
+        super::pointer::dock_event(
             &mut self.scene,
-            released_over,
-            x,
-            y,
-            self.model.items(),
-        );
-        if had_drag {
-            METRICS.record_layout(LayoutOperation::DockDrag, started.elapsed());
-        }
-        result
+            &mut self.interaction,
+            event,
+            LayoutOperation::DockHitTest,
+        )
     }
 
     pub(in crate::app) fn pointer_cancelled(&mut self) -> bool {
