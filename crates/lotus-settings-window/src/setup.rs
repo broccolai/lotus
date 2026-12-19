@@ -94,7 +94,9 @@ impl FirstRun {
                     weight: font::Weight::Bold,
                     ..Font::with_name("Georgia")
                 })
-                .size(27)
+                .size(27),
+            Space::new().width(Fill),
+            theme::body("drag each section left or right"),
         ]
         .spacing(12)
         .align_y(Center);
@@ -135,11 +137,7 @@ impl FirstRun {
             .spacing(12)
             .into()
         } else {
-            theme::caption(
-                self.notice
-                    .unwrap_or("drag the pieces to arrange your dock"),
-            )
-            .into()
+            theme::caption(self.notice.unwrap_or_default()).into()
         };
         let footer = row![action, Space::new().width(Fill), done].align_y(Center);
         let page = column![

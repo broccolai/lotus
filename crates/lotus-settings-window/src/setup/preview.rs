@@ -237,6 +237,31 @@ struct Placed<'a> {
     scale: f32,
 }
 
+fn grip(rect: Rectangle) -> Rectangle {
+    Rectangle {
+        x: rect.center_x() - 16.0,
+        y: rect.y - 14.0,
+        width: 32.0,
+        height: 14.0,
+    }
+}
+
+fn draw_grip(frame: &mut Frame, rect: Rectangle, ink: Color) {
+    let tab = grip(rect);
+    frame.fill(
+        &Path::rounded_rectangle(tab.position(), tab.size(), iced::border::top(6.0)),
+        Color::from_rgba8(17, 20, 26, 0.76),
+    );
+    for dx in [-5.0, 0.0, 5.0] {
+        for dy in [-2.0, 2.0] {
+            frame.fill(
+                &Path::circle(tab.center() + iced::Vector::new(dx, dy), 1.25),
+                ink,
+            );
+        }
+    }
+}
+
 impl Placed<'_> {
     fn pieces(&self) -> impl Iterator<Item = (DockPart, Rectangle)> + '_ {
         let mut end = self.rect.width;
@@ -254,7 +279,9 @@ impl Placed<'_> {
 
     fn hit(&self, point: Point) -> Option<(DockPart, Rectangle)> {
         if !self.rect.expand(4.0).contains(point) {
-            return None;
+            return self
+                .pieces()
+                .find(|(_, rect)| grip(*rect).expand(5.0).contains(point));
         }
         self.pieces()
             .find(|(_, rect)| point.x.max(self.rect.x) >= rect.x)
@@ -421,7 +448,7 @@ impl canvas::Program<Event> for Desktop<'_> {
                     start: pos,
                     fraction: Point::new(
                         ((pos.x - rect.x) / rect.width).clamp(0.0, 1.0),
-                        ((pos.y - rect.y) / rect.height).clamp(0.0, 1.0),
+                        (pos.y - rect.y) / rect.height,
                     ),
                 });
                 return Some(Action::request_redraw().and_capture());
@@ -533,32 +560,14 @@ impl canvas::Program<Event> for Desktop<'_> {
             }
             self.paint_strip(&mut frame, item.rect, item.strip);
             if lifted.is_none() {
-                let hovered = point.and_then(|p| item.hit(p));
-                let selected = item.pieces().find(|(part, _)| Some(*part) == self.selected);
-                if let Some((part, rect)) = hovered.or(selected) {
-                    // A handle sits above the bitmap, even on software renderers
-                    // which compose all images after the canvas geometry.
-                    frame.fill(
-                        &Path::rounded_rectangle(
-                            Point::new(rect.center_x() - 11.0, rect.y - 8.0),
-                            Size::new(22.0, 5.0),
-                            2.5.into(),
-                        ),
-                        Color::BLACK.scale_alpha(0.45),
-                    );
-                    let handle = Path::rounded_rectangle(
-                        Point::new(rect.center_x() - 10.0, rect.y - 7.0),
-                        Size::new(20.0, 3.0),
-                        1.5.into(),
-                    );
-                    frame.fill(
-                        &handle,
-                        if Some(part) == self.selected {
-                            theme.palette().primary
-                        } else {
-                            Color::WHITE
-                        },
-                    );
+                let hovered = point.and_then(|p| item.hit(p)).map(|(part, _)| part);
+                for (part, rect) in item.pieces() {
+                    let ink = if Some(part) == self.selected || Some(part) == hovered {
+                        theme.palette().primary
+                    } else {
+                        Color::WHITE.scale_alpha(0.82)
+                    };
+                    draw_grip(&mut frame, rect, ink);
                 }
             }
         }
@@ -571,17 +580,15 @@ impl canvas::Program<Event> for Desktop<'_> {
             let x = (pos.x - width * grab.fraction.x)
                 .clamp(0.0, (bounds.width - width).max(0.0));
             let y = (pos.y - height * grab.fraction.y)
-                .clamp(0.0, (bounds.height - height).max(0.0));
-            self.paint_strip(
-                &mut frame,
-                Rectangle {
-                    x,
-                    y,
-                    width,
-                    height,
-                },
-                strip,
-            );
+                .clamp(14.0, (bounds.height - height).max(14.0));
+            let rect = Rectangle {
+                x,
+                y,
+                width,
+                height,
+            };
+            draw_grip(&mut frame, rect, theme.palette().primary);
+            self.paint_strip(&mut frame, rect, strip);
         }
         vec![frame.into_geometry()]
     }
