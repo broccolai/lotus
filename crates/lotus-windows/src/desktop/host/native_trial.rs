@@ -42,6 +42,13 @@ unsafe trait IController: IUnknown {
     fn set_creation_behavior(&self, behavior: *mut c_void) -> HRESULT;
 }
 
+/// The recurring controller also needs the local symbol cache. The limited
+/// one-use trial does not use it and retains its own prerequisites.
+pub fn verify_daily_services() -> Result<()> {
+    verify_native_trial()?;
+    nickel_uwu::verify_symbol_cache().map_err(Into::into)
+}
+
 pub fn verify_native_trial() -> Result<()> {
     verified::verify_trial_classes()?;
     #[cfg(debug_assertions)]

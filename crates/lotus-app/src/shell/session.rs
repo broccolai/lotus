@@ -66,6 +66,7 @@ impl Session {
         };
         let mode = match native {
             Native::Recurring(_) => DesktopMode::Windows,
+            Native::DesktopOnly => DesktopMode::BrowserOnly,
             Native::Off | Native::Trial => DesktopMode::Wallpaper,
         };
         let started = Instant::now();
@@ -73,7 +74,13 @@ impl Session {
         let desktop_created = Instant::now();
         let probe = SessionProbe::begin();
         let (services, mode_name) = match native {
-            Native::Off => (Services::Material(Experiment::default()), "Wallpaper"),
+            Native::DesktopOnly if desktop.has_desktop_view() => (
+                Services::Material(Experiment::default()),
+                "Browser without controller",
+            ),
+            Native::Off | Native::DesktopOnly => {
+                (Services::Material(Experiment::default()), "Wallpaper")
+            }
             Native::Trial => (Services::AwaitingTrial, "One-use native trial"),
             // Shell32 gets first claim. Start a local controller only if the
             // desktop child could not establish ownership.
@@ -165,6 +172,11 @@ impl Session {
     }
 
     pub(super) fn desktop_changed(&mut self, change: host::DesktopChange) {
+        // A browser-only child can be replaced independently. It never
+        // owns a controller or a native service check.
+        if matches!(self.services, Services::Material(_)) {
+            return;
+        }
         match change {
             host::DesktopChange::Unchanged => {}
             host::DesktopChange::Replacing => {

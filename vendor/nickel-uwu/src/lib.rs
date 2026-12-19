@@ -25,3 +25,5 @@ mod wrapper_inspect;
 pub use host::{
     VIEW_EVENT_RECEIVER, is_view_event, run_embedded_host, run_host, run_managed_host,
 };
+#[cfg(target_os = "windows")]
+pub use symbols::verify_symbol_cache;

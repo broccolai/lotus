@@ -10,7 +10,7 @@ mod native_trial;
 pub use native_trial::check_native_snap;
 mod verified;
 pub use controller::NativeController;
-pub use native_trial::{check_native_services, verify_native_trial};
+pub use native_trial::{check_native_services, verify_daily_services, verify_native_trial};
 mod menu;
 mod policy;
 mod startup;

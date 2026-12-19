@@ -79,6 +79,7 @@ function Get-LastNativeOutcome {
     $messages = @{
         pending = 'Started, no final result recorded'
         interrupted = 'Previous startup was interrupted'
+        deferred = 'Native services unavailable. Your selection is saved for a compatible sign-in.'
         verification = 'Build or service verification failed'
         confirmed = 'Confirmed during a healthy session'
         'ordinary-requested' = 'Ordinary setup replaced the native selection'

@@ -45,7 +45,8 @@ fn run() -> Result<()> {
                 argument.as_deref() == Some(std::ffi::OsStr::new("--try-acrylic")),
             )?);
         }
-        Some("--desktop-view") => return host::run_desktop_view(),
+        Some("--desktop-view") => return host::run_desktop_view(true),
+        Some("--desktop-only") => return host::run_desktop_view(false),
         Some("--desktop-menu") => return host::show_desktop_menu(),
         Some("--rehearse") => true,
         Some("--recover") if host::selected_by_policy(&executable) && !host::running() => {

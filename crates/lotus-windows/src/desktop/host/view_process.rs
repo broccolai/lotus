@@ -44,7 +44,7 @@ pub(super) fn ready(window: HWND) -> Result<()> {
     Ok(())
 }
 
-pub fn run_desktop_view() -> Result<()> {
+pub fn run_desktop_view(with_services: bool) -> Result<()> {
     let parent = Supervisor::inherited().ok_or("Missing view supervisor")?;
     let host = parent.window().ok_or("Missing recovery window")?;
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -74,7 +74,7 @@ pub fn run_desktop_view() -> Result<()> {
                 }
             }
         })?;
-    desktop_view::start(pid)
+    desktop_view::start(pid, with_services)
 }
 
 const START_TIMEOUT: Duration = Duration::from_secs(45);
@@ -91,19 +91,20 @@ pub(super) struct DesktopView {
     child: Child,
     launched: Instant,
     phase: Phase,
+    with_services: bool,
 }
 
 impl DesktopView {
-    pub(super) fn start(host: HWND) -> Option<Self> {
-        Self::initial(host)
+    pub(super) fn start(host: HWND, with_services: bool) -> Option<Self> {
+        Self::initial(host, with_services)
             .map_err(|error| record_message(LOG, &error.to_string()))
             .ok()
     }
 
-    fn initial(host: HWND) -> Result<Self> {
+    fn initial(host: HWND, with_services: bool) -> Result<Self> {
         // Before the dock starts, the caller needs a definite owner in order
         // to choose between the browser and a local controller.
-        let mut view = Self::spawn(host, Phase::Original)?;
+        let mut view = Self::spawn(host, Phase::Original, with_services)?;
         let deadline = Instant::now() + START_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(status) = view.child.try_wait()? {
@@ -118,7 +119,7 @@ impl DesktopView {
         Err("Timed out waiting for Windows desktop".into())
     }
 
-    fn spawn(host: HWND, phase: Phase) -> Result<Self> {
+    fn spawn(host: HWND, phase: Phase, with_services: bool) -> Result<Self> {
         if !available(host) || super::ending_session() {
             return Err("Desktop unavailable".into());
         }
@@ -127,7 +128,14 @@ impl DesktopView {
         let view = Self {
             host,
             launched: Instant::now(),
-            child: command.arg("--desktop-view").spawn()?,
+            with_services,
+            child: command
+                .arg(if with_services {
+                    "--desktop-view"
+                } else {
+                    "--desktop-only"
+                })
+                .spawn()?,
             phase,
         };
         // SAFETY: The host outlives this child guard, including all error exits.
@@ -194,7 +202,11 @@ impl DesktopView {
                     },
                 );
                 if matches!(self.phase, Phase::Original) {
-                    match Self::spawn(self.host, Phase::Replacing(Instant::now())) {
+                    match Self::spawn(
+                        self.host,
+                        Phase::Replacing(Instant::now()),
+                        self.with_services,
+                    ) {
                         Ok(next) => {
                             *self = next;
                             crate::diagnostics::record_diagnostic(

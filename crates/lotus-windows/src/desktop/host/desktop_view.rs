@@ -85,12 +85,12 @@ impl Drop for Apartment {
     }
 }
 
-pub(super) fn start(parent: u32) -> Result<()> {
+pub(super) fn start(parent: u32, with_services: bool) -> Result<()> {
     crate::dpi::enable_per_monitor_v2()?;
     // SAFETY: This child owns the shell browser STA for its whole lifetime.
     unsafe { OleInitialize(None)? };
     let _apartment = Apartment;
-    run(parent)
+    run(parent, with_services)
 }
 
 // CDesktopBrowser caches the site HWND at creation and reads TaskbarMonitor
@@ -168,7 +168,7 @@ fn refresh_monitor(anchor: HWND) -> windows::core::Result<()> {
     }
 }
 
-fn run(supervisor: u32) -> Result<()> {
+fn run(supervisor: u32, with_services: bool) -> Result<()> {
     type Create = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
     type Pump = unsafe extern "system" fn(*mut c_void) -> BOOL;
     // Only the inspected x64 system DLL has this private ordinal pair. The
@@ -216,14 +216,19 @@ fn run(supervisor: u32) -> Result<()> {
     // pointer that could outlive the pump during shutdown.
     unsafe { SetWindowSubclass(list, Some(recovery), 1, supervisor as usize).ok()? };
     prime_wallpaper(list)?;
-    let services = super::NativeController::begin_browser(window)?;
+    let services = if with_services {
+        Some(super::NativeController::begin_browser(window)?)
+    } else {
+        super::view_process::ready(window)?;
+        None
+    };
     crate::diagnostics::record_message("shell.desktop_view", "Native view ready");
     let result = unsafe { pump(cookie) };
     crate::diagnostics::record_diagnostic(
         "shell.desktop_view",
         &format!("Desktop message loop returned result={}", result.0),
     );
-    if !services.shutdown() {
+    if services.is_some_and(|controller| !controller.shutdown()) {
         return Err("Desktop controller did not shut down cleanly".into());
     }
     Ok(())

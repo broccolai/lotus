@@ -52,6 +52,8 @@ pub enum Action {
 pub enum DesktopMode {
     Rehearsal,
     Wallpaper,
+    /// Only the independently verified Shell32 browser, with wallpaper recovery.
+    BrowserOnly,
     /// Shell32 or the embedded controller must own desktop registration.
     Windows,
 }
@@ -88,9 +90,11 @@ impl DesktopHost {
         // SAFETY: procedure retains only the creation pointer until WM_NCDESTROY.
         let window =
             unsafe { NativeWindow::create(instance, CLASS, spec, Box::default())? };
-        let view = (mode == DesktopMode::Windows)
-            .then(|| DesktopView::start(window.hwnd()))
-            .flatten();
+        let view = match mode {
+            DesktopMode::Windows => DesktopView::start(window.hwnd(), true),
+            DesktopMode::BrowserOnly => DesktopView::start(window.hwnd(), false),
+            DesktopMode::Wallpaper | DesktopMode::Rehearsal => None,
+        };
         let host = Self {
             view,
             window,
@@ -99,7 +103,9 @@ impl DesktopHost {
         if host.view.is_none() {
             host.place()?;
         }
-        if mode == DesktopMode::Wallpaper {
+        if host.view.is_none()
+            && matches!(mode, DesktopMode::Wallpaper | DesktopMode::BrowserOnly)
+        {
             register_desktop(host.window.hwnd());
         }
 

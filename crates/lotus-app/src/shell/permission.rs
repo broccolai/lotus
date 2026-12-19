@@ -27,6 +27,7 @@ pub(super) enum Mode {
 
 pub(super) enum Native {
     Off,
+    DesktopOnly,
     Trial,
     Recurring(Pending),
 }
@@ -160,13 +161,21 @@ impl Markers {
         if !self.matches(NATIVE, executable) {
             return Ok(Native::Off);
         }
-        let pending = self.claim(executable, NATIVE, RUNNING)?;
-        self.outcome("pending");
+        // A compatibility refusal happens before any service starts. Keep the
+        // user's choice intact, but recheck cancellation after the disk reads.
         drop(self);
-        if let Err(error) = verify_daily(executable) {
-            pending.decline("verification");
-            return Err(error);
+        let compatible = verify_daily(executable);
+        let markers = Self::open()?;
+        if !markers.matches(STARTING, executable) || !markers.matches(NATIVE, executable) {
+            return Ok(Native::Off);
         }
+        if let Err(error) = compatible {
+            markers.outcome("deferred");
+            record_message("shell.native_daily", &format!("Services deferred: {error}"));
+            return Ok(Native::DesktopOnly);
+        }
+        let pending = markers.claim(executable, NATIVE, RUNNING)?;
+        markers.outcome("pending");
         Ok(Native::Recurring(pending))
     }
 }
@@ -276,7 +285,7 @@ fn verify_daily(executable: &Path) -> Result<()> {
     if cfg!(debug_assertions) && executable == Path::new(r"C:\LotusLab\lotus-shell.exe") {
         return Err("Lab launchers support one-use diagnostics only".into());
     }
-    host::verify_native_trial()
+    host::verify_daily_services()
 }
 
 pub(super) fn cancel() -> Result<()> {

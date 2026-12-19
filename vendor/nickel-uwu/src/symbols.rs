@@ -138,32 +138,62 @@ fn load(
     let image_age = codeview.age();
     let key = symbol_key(codeview.guid(), image_age);
     drop(image);
-    let cache = symbol_cache()?.join(&pdb_name).join(&key);
-    let pdb_path = cache.join(&pdb_name);
-    use sha2::{Digest, Sha256};
-    let expected = match key.as_str() {
-        "06D692620003180BB9EE4DE2222CB6CF1" => {
-            "5BE209D2A7B5A4C47296805496705EB460D65C5D7D90DD4A3AD8D6A6E4BF7789"
-        }
-        "F5766FA8FE27513AA1D64D6AC73DCE391" => {
-            "CADE3CC8470138E071CC4B2E0970EEEC30A29F189F1934D91950CF8ACA5B51BD"
-        }
-        _ => return Err(format!("unsupported symbol identity {key}")),
-    };
-    let bytes = fs::read(&pdb_path).map_err(|err| format!("read {pdb_name}: {err}"))?;
-    let digest: [u8; 32] = Sha256::digest(&bytes).into();
-    if digest
+    let file = SYMBOL_FILES
         .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<String>()
-        != expected
-    {
-        return Err(format!("invalid symbol digest for {pdb_name}"));
-    }
+        .find(|entry| entry.key == key && entry.name.eq_ignore_ascii_case(&pdb_name))
+        .ok_or_else(|| format!("unsupported symbol identity {key}"))?;
+    let bytes = file.read_verified()?;
     Ok(ModuleSymbols {
         base: handle.0 as usize,
         resolved: index_pdb(&bytes, &key, image_age, wanted)?,
     })
+}
+
+struct SymbolFile {
+    name: &'static str,
+    key: &'static str,
+    digest: &'static str,
+}
+
+const SYMBOL_FILES: &[SymbolFile] = &[
+    SymbolFile {
+        name: "twinui.pcshell.pdb",
+        key: "06D692620003180BB9EE4DE2222CB6CF1",
+        digest: "5BE209D2A7B5A4C47296805496705EB460D65C5D7D90DD4A3AD8D6A6E4BF7789",
+    },
+    SymbolFile {
+        name: "Windows.ImmersiveShell.ServiceProvider.pdb",
+        key: "F5766FA8FE27513AA1D64D6AC73DCE391",
+        digest: "CADE3CC8470138E071CC4B2E0970EEEC30A29F189F1934D91950CF8ACA5B51BD",
+    },
+];
+
+impl SymbolFile {
+    fn read_verified(&self) -> Result<Vec<u8>, String> {
+        use sha2::{Digest, Sha256};
+        let path = symbol_cache()?
+            .join(self.name)
+            .join(self.key)
+            .join(self.name);
+        let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", self.name))?;
+        let digest = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<String>();
+        if digest != self.digest {
+            return Err(format!("invalid symbol digest for {}", self.name));
+        }
+        Ok(bytes)
+    }
+}
+
+/// Check the files before a sign-in attempt. The consumer still verifies its
+/// own bytes against the loaded image, even when this check succeeds.
+pub fn verify_symbol_cache() -> Result<(), String> {
+    for file in SYMBOL_FILES {
+        file.read_verified()?;
+    }
+    Ok(())
 }
 
 fn symbol_cache() -> Result<PathBuf, String> {
