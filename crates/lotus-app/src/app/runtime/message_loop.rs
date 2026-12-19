@@ -36,6 +36,7 @@ pub(crate) fn run_message_loop(
     auxiliary: &mut ModuleHost,
 ) -> Result<(), AppError> {
     MessageLoop {
+        awaiting_first_frame: runtime.session == crate::app::Session::Standalone,
         supervisor: (runtime.session == crate::app::Session::Standalone)
             .then(lotus_windows::desktop::host::Supervisor::inherited)
             .flatten(),
@@ -69,6 +70,7 @@ pub(crate) fn flush_frame(
 }
 
 struct MessageLoop<'a, 'runtime> {
+    awaiting_first_frame: bool,
     supervisor: Option<lotus_windows::desktop::host::Supervisor>,
     heartbeat: UiHeartbeatTimer,
     auto_hide_transition: bool,
@@ -91,6 +93,7 @@ impl MessageLoop<'_, '_> {
     fn run(&mut self) -> Result<(), AppError> {
         self.refresh_heartbeat()?;
         self.schedule_graphics_recovery();
+        self.publish_first_frame()?;
         if self.runtime.post_install_health.is_some() {
             self.schedule_event_continuation();
         }
@@ -192,10 +195,24 @@ impl MessageLoop<'_, '_> {
         }
     }
 
+    // A frame pass can succeed without presenting when the device was lost.
+    // Keep readiness pending through recovery, including on a quiet desktop.
+    fn publish_first_frame(&mut self) -> Result<(), AppError> {
+        if self.awaiting_first_frame && self.dock_ready() && !self.primary_dock.is_dirty() {
+            lotus_windows::desktop::host::ready(self.primary_dock.window().handle())?;
+            self.awaiting_first_frame = false;
+        }
+        Ok(())
+    }
+
+    fn dock_ready(&self) -> bool {
+        self.graphics.health() == GraphicsDeviceHealth::Healthy
+            && self.primary_dock.presentation_ready()
+    }
+
     fn runtime_ready(&self) -> bool {
         self.window_tracker.is_running()
-            && self.graphics.health() == GraphicsDeviceHealth::Healthy
-            && self.primary_dock.presentation_ready()
+            && self.dock_ready()
             && self.auxiliary.runtime_capabilities_ready()
     }
 
@@ -671,7 +688,7 @@ impl MessageLoop<'_, '_> {
             trigger,
         )?;
         self.schedule_graphics_recovery();
-        Ok(())
+        self.publish_first_frame()
     }
 
     fn recover_integration(

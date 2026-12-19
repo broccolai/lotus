@@ -44,6 +44,13 @@ fn supervise(
                     dock.stop(Next::Restart { settings: true });
                 }
             }
+            Action::FirstFrame(pid) => {
+                if let Some(session) = &mut session
+                    && dock.first_frame(pid)
+                {
+                    session.first_frame(pid)?;
+                }
+            }
             Action::Material(enable) => {
                 if let Some(session) = &mut session
                     && (!enable || (dock.ready() && !host::another_desktop(dock.id())))

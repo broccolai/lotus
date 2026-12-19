@@ -220,7 +220,7 @@ pub fn run_runtimebroker_controller_probe(log_path: &std::path::Path) -> u32 {
         return 2;
     }
     log("runtimebroker-controller-starting");
-    let controller = match start_immersive_shell_controller(false, false, false) {
+    let controller = match start_immersive_shell_controller() {
         Ok(controller) => controller,
         Err(error) => {
             log(&format!("runtimebroker-controller-failed error={error}"));
@@ -394,7 +394,7 @@ fn run_host_with_parent(
             return ExitCode::FAILURE;
         }
     };
-    let controller = match start_immersive_shell_controller(false, false, true) {
+    let controller = match start_immersive_shell_controller() {
         Ok(controller) => controller,
         Err(error) => {
             eprintln!("phase=host-controller error={error}");

@@ -4,12 +4,10 @@ use std::collections::HashMap;
 
 use lotus_core::window::TrackedWindowKey;
 use lotus_dock::activity::{Activity, Progress, State};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, HICON, InSendMessage, PostMessageW, RegisterWindowMessageW,
-    SetPropW, WM_NULL, WM_USER,
+    GetForegroundWindow, HICON, InSendMessage, PostMessageW, WM_NULL, WM_USER,
 };
-use windows::core::w;
 
 use crate::native_icon::raster::rasterize_icon;
 use crate::window_tracker::with_live_tracked_window;
@@ -20,7 +18,6 @@ const OVERLAY: u32 = WM_USER + 79;
 
 #[derive(Default)]
 pub(super) struct Buttons {
-    ready: u32,
     windows: HashMap<TrackedWindowKey, Activity>,
     sequence: u64,
     dirty: bool,
@@ -32,22 +29,9 @@ impl Buttons {
     pub(super) fn sync(
         &mut self,
         tray: HWND,
+        button_created: u32,
         keys: impl Iterator<Item = TrackedWindowKey>,
     ) {
-        if self.ready == 0 {
-            // The tray owns this property until WM_NCDESTROY. Never publish
-            // a button until callers can resolve the receiving HWND.
-            let ready = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
-            if ready == 0
-                || unsafe { SetPropW(tray, w!("TaskbandHWND"), Some(HANDLE(tray.0))) }
-                    .is_err()
-            {
-                return;
-            }
-            self.ready = ready;
-            self.preferences(tray);
-        }
-
         let mut old = std::mem::take(&mut self.windows);
         for key in keys {
             if self.windows.contains_key(&key) {
@@ -57,7 +41,7 @@ impl Buttons {
                 self.windows.insert(key, activity);
             } else if with_live_tracked_window(key, |window| {
                 // Never block the dock on an application's message pump.
-                unsafe { PostMessageW(Some(window), self.ready, WPARAM(0), LPARAM(0)) }
+                unsafe { PostMessageW(Some(window), button_created, WPARAM(0), LPARAM(0)) }
                     .is_ok()
             }) == Some(true)
             {

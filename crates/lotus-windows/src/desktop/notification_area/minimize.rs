@@ -54,7 +54,9 @@ impl Lease {
             if get() != window || !RegisterShellHookWindow(window).as_bool() {
                 return None;
             }
-            lease.changed = hidden_icons(true)?;
+            // The metrics preference enables animated minimize targets. Failure
+            // must not discard the shell hook used by focus and view events.
+            lease.changed = hidden_icons(true).unwrap_or(false);
             Some(lease)
         }
     }

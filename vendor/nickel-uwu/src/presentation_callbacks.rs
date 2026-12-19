@@ -29,10 +29,7 @@ pub(crate) fn probe_view_wrapper_discovery(
     {
         return Err("invalid wrapper interface or HWND".into());
     }
-    let expected = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?WindowDiscoveredFromShellHook@UwpWindowWrapperBase@@UEAAXPEAUHWND__@@@Z",
-    )?;
+    let expected = crate::symbols::DISCOVER.address()?;
     let vtable = unsafe { (interface as *const *const usize).read() };
     let method = if vtable.is_null() {
         0
@@ -71,14 +68,8 @@ pub(crate) fn probe_view_wrapper_readiness(
     {
         return Err("invalid wrapper interface or HWND".into());
     }
-    let expected_visibility = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?VisibilityChanged@UwpWindowWrapperBase@@UEAAXW4EventPhase@@W4Visibility@@@Z",
-    )?;
-    let expected_layout = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?HandlePresentationReadinessChange@UwpWindowWrapperBase@@UEAAX_K@Z",
-    )?;
+    let expected_visibility = crate::symbols::VISIBILITY.address()?;
+    let expected_layout = crate::symbols::PRESENTATION_READY.address()?;
     let vtable = unsafe { (interface as *const *const usize).read() };
     if vtable.is_null() {
         return Err("null wrapper vtable".into());
@@ -111,10 +102,7 @@ pub(crate) fn probe_view_wrapper_uncloak(interface: usize) -> Result<(), String>
     if interface == 0 {
         return Err("null shell-cloak interface".into());
     }
-    let expected = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?SetShellCloak@UwpWindowWrapperBase@@UEAAJW4__MIDL___MIDL_itf_privilegedoperations_0000_0002_0001@@@Z",
-    )?;
+    let expected = crate::symbols::CLOAK.address()?;
     let vtable = unsafe { (interface as *const *const usize).read() };
     let method = if vtable.is_null() {
         0
@@ -143,10 +131,7 @@ pub(crate) fn probe_view_wrapper_foreground(interface: usize) -> Result<(), Stri
     if interface == 0 {
         return Err("null foreground interface".into());
     }
-    let expected = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?SetForegroundWindow@UwpWindowWrapperBase@@UEAAJXZ",
-    )?;
+    let expected = crate::symbols::FOREGROUND.address()?;
     let vtable = unsafe { (interface as *const *const usize).read() };
     let method = if vtable.is_null() {
         0
@@ -187,10 +172,7 @@ pub(crate) fn probe_view_wrapper_set_frame(
     {
         return Err("invalid frame-window interface or HWND".into());
     }
-    let expected = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?SetFrameWindow@UwpWindowWrapperBase@@UEAAJPEAUHWND__@@W4__MIDL___MIDL_itf_ntuserviewmanagerinterop_0000_0002_0001@@@Z",
-    )?;
+    let expected = crate::symbols::FRAME_WINDOW.address()?;
     let vtable = unsafe { (interface as *const *const usize).read() };
     let method = if vtable.is_null() {
         0
@@ -225,10 +207,7 @@ pub(crate) fn probe_view_wrapper_set_size(
     if interface == 0 || frame_hwnd == 0 {
         return Err("invalid view wrapper interface or frame HWND".into());
     }
-    let expected = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?SetSize@UwpWindowWrapperBase@@UEAAJUSize@Foundation@Windows@@@Z",
-    )?;
+    let expected = crate::symbols::SIZE.address()?;
     let vtable = unsafe { (interface as *const *const usize).read() };
     let method = if vtable.is_null() {
         0
@@ -273,10 +252,7 @@ pub(crate) fn probe_frame_set_position(frame_proxy: usize) -> Result<(), String>
     } else {
         unsafe { vtable.add(4).read() }
     };
-    let expected_set_position = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?SetPosition@CApplicationFrameWrapper@@UEAAJPEAUIApplicationViewPosition@@@Z",
-    )?;
+    let expected_set_position = crate::symbols::POSITION.address()?;
     if set_position_method != expected_set_position {
         return Err(format!(
             "unexpected frame SetPosition method {set_position_method:#x}"
@@ -306,10 +282,7 @@ pub(crate) fn probe_frame_set_position(frame_proxy: usize) -> Result<(), String>
     };
     type MakePosition = unsafe extern "system" fn(*mut *mut c_void, *const RECT) -> HRESULT;
     type SetPosition = unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT;
-    let make_position_address = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "??$MakeAndInitialize@VCCommonApplicationViewPosition@@UIApplicationViewPosition@@AEAUtagRECT@@@Details@WRL@Microsoft@@YAJPEAPEAUIApplicationViewPosition@@AEAUtagRECT@@@Z",
-    )?;
+    let make_position_address = crate::symbols::MAKE_POSITION.address()?;
     let make_position: MakePosition = unsafe { std::mem::transmute(make_position_address) };
     let set_position: SetPosition = unsafe { std::mem::transmute(set_position_method) };
     let mut position = std::ptr::null_mut();
@@ -358,18 +331,9 @@ pub(crate) fn probe_frame_set_presented_window(
     let get_frame_method = unsafe { vtable.add(3).read() };
     let set_presented_method = unsafe { vtable.add(6).read() };
     let set_application_id_method = unsafe { vtable.add(9).read() };
-    let expected_get_frame = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?GetFrameWindow@CApplicationFrameWrapper@@UEAAJPEAPEAUHWND__@@@Z",
-    )?;
-    let expected_set_presented = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?SetPresentedWindow@CApplicationFrameWrapper@@UEAAJPEAUHWND__@@@Z",
-    )?;
-    let expected_set_application_id = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?SetApplicationId@CApplicationFrameWrapper@@UEAAJPEBGH@Z",
-    )?;
+    let expected_get_frame = crate::symbols::GET_FRAME_WINDOW.address()?;
+    let expected_set_presented = crate::symbols::PRESENTED_WINDOW.address()?;
+    let expected_set_application_id = crate::symbols::APPLICATION_ID.address()?;
     if get_frame_method != expected_get_frame
         || set_presented_method != expected_set_presented
         || set_application_id_method != expected_set_application_id
@@ -416,10 +380,7 @@ pub(crate) fn probe_frame_fit_to_work_area(frame_proxy: usize) -> Result<(), Str
     if frame_proxy == 0 {
         return Err("null frame proxy".into());
     }
-    let expected = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?FitToWorkArea@CApplicationFrameWrapper@@UEAAJXZ",
-    )?;
+    let expected = crate::symbols::FIT.address()?;
     let vtable = unsafe { (frame_proxy as *const *const usize).read() };
     let method = if vtable.is_null() {
         0
@@ -459,10 +420,7 @@ fn probe_window_discovery_interface(
     // SAFETY: The controller loads this Windows DLL before pumping messages.
     let module = unsafe { GetModuleHandleW(windows::core::w!("twinui.pcshell.dll")) }
         .map_err(|error| error.to_string())?;
-    let address = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?WindowDiscoveredFromShellHook@UwpWindowWrapperBase@@UEAAXPEAUHWND__@@@Z",
-    )?;
+    let address = crate::symbols::DISCOVER.address()?;
     // SAFETY: The exact-module PDB identified the function. The byte check
     // rejects an incompatible implementation before the diagnostic call.
     let actual =
@@ -510,10 +468,7 @@ pub(crate) fn probe_window_visibility(wrapper: usize, hwnd: usize) -> Result<(),
     // SAFETY: The controller loads this Windows DLL before pumping messages.
     let module = unsafe { GetModuleHandleW(windows::core::w!("twinui.pcshell.dll")) }
         .map_err(|error| error.to_string())?;
-    let address = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?VisibilityChanged@UwpWindowWrapperBase@@UEAAXW4EventPhase@@W4Visibility@@@Z",
-    )?;
+    let address = crate::symbols::VISIBILITY.address()?;
     // SAFETY: The module is loaded; the PDB and prologue guard identify this
     // private diagnostic method on the current Windows build.
     let actual =
@@ -559,10 +514,7 @@ pub(crate) fn probe_window_layout(wrapper: usize, hwnd: usize) -> Result<(), Str
     // SAFETY: The controller loads this Windows DLL before pumping messages.
     let module = unsafe { GetModuleHandleW(windows::core::w!("twinui.pcshell.dll")) }
         .map_err(|error| error.to_string())?;
-    let address = crate::symbols::address(
-        "twinui.pcshell.dll",
-        "?HandlePresentationReadinessChange@UwpWindowWrapperBase@@UEAAX_K@Z",
-    )?;
+    let address = crate::symbols::PRESENTATION_READY.address()?;
     // SAFETY: The PDB and prologue guard identify this private diagnostic
     // method on the current Windows build.
     let actual =

@@ -28,6 +28,7 @@ const RETURN: u32 = WM_APP + 55;
 
 pub enum Action {
     Tick,
+    FirstFrame(u32),
     Files,
     TaskManager,
     Restart,
@@ -145,6 +146,11 @@ impl DesktopHost {
                     WM_TIMER if message.parameter() == 1 => {
                         self.maintain_desktop();
                         return Ok(Action::Tick);
+                    }
+                    super::FIRST_FRAME if !self.rehearsal => {
+                        if let Ok(pid) = u32::try_from(message.parameter()) {
+                            return Ok(Action::FirstFrame(pid));
+                        }
                     }
                     RESTART => {
                         return Ok(Action::RestartSettings(

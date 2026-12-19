@@ -69,13 +69,16 @@ impl Selection {
     }
 }
 
-pub(super) fn collect() -> Vec<Command> {
+pub(super) fn collect(policy: &super::logon::RunPolicy) -> Vec<Command> {
     let mut selection = Selection::default();
-    for (root, view, group) in [
-        (LOCAL_MACHINE, KEY_WOW64_64KEY, "Run"),
-        (LOCAL_MACHINE, KEY_WOW64_32KEY, "Run32"),
-        (CURRENT_USER, KEY_WOW64_64KEY, "Run"),
+    for (allowed, root, view, group) in [
+        (policy.machine, LOCAL_MACHINE, KEY_WOW64_64KEY, "Run"),
+        (policy.machine, LOCAL_MACHINE, KEY_WOW64_32KEY, "Run32"),
+        (policy.user, CURRENT_USER, KEY_WOW64_64KEY, "Run"),
     ] {
+        if !allowed {
+            continue;
+        }
         let key = match root.options().read().access(view.0).open(RUN) {
             Ok(key) => key,
             Err(error) => {

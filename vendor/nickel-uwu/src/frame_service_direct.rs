@@ -14,13 +14,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::IUnknown;
 use windows_core::{Error, GUID, HRESULT, Interface, Result, implement};
 
-const CREATE_FRAME_SERVICE: &str = "?CApplicationFrameService_CreateInstance@@YAJPEAUIImmersiveApplicationManagerInternal@@AEBU_GUID@@PEAPEAX@Z";
-const COMPLETE_INITIALIZATION: &str =
-    "?CompleteInitialization@CApplicationFrameService@@UEAAJPEAUIServiceProvider@@@Z";
-const ENSURE_FRAME_POOL: &str = "?EnsureFramePool@CApplicationFrameService@@UEAAJXZ";
-const GET_FRAME: &str =
-    "?GetFrame@CApplicationFrameService@@UEAAJPEBGKPEAPEAUIApplicationFrameProxy@@@Z";
-const IAM_GLOBALS: &str = "?g_pIAMGlobals@CApplicationManagerUtility@@3PEAVCIAMGlobals@@EA";
 const MANAGER_INTERNAL_OFFSET: usize = 0xf0;
 const MANAGER_FRAME_SERVICE_OFFSET: usize = 0x260;
 const FRAME_SERVICE_IID: GUID = GUID::from_u128(0x88b25c81_171b_48b0_91d6_c75846bcf035);
@@ -97,7 +90,7 @@ impl FramePool {
     ) -> std::result::Result<IUnknown, String> {
         let vtable = unsafe { self.frame_service.as_raw().cast::<*const usize>().read() };
         let method = unsafe { vtable.add(9).read() };
-        let expected = crate::symbols::address("twinui.pcshell.dll", GET_FRAME)?;
+        let expected = crate::symbols::GET_FRAME.address()?;
         if method != expected {
             return Err(format!(
                 "frame service method 9 differs: actual={method:#x} expected={:#x}",
@@ -136,7 +129,7 @@ impl FramePool {
         println!(
             "phase=frame-pool-entry count={pool_count} app_id={pooled_label:?} glom={pooled_glom}"
         );
-        let globals_address = crate::symbols::address("twinui.pcshell.dll", IAM_GLOBALS)?;
+        let globals_address = crate::symbols::APP_GLOBALS.address()?;
         let globals = unsafe { (globals_address as *const *mut u8).read() };
         if globals.is_null() {
             return Err("g_pIAMGlobals is null".into());
@@ -172,7 +165,7 @@ pub(crate) fn ensure_frame_pool(
     let base = base as usize;
     // SAFETY: The matching PDB supplies this address. Verify the installed code
     // prefix before interpreting the address as a function pointer.
-    let address = crate::symbols::address("twinui.pcshell.dll", CREATE_FRAME_SERVICE)?;
+    let address = crate::symbols::FRAME_SERVICE.address()?;
     let prefix = unsafe { std::slice::from_raw_parts(address as *const u8, 7) };
     if prefix != [0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x18] {
         return Err(format!("frame-service code prefix differs at {address:#x}"));
@@ -251,8 +244,7 @@ pub(crate) fn ensure_frame_pool(
     // SAFETY: This interface's vtable was identified in the matching PDB.
     let vtable = unsafe { frame.as_raw().cast::<*const usize>().read() };
     let complete_address = unsafe { vtable.add(3).read() };
-    let expected_complete =
-        crate::symbols::address("twinui.pcshell.dll", COMPLETE_INITIALIZATION)?;
+    let expected_complete = crate::symbols::COMPLETE_FRAME.address()?;
     if complete_address != expected_complete {
         return Err(format!(
             "frame service method 3 differs: actual={complete_address:#x} expected={:#x}",
@@ -273,7 +265,7 @@ pub(crate) fn ensure_frame_pool(
 
     // SAFETY: The installed PDB identifies vtable slot 5 as EnsureFramePool.
     let ensure_address = unsafe { vtable.add(5).read() };
-    let expected_ensure = crate::symbols::address("twinui.pcshell.dll", ENSURE_FRAME_POOL)?;
+    let expected_ensure = crate::symbols::ENSURE_FRAME.address()?;
     if ensure_address != expected_ensure {
         return Err(format!(
             "frame service method 5 differs: actual={ensure_address:#x} expected={:#x}",

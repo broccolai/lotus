@@ -2,54 +2,114 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::{fs, io};
 
 use object::Object;
 use pdb::{FallibleIterator, SymbolData};
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
 
+// Only retain addresses used by the shell. Each lookup is tied to one
+// module and the verified PDB bytes can be dropped before the STA pumps.
+type Index = HashMap<&'static [u8], Option<Result<usize, &'static str>>>;
+
+struct Module {
+    name: &'static str,
+    wanted: &'static [&'static str],
+    loaded: OnceLock<ModuleSymbols>,
+}
+
 struct ModuleSymbols {
     base: usize,
-    pdb: Vec<u8>,
-    resolved: Mutex<HashMap<String, usize>>,
+    resolved: Index,
 }
 
-static MODULES: OnceLock<Mutex<HashMap<String, Arc<ModuleSymbols>>>> = OnceLock::new();
-
-pub(crate) fn address(module_name: &str, symbol: &str) -> Result<usize, String> {
-    let module = module(module_name)?;
-    if let Some(rva) = module.resolved.lock().unwrap().get(symbol).copied() {
-        return module
-            .base
-            .checked_add(rva)
-            .ok_or("symbol address overflow".into());
-    }
-
-    let rva = resolve_pdb_symbol(&module.pdb, symbol)?;
-    {
-        let mut resolved = module.resolved.lock().unwrap();
-        resolved.insert(symbol.to_owned(), rva);
-    }
-    module
-        .base
-        .checked_add(rva)
-        .ok_or("symbol address overflow".into())
+pub(crate) struct Symbol {
+    module: &'static Module,
+    name: &'static str,
 }
 
-pub(crate) fn rva(module_name: &str, symbol: &str) -> Result<usize, String> {
-    let module = module(module_name)?;
-    address(module_name, symbol)?
-        .checked_sub(module.base)
-        .ok_or("symbol precedes its module base".into())
+macro_rules! symbols {
+    ($module:ident, $dll:literal, $($id:ident => $name:literal),+ $(,)?) => {
+        static $module: Module = Module {
+            name: $dll,
+            wanted: &[$($name),+],
+            loaded: OnceLock::new(),
+        };
+        $(pub(crate) const $id: Symbol = Symbol { module: &$module, name: $name };)+
+    };
 }
 
-fn module(module_name: &str) -> Result<Arc<ModuleSymbols>, String> {
-    let modules = MODULES.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(module) = modules.lock().unwrap().get(module_name).cloned() {
-        return Ok(module);
+symbols! {
+    PROVIDER, "Windows.ImmersiveShell.ServiceProvider.dll",
+    START_CONTROLLER => "?Start@CImmersiveShellController@@UEAAJXZ",
+}
+
+symbols! {
+    PCSHELL, "twinui.pcshell.dll",
+    CREATE_CONTROLLER => "?CreateImmersiveShellController@CImmersiveShellBuilder@@UEAAJPEAPEAUIImmersiveShellController@@@Z",
+    BAND_IMPORT => "__imp_CreateWindowInBand",
+    BAND_DELAY => "__imp_load_CreateWindowInBand",
+    GET_FRAME => "?GetFrame@CApplicationFrameService@@UEAAJPEBGKPEAPEAUIApplicationFrameProxy@@@Z",
+    APP_GLOBALS => "?g_pIAMGlobals@CApplicationManagerUtility@@3PEAVCIAMGlobals@@EA",
+    FRAME_SERVICE => "?CApplicationFrameService_CreateInstance@@YAJPEAUIImmersiveApplicationManagerInternal@@AEBU_GUID@@PEAPEAX@Z",
+    COMPLETE_FRAME => "?CompleteInitialization@CApplicationFrameService@@UEAAJPEAUIServiceProvider@@@Z",
+    ENSURE_FRAME => "?EnsureFramePool@CApplicationFrameService@@UEAAJXZ",
+    DISCOVER => "?WindowDiscoveredFromShellHook@UwpWindowWrapperBase@@UEAAXPEAUHWND__@@@Z",
+    VISIBILITY => "?VisibilityChanged@UwpWindowWrapperBase@@UEAAXW4EventPhase@@W4Visibility@@@Z",
+    PRESENTATION_READY => "?HandlePresentationReadinessChange@UwpWindowWrapperBase@@UEAAX_K@Z",
+    CLOAK => "?SetShellCloak@UwpWindowWrapperBase@@UEAAJW4__MIDL___MIDL_itf_privilegedoperations_0000_0002_0001@@@Z",
+    FOREGROUND => "?SetForegroundWindow@UwpWindowWrapperBase@@UEAAJXZ",
+    FRAME_WINDOW => "?SetFrameWindow@UwpWindowWrapperBase@@UEAAJPEAUHWND__@@W4__MIDL___MIDL_itf_ntuserviewmanagerinterop_0000_0002_0001@@@Z",
+    SIZE => "?SetSize@UwpWindowWrapperBase@@UEAAJUSize@Foundation@Windows@@@Z",
+    POSITION => "?SetPosition@CApplicationFrameWrapper@@UEAAJPEAUIApplicationViewPosition@@@Z",
+    MAKE_POSITION => "??$MakeAndInitialize@VCCommonApplicationViewPosition@@UIApplicationViewPosition@@AEAUtagRECT@@@Details@WRL@Microsoft@@YAJPEAPEAUIApplicationViewPosition@@AEAUtagRECT@@@Z",
+    GET_FRAME_WINDOW => "?GetFrameWindow@CApplicationFrameWrapper@@UEAAJPEAPEAUHWND__@@@Z",
+    PRESENTED_WINDOW => "?SetPresentedWindow@CApplicationFrameWrapper@@UEAAJPEAUHWND__@@@Z",
+    APPLICATION_ID => "?SetApplicationId@CApplicationFrameWrapper@@UEAAJPEBGH@Z",
+    FIT => "?FitToWorkArea@CApplicationFrameWrapper@@UEAAJXZ",
+    GET_FRAME_HWND => "?GetFrameHwnd@UwpWindowWrapperBase@@UEAAPEAUHWND__@@XZ",
+    DISPATCHER => "??_7UwpWindowEventDispatcher@@6B@",
+    WEAK_DISPATCHER => "??_7UwpWindowEventDispatcher@@6BIWeakReferenceSource@@@",
+    COLLECTION => "??_7UwpWindowEventDispatcher@@6BINtUserViewWrapperCollection@@@",
+    WRAPPER => "??_7UwpWindowWrapper@@6B?$ChainInterfaces@UIUwpWindowWrapperInternal@@UIWindowWrapper@ViewManagerInterop@Shell@Internal@Windows@@VNil@Details@WRL@Microsoft@@V789Microsoft@@V789Microsoft@@V789Microsoft@@V789Microsoft@@V789Microsoft@@V789Microsoft@@V789Microsoft@@@WRL@Microsoft@@@",
+}
+
+impl Symbol {
+    fn resolve(&self) -> Result<(usize, usize), String> {
+        let module = self.module;
+        let loaded = if let Some(loaded) = module.loaded.get() {
+            loaded
+        } else {
+            // Do not cache failures such as a module not yet loaded.
+            let resolved = load(module.name, module.wanted)?;
+            module.loaded.get_or_init(|| resolved)
+        };
+        let rva = loaded
+            .resolved
+            .get(self.name.as_bytes())
+            .copied()
+            .flatten()
+            .ok_or_else(|| format!("symbol {} is absent from PDB", self.name))?
+            .map_err(|error| format!("{}: {error}", self.name))?;
+        Ok((loaded.base, rva))
     }
 
+    pub(crate) fn address(&self) -> Result<usize, String> {
+        let (base, rva) = self.resolve()?;
+        base.checked_add(rva)
+            .ok_or_else(|| "symbol address overflow".into())
+    }
+
+    pub(crate) fn rva(&self) -> Result<usize, String> {
+        self.resolve().map(|(_, rva)| rva)
+    }
+}
+
+fn load(
+    module_name: &str,
+    wanted: &'static [&'static str],
+) -> Result<ModuleSymbols, String> {
     let wide: Vec<u16> = module_name.encode_utf16().chain([0]).collect();
     let handle = unsafe { GetModuleHandleW(windows::core::PCWSTR(wide.as_ptr())) }
         .map_err(|error| format!("get loaded module {module_name}: {error}"))?;
@@ -74,7 +134,9 @@ fn module(module_name: &str) -> Result<Arc<ModuleSymbols>, String> {
     .ok_or("CodeView record has no PDB filename")?
     .to_string_lossy()
     .into_owned();
-    let key = symbol_key(codeview.guid(), codeview.age());
+    let image_age = codeview.age();
+    let key = symbol_key(codeview.guid(), image_age);
+    drop(image);
     let cache = symbol_cache()?.join(&pdb_name).join(&key);
     let pdb_path = cache.join(&pdb_name);
     use sha2::{Digest, Sha256};
@@ -97,17 +159,10 @@ fn module(module_name: &str) -> Result<Arc<ModuleSymbols>, String> {
     {
         return Err(format!("invalid symbol digest for {pdb_name}"));
     }
-    validate_pdb(&bytes, &key, codeview.age())?;
-    let module = Arc::new(ModuleSymbols {
+    Ok(ModuleSymbols {
         base: handle.0 as usize,
-        pdb: bytes,
-        resolved: Mutex::new(HashMap::new()),
-    });
-    modules
-        .lock()
-        .unwrap()
-        .insert(module_name.to_owned(), module.clone());
-    Ok(module)
+        resolved: index_pdb(&bytes, &key, image_age, wanted)?,
+    })
 }
 
 fn symbol_cache() -> Result<PathBuf, String> {
@@ -129,7 +184,12 @@ fn symbol_key(guid: [u8; 16], age: u32) -> String {
     )
 }
 
-fn validate_pdb(bytes: &[u8], key: &str, image_age: u32) -> Result<(), String> {
+fn index_pdb(
+    bytes: &[u8],
+    key: &str,
+    image_age: u32,
+    wanted: &'static [&'static str],
+) -> Result<Index, String> {
     let file = io::Cursor::new(bytes);
     let mut pdb = pdb::PDB::open(file).map_err(|error| format!("parse PDB: {error}"))?;
     let info = pdb
@@ -140,12 +200,8 @@ fn validate_pdb(bytes: &[u8], key: &str, image_age: u32) -> Result<(), String> {
     if guid != expected_guid || info.age < image_age {
         return Err(format!("cached PDB identity does not match {key}"));
     }
-    Ok(())
-}
-
-fn resolve_pdb_symbol(bytes: &[u8], wanted: &str) -> Result<usize, String> {
-    let file = io::Cursor::new(bytes);
-    let mut pdb = pdb::PDB::open(file).map_err(|error| format!("parse PDB: {error}"))?;
+    let mut index: Index = wanted.iter().map(|name| (name.as_bytes(), None)).collect();
+    let mut remaining = index.len();
     let address_map = pdb.address_map().map_err(|error| error.to_string())?;
     let table = pdb.global_symbols().map_err(|error| error.to_string())?;
     let mut symbols = table.iter();
@@ -156,12 +212,18 @@ fn resolve_pdb_symbol(bytes: &[u8], wanted: &str) -> Result<usize, String> {
             SymbolData::Data(data) => (data.offset, data.name),
             _ => continue,
         };
-        if name.as_bytes() == wanted.as_bytes() {
-            let rva = offset
-                .to_rva(&address_map)
-                .ok_or_else(|| format!("symbol {wanted} has no image RVA"))?;
-            return Ok(rva.0 as usize);
+        if let Some(slot @ None) = index.get_mut(name.as_bytes()) {
+            *slot = Some(
+                offset
+                    .to_rva(&address_map)
+                    .map(|rva| rva.0 as usize)
+                    .ok_or("missing image RVA"),
+            );
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
         }
     }
-    Err(format!("symbol {wanted} is absent from PDB"))
+    Ok(index)
 }

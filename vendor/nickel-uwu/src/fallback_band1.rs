@@ -6,8 +6,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use libloading::Library;
 
-const CREATE_WINDOW_IN_BAND_IAT: &str = "__imp_CreateWindowInBand";
-const CREATE_WINDOW_IN_BAND_DELAY_THUNK: &str = "__imp_load_CreateWindowInBand";
 const IMMERSIVE_BACKGROUND_BAND: u32 = 12;
 const DESKTOP_BAND: u32 = 1;
 const PAGE_READWRITE: u32 = 4;
@@ -114,13 +112,9 @@ impl FallbackBandRedirect {
                 .map_err(|error| format!("resolve-CreateWindowInBand: {error}"))?
                 as usize
         };
-        let slot = crate::symbols::address("twinui.pcshell.dll", CREATE_WINDOW_IN_BAND_IAT)?
-            as *mut usize;
+        let slot = crate::symbols::BAND_IMPORT.address()? as *mut usize;
         let current = unsafe { slot.read_volatile() };
-        let delay_thunk = crate::symbols::address(
-            "twinui.pcshell.dll",
-            CREATE_WINDOW_IN_BAND_DELAY_THUNK,
-        )?;
+        let delay_thunk = crate::symbols::BAND_DELAY.address()?;
         if current != original && current != delay_thunk {
             return Err(format!(
                 "IAT target differs from user32 export and delay thunk: current={current:#x} export={original:#x} thunk={delay_thunk:#x}"

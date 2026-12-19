@@ -2,6 +2,7 @@
 //! Only Windows registrations supply launch requests. Never synthesize an
 //! interactive launch when the packaged startup contract is unavailable.
 mod classic;
+mod logon;
 mod packaged;
 
 use std::collections::HashSet;
@@ -32,14 +33,20 @@ fn active() -> bool {
 }
 
 fn run_batch() {
-    let items = classic::collect();
-    if !active() {
+    if !active() || logon::safe_mode() {
+        return;
+    }
+    let policy = logon::RunPolicy::read();
+    let items = classic::collect(&policy);
+    // Do not consume this logon while inspecting registrations. A replacement
+    // supervisor can still take over if discovery is interrupted.
+    if !active() || !logon::claim_startup() {
         return;
     }
 
     // Only a bare, family-specific alias can collide. Do not infer the owner
     // of a global WindowsApps alias from its filename, or discard arguments.
-    let root = alias_directory();
+    let root = policy.user.then(alias_directory).flatten();
     let (aliases, ordinary): (Vec<_>, Vec<_>) = items
         .into_iter()
         .partition(|item| root.as_deref().is_some_and(|dir| item.is_bare_alias(dir)));
@@ -50,10 +57,11 @@ fn run_batch() {
     });
     // Never join the MTA from either classic worker. A synchronous Activate
     // can stall indefinitely, even after other tasks have been accepted.
-    if thread::Builder::new()
-        .name("lotus-packaged-startup".into())
-        .spawn(move || packaged::run(claims))
-        .is_err()
+    if policy.user
+        && thread::Builder::new()
+            .name("lotus-packaged-startup".into())
+            .spawn(move || packaged::run(claims))
+            .is_err()
     {
         record_diagnostic(packaged::LOG, "worker unavailable");
     }

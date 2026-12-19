@@ -38,6 +38,7 @@ const CLASS: PCWSTR = w!("Lotus.DesktopHost");
 const RESPONSIVE_DOCK: PCWSTR = w!("Lotus.Standalone.ResponsiveDock");
 const READY: PCWSTR = w!("Lotus.Standalone.Ready");
 const RESTART: u32 = WM_APP + 52;
+const FIRST_FRAME: u32 = WM_APP + 60;
 
 /// The folder predates daily sign-in. Keep the live profile and its launch
 /// permission together across upgrades, including upgrades from the trial.
@@ -447,6 +448,15 @@ pub fn ending_session() -> bool {
 pub fn ready(window: WindowHandle) -> Result<(), NativeError> {
     let marker = HANDLE(std::ptr::without_provenance_mut(1));
     unsafe { SetPropW(window.raw(), READY, Some(marker))? };
+
+    // Wake the supervisor now instead of waiting for the next one-second
+    // health check. This is only a hint. The parent verifies the marker and
+    // pumps a responsiveness check even when a message arrives first.
+    if let Some(parent) = Supervisor::inherited().and_then(|host| host.window()) {
+        let pid = WPARAM(std::process::id() as usize);
+        // SAFETY: Only scalar data is posted to the verified supervisor.
+        let _ = unsafe { PostMessageW(Some(parent), FIRST_FRAME, pid, LPARAM(0)) };
+    }
     Ok(())
 }
 

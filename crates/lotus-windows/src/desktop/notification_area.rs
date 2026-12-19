@@ -1,5 +1,6 @@
 //! Desktop-local compatibility endpoint for applications using `Shell_NotifyIcon`.
 mod minimize;
+mod readiness;
 mod registry;
 mod taskbar;
 mod wire;
@@ -12,14 +13,12 @@ use lotus_ui::icon::RasterIcon;
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromWindow};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::System::StationsAndDesktops::{EnumDesktopWindows, GetThreadDesktop};
-use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetPropW, GetWindowLongPtrW,
-    GetWindowThreadProcessId, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-    RemovePropW, SPI_SETLOGICALDPIOVERRIDE, SPI_SETWORKAREA, SetPropW, SetWindowLongPtrW,
-    UnregisterClassW, WM_APP, WM_CLOSE, WM_COPYDATA, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_NCCREATE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    RegisterClassW, RemovePropW, SPI_SETLOGICALDPIOVERRIDE, SPI_SETWORKAREA, SetPropW,
+    SetWindowLongPtrW, UnregisterClassW, WM_CLOSE, WM_COPYDATA, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_NCCREATE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -32,7 +31,8 @@ use crate::platform::windows::native_window::{
 use crate::window::SignedPoint;
 
 pub struct NotificationArea {
-    // Drop in order: task-list ownership, receiver HWND, then its window class.
+    // Withdraw readiness before releasing the task list, HWND and class.
+    registration: readiness::Registration,
     _minimize: Option<minimize::Lease>,
     window: NativeWindow<Receiver>,
     _class: ReceiverClass,
@@ -45,8 +45,6 @@ impl Drop for ReceiverClass {
         let _ = unsafe { UnregisterClassW(w!("Shell_TrayWnd"), Some(self.0)) };
     }
 }
-
-const ANNOUNCE: u32 = WM_APP + 1;
 
 // Shell32 checks the tray's monitor before painting the desktop. The receiver
 // itself is a zero-size window, so use the dock's actual display.
@@ -63,7 +61,6 @@ fn publish_monitor(receiver: HWND, dock: HWND) {
 
 #[derive(Default)]
 struct Receiver {
-    announced: Cell<bool>,
     run_registered: Cell<bool>,
     registry: RefCell<Registry>,
     buttons: RefCell<minimize::Targets>,
@@ -108,16 +105,15 @@ impl NotificationArea {
                 Box::default(),
             )
         }?;
+        window.state().tasks.borrow_mut().preferences(window.hwnd());
         if super::host::Supervisor::inherited().is_some_and(|host| host.active_sign_in()) {
             window
                 .state()
                 .run_registered
                 .set(super::run::register(window.hwnd()));
         }
-        // Clients can synchronously re-add icons from TaskbarCreated. Wait for
-        // the message pump instead of making them wait on dock initialization.
-        unsafe { PostMessageW(Some(window.hwnd()), ANNOUNCE, WPARAM(0), LPARAM(0)) }?;
         Ok(Self {
+            registration: readiness::Registration::default(),
             _minimize: minimize::Lease::acquire(window.hwnd()),
             window,
             _class: registered,
@@ -134,11 +130,12 @@ impl NotificationArea {
             lotus_dock::scene::PixelRect,
         )>,
     ) {
-        publish_monitor(self.window.hwnd(), dock.raw());
+        let tray = self.window.hwnd();
+        publish_monitor(tray, dock.raw());
         let state = self.window.state();
-        let mut targets = state.buttons.borrow_mut();
-        if targets.update(dock, revision, slots) {
-            state.tasks.borrow_mut().sync(self.window.hwnd(), windows);
+        let changed = state.buttons.borrow_mut().update(dock, revision, slots);
+        if let Some(message) = self.registration.synchronize(tray, changed) {
+            state.tasks.borrow_mut().sync(tray, message, windows);
         }
     }
 
@@ -191,6 +188,10 @@ impl NotificationArea {
 fn on_current_desktop(owner: HWND) -> bool {
     // A thread in another process may not expose its desktop handle. Look up
     // the root in this desktop's own enumeration instead.
+    use windows::Win32::System::StationsAndDesktops::{
+        EnumDesktopWindows, GetThreadDesktop,
+    };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowExW, GA_ROOT, GetAncestor, HWND_MESSAGE,
     };
@@ -231,37 +232,6 @@ fn on_current_desktop(owner: HWND) -> bool {
         previous = Some(window);
     }
     false
-}
-
-// Re-register running apps after a dock restart. Stay on this desktop.
-fn announce_receiver() {
-    unsafe extern "system" fn announce(hwnd: HWND, message: LPARAM) -> windows::core::BOOL {
-        let mut process = 0;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut process)) };
-        if process != unsafe { GetCurrentProcessId() } {
-            let _ = unsafe {
-                PostMessageW(
-                    Some(hwnd),
-                    u32::try_from(message.0).unwrap_or_default(),
-                    WPARAM(0),
-                    LPARAM(0),
-                )
-            };
-        }
-        windows::core::BOOL(1)
-    }
-    let message = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-    if message != 0
-        && let Ok(desktop) = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
-    {
-        let _ = unsafe {
-            EnumDesktopWindows(
-                Some(desktop),
-                Some(announce),
-                LPARAM((message as usize).cast_signed()),
-            )
-        };
-    }
 }
 
 unsafe extern "system" fn receive(
@@ -305,14 +275,6 @@ unsafe extern "system" fn receive(
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         }
         WM_CLOSE => return LRESULT(0),
-        ANNOUNCE => {
-            // This is a public HWND. A repeated post must never trigger another
-            // desktop-wide request for registrations.
-            if receiver().is_some_and(|state| !state.announced.replace(true)) {
-                announce_receiver();
-            }
-            return LRESULT(0);
-        }
         WM_SETTINGCHANGE
             if w.0 != SPI_SETWORKAREA.0 as usize
                 && w.0 != SPI_SETLOGICALDPIOVERRIDE.0 as usize =>

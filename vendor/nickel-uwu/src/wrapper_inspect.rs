@@ -108,23 +108,10 @@ pub fn find_wrapper(frame: usize) -> Result<Wrapper, Box<dyn std::error::Error>>
     }
     let module_base =
         twinui_base.ok_or("twinui.pcshell.dll is not loaded in shell process")?;
-    let dispatcher_vtable = module_base
-        + crate::symbols::rva("twinui.pcshell.dll", "??_7UwpWindowEventDispatcher@@6B@")?;
-    let expected_second_vtable = module_base
-        + crate::symbols::rva(
-            "twinui.pcshell.dll",
-            "??_7UwpWindowEventDispatcher@@6BIWeakReferenceSource@@@",
-        )?;
-    let expected_collection_vtable = module_base
-        + crate::symbols::rva(
-            "twinui.pcshell.dll",
-            "??_7UwpWindowEventDispatcher@@6BINtUserViewWrapperCollection@@@",
-        )?;
-    let expected_wrapper_vtable = module_base
-        + crate::symbols::rva(
-            "twinui.pcshell.dll",
-            "??_7UwpWindowWrapper@@6B?$ChainInterfaces@UIUwpWindowWrapperInternal@@UIWindowWrapper@ViewManagerInterop@Shell@Internal@Windows@@VNil@Details@WRL@Microsoft@@V789Microsoft@@V789Microsoft@@V789Microsoft@@V789Microsoft@@V789Microsoft@@V789Microsoft@@V789Microsoft@@@WRL@Microsoft@@@",
-        )?;
+    let dispatcher_vtable = module_base + crate::symbols::DISPATCHER.rva()?;
+    let expected_second_vtable = module_base + crate::symbols::WEAK_DISPATCHER.rva()?;
+    let expected_collection_vtable = module_base + crate::symbols::COLLECTION.rva()?;
+    let expected_wrapper_vtable = module_base + crate::symbols::WRAPPER.rva()?;
     println!("phase=inspect-host pid={host_pid} twinui={module_base:#x} frame={frame:#x}");
 
     // Validate cached ownership on every use. Shell restarts and dispatcher

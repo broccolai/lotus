@@ -332,10 +332,7 @@ impl ViewEventTrace {
         let register: Register = unsafe { std::mem::transmute(vtable.add(6).read()) };
         let module = unsafe { GetModuleHandleW(w!("twinui.pcshell.dll")) }
             .map_err(|error| format!("find twinui.pcshell.dll: {error}"))?;
-        let expected_frame_method = crate::symbols::address(
-            "twinui.pcshell.dll",
-            "?GetFrameHwnd@UwpWindowWrapperBase@@UEAAPEAUHWND__@@XZ",
-        )?;
+        let expected_frame_method = crate::symbols::GET_FRAME_HWND.address()?;
         let callback = Box::into_raw(Box::new(Callback {
             vtable: &CALLBACK_VTABLE,
             references: AtomicU32::new(1),

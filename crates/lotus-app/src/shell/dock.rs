@@ -92,6 +92,34 @@ impl Dock {
         host::close_dock(self.id());
     }
 
+    // A window message is public. A stale or repeated hint cannot consume
+    // a failure allowance, advance the healthy count or revive a stopping dock.
+    pub(super) fn first_frame(&mut self, pid: u32) -> bool {
+        if pid != self.id()
+            || !matches!(self.phase, Phase::Starting)
+            || host::another_desktop(pid)
+            || !host::responsive(pid)
+        {
+            return false;
+        }
+        self.confirm_ready();
+        true
+    }
+
+    fn confirm_ready(&mut self) {
+        // A failed property publication is retried independently of first frame.
+        if !matches!(self.phase, Phase::Ready { published: true }) {
+            let result = host::confirm_dock_ready(self.id());
+            self.phase = Phase::Ready {
+                published: result.is_ok(),
+            };
+            if let Err(error) = result {
+                record_error("shell.dock_readiness", &error);
+            }
+        }
+        self.misses = 0;
+    }
+
     pub(super) fn poll(&mut self) -> Result<Poll> {
         let exited = self.child.try_wait()?;
         if let Phase::Stopping(since, next) = self.phase {
@@ -134,17 +162,7 @@ impl Dock {
             return Ok(Poll::Failed);
         }
 
-        // A failed property publication is retried independently of first frame.
-        if !matches!(self.phase, Phase::Ready { published: true }) {
-            let result = host::confirm_dock_ready(self.id());
-            self.phase = Phase::Ready {
-                published: result.is_ok(),
-            };
-            if let Err(error) = result {
-                record_error("shell.dock_readiness", &error);
-            }
-        }
-        self.misses = 0;
+        self.confirm_ready();
         self.healthy = self.healthy.saturating_add(1);
         Ok(Poll::Responsive {
             stable: self.healthy >= STABLE_PROBES,

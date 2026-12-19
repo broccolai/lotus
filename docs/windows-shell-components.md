@@ -19,8 +19,24 @@ These checks used Windows 11 Enterprise LTSC 26100.8875 on 18 December 2026. Eac
 | Fullscreen | The foreground test form left the dock exposed when normal and maximized. At 1280 by 800, the maximized work area ended at y=736. Borderless fullscreen covered the dock and owned its center hit point. Restore returned that point to Lotus. | One virtual display. Mixed-DPI and stacked displays still need physical checks. |
 | App switching | With the Lotus switcher disabled, holding Alt and tapping Tab displayed the Windows thumbnail switcher. Releasing Alt switched focus from B to A, then back to B on repeat. Ctrl+Alt+Tab and Enter selected A again. | A simultaneous synthetic key release left the picker visible. Win+Tab changed focus without showing Task View. Win+M did not visibly minimize the fixtures. |
 | Notifications | The initial control reported Enabled but showed no banner. A [later guest experiment](explorer-parity.md#notification-comparison-18-december) observed ShellExperienceHost startup and a timeout after session completion. | No visible banner or user callback in Lotus. Earlier Explorer controls displayed the same fixture and accepted a click and dismissal. Cleanup callbacks do not count. |
-| Input UI | A separate guest allowed the default controller list without excluding the touch keyboard experience. Startup succeeded, but neither Win+V nor Win+period showed a panel. | No evidence that a given component initialized successfully just because startup completed. The daily exclusion stays in place. |
+| Input UI | A separate guest allowed the default controller list without excluding the touch keyboard experience. Startup succeeded, but neither Win+V nor Win+period showed a panel. | No evidence that a given component initialized successfully just because startup completed. The revised host leaves selection to Windows. See the later input experiment below. |
 | Other shortcuts | Win+N, Win+Alt+D, Win+X and Win+R produced no visible panel. Shell.FileRun, the Run shortcut and the Run namespace item also returned without showing a dialog. | Keep clock settings available. Successful dispatch alone is insufficient. |
+
+### Input panel investigation, 19 December
+
+Explorer 26100.8875 uses the same shell service for clipboard history and
+emoji at RVAs 0xdd5d0 and 0xdd869. In an isolated guest, routing both
+requests coincided with two desktop process exits while the dock stayed up.
+The event pointed to a general failure path in twinui.pcshell. It did not
+identify the cause. Keep these bindings out of the sign-in build.
+Clipboard history, ordinary image transfer and screenshot activation
+require separate checks.
+
+The embedded host now uses the original builder's Create method and the
+controller's Start method, checking both addresses against matching symbols.
+Windows chooses components without a Lotus exclusion list. This removes
+the behavior-table replacement. The separate Application Manager adaptation
+remains. A real sign-in with this revision is pending.
 
 For future comparisons, measure dock targets from the current right edge after other windows have settled. Verify the window under the pointer belongs to the test dock. Compare the actual panel against a direct activation and confirm the same supervisor and dock survived the entire action.
 
@@ -251,7 +267,7 @@ The trial is consumed once. A later ordinary login does not inherit the six. If 
 
 ### Clipboard boundary
 
-The **Clipboard User Service** (`cbdhsvc`) was running. Microsoft describes [per-user services](https://learn.microsoft.com/en-us/windows/application-management/per-user-services-in-windows) for clipboard history and sync, screen capture and push notifications separately. The PC shell symbols include `TouchKeyboardExperienceManager::ShowClipboardView` and `UpdateClipboardHistoryAvailability` (94). That UI is excluded here. No identified table entry is a standalone basic clipboard service. Win+V availability and sync remain unverified.
+The **Clipboard User Service** (`cbdhsvc`) was running. Microsoft describes [per-user services](https://learn.microsoft.com/en-us/windows/application-management/per-user-services-in-windows) for clipboard history and sync, screen capture and push notifications separately. The PC shell symbols include `TouchKeyboardExperienceManager::ShowClipboardView` and `UpdateClipboardHistoryAvailability` (94). The early limited controller omitted this UI. No identified table entry is a standalone basic clipboard service. Win+V availability and sync remain unverified.
 
 The separate sign-in investigation reported saved images, enumerated **CF_DIB** and **CF_DIBV5**, absent **CF_BITMAP**, and false WPF and WinForms `ContainsImage` results. This inventory did not access the clipboard. Windows documents [on-demand bitmap conversion](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats) from DIB formats. Enumeration alone cannot establish successful rendering or explain the failure. Distinguish producer data, conversion and destination acceptance before attributing this to a missing shell class.
 
@@ -425,7 +441,7 @@ Only **Live** and **Private** describe active trial objects. The regular standal
 | 82 | CKeyboardOcclusionMitigation <br>`b50649d6-d2fb-462f-97f0-60b664a47703` | Hold | Mitigates keyboard occlusion so the active field stays visible. |
 | 88 | PenSignalManager <br>`1d78abf5-19b5-4290-a7e3-620748b8307e` | Hold | Receives pen signals to trigger supported stylus actions. |
 | 90 | Touchpad Gesture Provider <br>`3e6147c9-902b-48ba-b1b8-5b1ffd874fb2` | Hold | Supplies touchpad gestures for navigation. Check for duplicate switch actions. |
-| 94 | TouchKeyboardExperienceManager <br>`f580a09b-ea6e-4d83-9a03-add6cb756ab3` | Hold | Hosts touch keyboard experiences including clipboard view and history availability. No proof of basic paste responsibility. |
+| 94 | TouchKeyboardExperienceManager <br>`f580a09b-ea6e-4d83-9a03-add6cb756ab3` | Hold | Hosts touch keyboard experiences including clipboard history. Direct activation remains disabled in Lotus. No proof of basic paste responsibility. |
 | 95 | AccessibilityExperienceManager <br>`d69df9c0-ded9-4290-958f-93e82ea6a146` | Hold | Coordinates accessibility experiences for assistive UI. Verify required shortcuts independently. |
 | 96 | ModalWindowExperienceManager <br>`3279762a-c6c8-4274-a2fb-fd390daeb7e7` | Hold | Coordinates modal windows so prompts can retain attention and focus. |
 | 99 | DialogManager <br>`ae6c819b-3a9b-4261-b4e5-14285ec46705` | Hold | Manages shell dialogs so users can respond to prompts. |

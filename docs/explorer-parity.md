@@ -40,10 +40,24 @@ The following RVAs are lookup aids for this build only.
   rendering. Identify a requesting client before implementing a service.
 * **Readiness.** CTray::_StartNotifyApiSurfaceReadyHelper (0x36180)
   broadcasts TaskbarCreated and calls _SignalNamedEventOnce (0x367ac)
-  for Local\TaskbarCreated. Lotus [announces its receiver](../crates/lotus-windows/src/desktop/notification_area.rs)
-  on the current desktop. The named event could not be opened in the sampled
-  session. A limited literal search found no second consumer of that exact
-  name. This does not exclude dynamically constructed names or other clients.
+  for Local\TaskbarCreated. The helper creates a signalled manual-reset
+  event and also signals an existing event. Lotus
+  [publishes the receiver](../crates/lotus-windows/src/desktop/notification_area/readiness.rs)
+  during the first button layout. The desktop broadcast lets running clients
+  register their icons again. Only a supervised sign-in advertises the named
+  event, retaining its handle for the tray lifetime. Each app separately gets
+  TaskbarButtonCreated when its tracked window joins the button list.
+* **Startup apps.** RunStartupAppsThreadProc (0x835f0) checks Safe Mode
+  (0x8360c), Run processing (0x6b2a0) and per-logon state (0xd424).
+  ProcessPackagedStartupTasks at 0x1e092 tests REST_NOCURRENTUSERRUN.
+  _ProcessRun6432 at 0xd7be tests REST_NOLOCALMACHINERUN. See Microsoft's
+  [shell restriction definitions](https://learn.microsoft.com/en-us/windows/desktop/api/shlobj_core/ne-shlobj_core-restrictions).
+  Lotus checks these before dispatch and leaves Startup folder approvals
+  independent. Explorer also has conditional idle and startup delay paths.
+  Lotus starts its workers after a responsive dock without adding a fixed wait.
+  The [logon guard](../crates/lotus-windows/src/desktop/host/startup/logon.rs)
+  reserves the batch after discovery and before dispatch. It never touches
+  Explorer's own markers.
 * **Application taskbar requests.** The local TaskbarList COM registration
   points to ExplorerFrame.dll. On this build TaskbarList::_HwndGetTaskbarList
   (0x8974c) finds Shell_TrayWnd and reads its TaskbandHWND property.
