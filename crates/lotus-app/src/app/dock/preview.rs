@@ -62,7 +62,12 @@ fn render(
             ..MediaSnapshot::default()
         },
         session.id(),
-        DockIcon::Embedded(EmbeddedIcon::FluentMusic),
+        // Van Gogh, Wheat Field with Cypresses (1889), The Met, public domain.
+        // https://www.metmuseum.org/art/collection/search/436535
+        DockIcon::Raster(lotus_assets::decode_media_artwork(
+            "daybreak",
+            include_bytes!("daybreak.jpg"),
+        )?),
         settings.show_media_metadata,
     );
 
@@ -113,7 +118,7 @@ fn sample_apps(size: u32) -> Vec<SceneDockItem> {
     [
         ("explorer.exe", EmbeddedIcon::FluentOpen),
         ("System32/notepad.exe", EmbeddedIcon::FluentSettings),
-        ("System32/calc.exe", EmbeddedIcon::FluentCalculator),
+        ("System32/Taskmgr.exe", EmbeddedIcon::FluentDesktop),
     ]
     .into_iter()
     .enumerate()

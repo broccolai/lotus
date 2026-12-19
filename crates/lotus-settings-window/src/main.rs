@@ -69,6 +69,7 @@ enum Message {
     Revert,
     Support(support::Event),
     Setup(setup::Event),
+    Wallpaper(Option<setup::Wallpaper>),
     Opened(window::Id),
     Backdrop(bool),
     Drag,
@@ -194,6 +195,11 @@ struct Settings {
 impl Settings {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Wallpaper(wallpaper) => {
+                if let Some(setup) = &mut self.setup {
+                    setup.wallpaper(wallpaper);
+                }
+            }
             Message::FromDock(reply) => return self.receive(reply),
             Message::SendFailed => return self.receive(None),
             Message::Opened(id) => {
@@ -385,6 +391,12 @@ impl Settings {
                 self.support = support::State::new(desktop_mode);
                 self.setup = setup.map(setup::FirstRun::new);
                 self.notice = None;
+                if self.setup.is_some() {
+                    return Task::perform(
+                        async { setup::Wallpaper::load() },
+                        Message::Wallpaper,
+                    );
+                }
             }
             Some(Reply::Applied(settings)) => {
                 self.refresh_update_channel(&settings);

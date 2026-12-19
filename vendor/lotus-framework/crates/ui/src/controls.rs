@@ -643,25 +643,44 @@ pub(crate) fn segments<'a, M: Clone + 'a>(
     choices: impl IntoIterator<Item = Segment<M>>,
     height: ActionHeight,
 ) -> Element<'a, M> {
-    segment_group(choices, height, Track::Choices)
+    text_segments(choices, height, Track::Choices)
 }
 
 pub(crate) fn page_tabs<'a, M: Clone + 'a>(
     choices: impl IntoIterator<Item = Segment<M>>,
 ) -> Element<'a, M> {
-    segment_group(choices, ActionHeight::Regular, Track::Pages)
+    text_segments(choices, ActionHeight::Regular, Track::Pages)
+}
+
+fn text_segments<'a, M: Clone + 'a>(
+    choices: impl IntoIterator<Item = Segment<M>>,
+    height: ActionHeight,
+    track: Track,
+) -> Element<'a, M> {
+    let items = choices.into_iter().map(|choice| (choice, None));
+    segment_group(items, height, track)
+}
+
+/// Compact illustrated choices. The segment label becomes a delayed hover hint.
+pub fn graphic_segments<'a, M: Clone + 'a>(
+    choices: impl IntoIterator<Item = (Segment<M>, Element<'a, M>)>,
+) -> Element<'a, M> {
+    let items = choices
+        .into_iter()
+        .map(|(choice, icon)| (choice, Some(icon)));
+    segment_group(items, ActionHeight::Compact, Track::Choices)
 }
 
 fn segment_group<'a, M: Clone + 'a>(
-    choices: impl IntoIterator<Item = Segment<M>>,
+    choices: impl IntoIterator<Item = (Segment<M>, Option<Element<'a, M>>)>,
     height: ActionHeight,
     track: Track,
 ) -> Element<'a, M> {
     let mut count = 0;
     let mut actions = Vec::new();
     let mut selected = None;
-    let buttons =
-        layout::choices(choices.into_iter().enumerate().map(|(index, choice)| {
+    let buttons = layout::choices(choices.into_iter().enumerate().map(
+        |(index, (choice, content))| {
             count += 1;
             if let Some(action) = &choice.action {
                 if choice.selected {
@@ -669,10 +688,27 @@ fn segment_group<'a, M: Clone + 'a>(
                 }
                 actions.push((index, action.clone()));
             }
-            segment_button(choice.label, choice.selected, height, track)
-                .on_press_maybe(choice.action)
+            let make = |label| {
+                segment_button(label, choice.selected, height, track)
+                    .on_press_maybe(choice.action)
+            };
+            if let Some(graphic) = content {
+                surfaces::action_hint(
+                    make(graphic),
+                    choice.label,
+                    tooltip::Position::Bottom,
+                )
+            } else {
+                make(typography::compact_label(
+                    choice.label,
+                    TextRole::Body.metrics().0,
+                    height.dips(),
+                    iced::alignment::Horizontal::Center,
+                ))
                 .into()
-        }));
+            }
+        },
+    ));
     let (Some(first), Some(last)) = (actions.first(), actions.last()) else {
         return buttons;
     };
@@ -700,18 +736,12 @@ fn segment_group<'a, M: Clone + 'a>(
 }
 
 fn segment_button<'a, M: Clone + 'a>(
-    label: impl Into<String>,
+    label: Element<'a, M>,
     selected: bool,
     height: ActionHeight,
     track: Track,
 ) -> button::Button<'a, M> {
     let height = height.dips();
-    let label = typography::compact_label(
-        label,
-        TextRole::Body.metrics().0,
-        height,
-        iced::alignment::Horizontal::Center,
-    );
     button(label)
         .width(Fill)
         .height(height)

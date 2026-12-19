@@ -1,5 +1,4 @@
 mod preview;
-
 use iced::widget::{Space, column, container, row};
 use iced::{Center, Element, Fill, Font, font};
 use lotus_framework_ui::controls::{ActionWidth, Button, Segment};
@@ -7,6 +6,7 @@ use lotus_framework_ui::{layout, theme, ui};
 use lotus_settings_protocol::{
     DockPart, DockZone, SetupAction, SetupOptions, SetupOutcome,
 };
+pub(super) use preview::Wallpaper;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Event {
@@ -59,6 +59,10 @@ impl FirstRun {
         None
     }
 
+    pub(super) fn wallpaper(&mut self, wallpaper: Option<Wallpaper>) {
+        self.samples.wallpaper = wallpaper;
+    }
+
     pub(super) fn preview(&mut self, sample: &lotus_settings_protocol::DockPreview) {
         self.samples.insert(sample);
     }
@@ -91,35 +95,38 @@ impl FirstRun {
         .align_y(Center);
         let align = |part: DockPart, label: &'static str| {
             let media = part == DockPart::Media;
+            let enabled = !media || value.show_media_controls;
             let mut segments = Vec::with_capacity(4);
             if media {
-                segments.push(Segment::new(
-                    "off",
-                    !value.show_media_controls,
-                    (!pending && value.show_media_controls).then_some(Event::Media),
+                segments.push((
+                    Segment::new(
+                        "hide media controls",
+                        !enabled,
+                        (!pending && enabled).then_some(Event::Media),
+                    ),
+                    container(theme::body("off")).center(Fill).into(),
                 ));
             }
-            segments.extend(
-                DockZone::ALL
-                    .into_iter()
-                    .zip(["left", "centre", "right"])
-                    .map(|(zone, name)| {
-                        Segment::new(
-                            name,
-                            (!media || value.show_media_controls)
-                                && part.zone(value) == zone,
-                            (!pending).then_some(Event::Align(part, zone)),
-                        )
-                    }),
-            );
+            for (zone, name) in DockZone::ALL.into_iter().zip(["left", "centre", "right"]) {
+                let selected = enabled && part.zone(value) == zone;
+                segments.push((
+                    Segment::new(
+                        name,
+                        selected,
+                        (!pending).then_some(Event::Align(part, zone)),
+                    ),
+                    placement(zone, selected),
+                ));
+            }
             container(
                 row![
                     theme::body(label).width(Fill),
-                    container(ui::menu_segments(segments)).width(if media {
-                        288
-                    } else {
-                        216
-                    })
+                    container(lotus_framework_ui::controls::graphic_segments(segments))
+                        .width(if media {
+                            204
+                        } else {
+                            152
+                        })
                 ]
                 .align_y(Center),
             )
@@ -171,4 +178,35 @@ impl FirstRun {
             .height(Fill)
             .into()
     }
+}
+
+fn placement(zone: DockZone, selected: bool) -> Element<'static, Event> {
+    use iced::alignment::Horizontal;
+    let align = match zone {
+        DockZone::Left => Horizontal::Left,
+        DockZone::Center => Horizontal::Center,
+        DockZone::Right => Horizontal::Right,
+    };
+    let line = |width| {
+        container(Space::new())
+            .width(width)
+            .height(2)
+            .style(move |theme: &iced::Theme| {
+                let color = if selected {
+                    theme.palette().primary
+                } else {
+                    theme.palette().text.scale_alpha(0.72)
+                };
+                container::Style::default()
+                    .background(color)
+                    .border(iced::border::rounded(1))
+            })
+    };
+    container(
+        column![line(16), line(10), line(16), line(10)]
+            .align_x(align)
+            .spacing(2),
+    )
+    .center(Fill)
+    .into()
 }

@@ -16,6 +16,88 @@ use super::Event;
 #[derive(Default)]
 pub(super) struct Samples {
     strips: [Option<Strip>; 8],
+    pub(super) wallpaper: Option<Wallpaper>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Wallpaper {
+    full: image::Handle,
+    halves: [image::Handle; 2],
+    glass: std::sync::Arc<::image::RgbaImage>,
+}
+
+impl Wallpaper {
+    pub(crate) fn load() -> Option<Self> {
+        // Read only the local Windows wallpaper cache, never the desktop or its windows.
+        let path = std::path::PathBuf::from(std::env::var_os("APPDATA")?)
+            .join("Microsoft/Windows/Themes/TranscodedWallpaper");
+        if !path.is_absolute() || path.to_str()?.starts_with(r"\\") {
+            return None;
+        }
+        let reader = ::image::ImageReader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?;
+        let wallpaper = reader.decode().ok()?;
+        // Crop before resampling so panoramic files cannot expand the intermediate.
+        let (width, height) = (wallpaper.width(), wallpaper.height());
+        let crop_width = width.min(height.saturating_mul(32) / 7).max(1);
+        let crop_height = height.min(width.saturating_mul(7) / 32).max(1);
+        let wallpaper = wallpaper.crop_imm(
+            (width - crop_width) / 2,
+            (height - crop_height) / 2,
+            crop_width,
+            crop_height,
+        );
+        let pixels = wallpaper
+            .resize_exact(1280, 280, ::image::imageops::FilterType::Triangle)
+            .into_rgba8();
+        let glass = ::image::imageops::thumbnail(&pixels, 160, 35);
+        let handle = |mut part: ::image::RgbaImage| {
+            // The software renderer ignores image clip radii. Round all three
+            // cached panels at 2x so display changes need no additional work.
+            let (width, height) = part.dimensions();
+            for y in 0_u8..20 {
+                for x in 0_u8..20 {
+                    let distance = (19.5 - f32::from(x)).hypot(19.5 - f32::from(y));
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let alpha = ((20.5 - distance).clamp(0.0, 1.0) * 255.0) as u8;
+                    let (x, y) = (u32::from(x), u32::from(y));
+                    for col in [x, width - 1 - x] {
+                        for row in [y, height - 1 - y] {
+                            part.get_pixel_mut(col, row)[3] = alpha;
+                        }
+                    }
+                }
+            }
+            image::Handle::from_rgba(part.width(), part.height(), part.into_raw())
+        };
+        let halves = [0, 652].map(|x| {
+            handle(::image::imageops::crop_imm(&pixels, x, 0, 628, 280).to_image())
+        });
+        Some(Self {
+            full: handle(pixels),
+            halves,
+            glass: std::sync::Arc::new(::image::imageops::blur(&glass, 4.0)),
+        })
+    }
+
+    fn view(&self, pair: bool) -> Element<'static, Event> {
+        let panel = |handle: &image::Handle| {
+            image(handle.clone())
+                .width(Fill)
+                .height(Fill)
+                .content_fit(ContentFit::Fill)
+        };
+        if pair {
+            row![panel(&self.halves[0]), panel(&self.halves[1])]
+                .spacing(12)
+                .height(Fill)
+                .into()
+        } else {
+            panel(&self.full).into()
+        }
+    }
 }
 
 struct Strip {
@@ -90,16 +172,17 @@ impl Samples {
         if value.show_on_all_monitors {
             screens = screens.push(screen(true));
         }
-        stack![
-            svg(sky.clone())
-                .content_fit(ContentFit::Fill)
-                .width(Fill)
-                .height(Fill),
-            screens,
-        ]
-        .height(140)
-        .width(Fill)
-        .into()
+        let backdrop = self.wallpaper.as_ref().map_or_else(
+            || {
+                svg(sky.clone())
+                    .content_fit(ContentFit::Fill)
+                    .width(Fill)
+                    .height(Fill)
+                    .into()
+            },
+            |wallpaper| wallpaper.view(value.show_on_all_monitors),
+        );
+        stack![backdrop, screens].height(140).width(Fill).into()
     }
 }
 
@@ -184,21 +267,29 @@ impl Desktop<'_> {
     // under each strip before drawing its real tint, glyphs and dividers.
     fn paint_strip(&self, frame: &mut Frame, rect: Rectangle, strip: &Strip) {
         static BLUR: OnceLock<Option<::image::RgbaImage>> = OnceLock::new();
-        let blur = BLUR.get_or_init(|| {
-            let tree = resvg::usvg::Tree::from_str(
-                include_str!("horizon.svg"),
-                &resvg::usvg::Options::default(),
-            )
-            .ok()?;
-            let mut sky = resvg::tiny_skia::Pixmap::new(160, 35)?;
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::from_scale(0.125, 0.125),
-                &mut sky.as_mut(),
-            );
-            let pixels = ::image::RgbaImage::from_raw(160, 35, sky.take())?;
-            Some(::image::imageops::blur(&pixels, 4.0))
-        });
+        let blur = self
+            .samples
+            .wallpaper
+            .as_ref()
+            .map(|w| w.glass.as_ref())
+            .or_else(|| {
+                BLUR.get_or_init(|| {
+                    let tree = resvg::usvg::Tree::from_str(
+                        include_str!("horizon.svg"),
+                        &resvg::usvg::Options::default(),
+                    )
+                    .ok()?;
+                    let mut sky = resvg::tiny_skia::Pixmap::new(160, 35)?;
+                    resvg::render(
+                        &tree,
+                        resvg::tiny_skia::Transform::from_scale(0.125, 0.125),
+                        &mut sky.as_mut(),
+                    );
+                    let pixels = ::image::RgbaImage::from_raw(160, 35, sky.take())?;
+                    Some(::image::imageops::blur(&pixels, 4.0))
+                })
+                .as_ref()
+            });
         if let Some(blur) = blur {
             let offset = if self.replica {
                 frame.width() + 12.0
