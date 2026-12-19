@@ -32,12 +32,14 @@ type Activities = std::collections::HashMap<
 pub(super) fn group_activity(
     source: &DockItem,
     activity: &Activities,
+    show_badges: bool,
 ) -> lotus_dock::activity::Activity {
     lotus_dock::activity::Activity::group(
         source
             .windows
             .iter()
             .filter_map(|window| activity.get(&window.key())),
+        show_badges,
     )
 }
 
@@ -60,7 +62,7 @@ pub(in crate::app) fn scene_items(
                 DockIcon::Raster(icon.clone()?),
             );
             item.set_identity(source.id.as_str());
-            item.activity = group_activity(source, activity);
+            item.activity = group_activity(source, activity, settings.show_app_badges);
             item.set_running(source.is_running() && settings.show_running_indicators);
             Some(item)
         })

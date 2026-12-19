@@ -204,7 +204,11 @@ impl DockRuntime {
         let items = self.model.items();
         let group = |index: usize| {
             items.get(index).map_or_else(Default::default, |item| {
-                projection::group_activity(item, &self.activity)
+                projection::group_activity(
+                    item,
+                    &self.activity,
+                    self.model.settings().show_app_badges,
+                )
             })
         };
         self.scene.update_activity(group);

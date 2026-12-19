@@ -12,6 +12,7 @@ pub enum TaskbarEdit {
     AllMonitors(bool),
     DesktopButton(bool),
     RunningIndicators(bool),
+    AppBadges(bool),
     Position(DockZone),
     IconSize(u32),
     ItemSpacing(u32),
@@ -30,6 +31,7 @@ impl TaskbarEdit {
             Self::AllMonitors(next) => value.show_on_all_monitors = next,
             Self::DesktopButton(next) => value.show_desktop_button = next,
             Self::RunningIndicators(next) => value.show_running_indicators = next,
+            Self::AppBadges(next) => value.show_app_badges = next,
             Self::Position(next) => value.dock_zone = next,
             Self::IconSize(next) => value.icon_size = next,
             Self::ItemSpacing(next) => value.item_spacing = next,
@@ -76,6 +78,7 @@ pub fn taskbar(value: TaskbarOptions) -> Element<'static, TaskbarEdit> {
                     value.show_running_indicators,
                     Edit::RunningIndicators,
                 ),
+                switch("App icon badges", value.show_app_badges, Edit::AppBadges),
                 dimension(
                     "Icon size",
                     value.icon_size,

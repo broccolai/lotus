@@ -6,6 +6,8 @@ Lotus can run a dock, notification area and wallpaper on a desktop without an Ex
 
 **Status.** A Windows 11 Pro sign-in on build 26200 started the standalone supervisor and dock without an Explorer desktop. That first trial exposed wallpaper, startup, tray and window placement gaps. The updated dock was exercised in the same session. A second sign-in started the revised supervisor. After removing the per-user policy, the return command ended both trial processes and Explorer registered its desktop and taskbar without a sign-out. Per-entry startup still needs verification. No Lotus installer, settings action or launcher command writes a shell policy.
 
+Use the [deployment checklist](deployment-checklist.md) before staging and again after sign-in.
+
 ## Recurring sign-in
 
 Select the stable per-user launcher with Windows custom shell policy, then run that exact launcher with --enable-sign-in from Explorer or a healthy supervised session. Each launch consumes permission before startup and restores it only after the dock responds. A failed startup leaves the next login on the Explorer recovery path. An intentional Quit returns to Windows for the session. Use --cancel to clear both recurring and one-use permission, then remove the per-user shell policy to restore ordinary Windows sign-in.

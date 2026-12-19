@@ -59,6 +59,7 @@ options!(
         show_on_all_monitors: bool,
         show_desktop_button: bool,
         show_running_indicators: bool,
+        show_app_badges: bool,
         dock_zone: DockZone,
         icon_size: u32,
         item_spacing: u32,

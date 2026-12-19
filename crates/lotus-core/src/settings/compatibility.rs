@@ -269,6 +269,7 @@ const PROPERTY_NAMES: &[&str] = &[
     "showAppDock",
     "showUnpinnedRunningApps",
     "showRunningIndicators",
+    "showAppBadges",
     "showOnAllMonitors",
     "showDesktopButton",
     "showSystemStatus",

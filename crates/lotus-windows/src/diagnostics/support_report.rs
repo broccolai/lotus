@@ -393,7 +393,7 @@ fn tracker_key(key: lotus_core::window::TrackedWindowKey) -> String {
 
 fn settings_summary(settings: &DockSettings) -> String {
     format!(
-        "update_channel={:?}\ndock_zone={:?}\nsystem_status_zone={:?}\nmedia_zone={:?}\nwindow_picker_style={:?}\nuse_acrylic={}\nshow_app_dock={}\nshow_unpinned_running_apps={}\nshow_running_indicators={}\nshow_on_all_monitors={}\nshow_desktop_button={}\nshow_system_status={}\nshow_volume_status={}\nshow_hdr_status={}\nshow_network_status={}\nshow_background_apps_status={}\nshow_date_time_status={}\nshow_date_in_status={}\nuse_24_hour_time={}\nshow_media_controls={}\nshow_media_metadata={}\nhide_when_fullscreen={}\nauto_hide_dock={}\nsearch_enabled={}\nsearch_open_with_windows_key={}\nalt_tab_enabled={}\napplication_name_overrides_count={}\napplication_icon_overrides_count={}\nhidden_executables_count={}\nitem_order_count={}\npinned_apps_count={}\nextra_fields_count={}",
+        "update_channel={:?}\ndock_zone={:?}\nsystem_status_zone={:?}\nmedia_zone={:?}\nwindow_picker_style={:?}\nuse_acrylic={}\nshow_app_dock={}\nshow_unpinned_running_apps={}\nshow_running_indicators={}\nshow_app_badges={}\nshow_on_all_monitors={}\nshow_desktop_button={}\nshow_system_status={}\nshow_volume_status={}\nshow_hdr_status={}\nshow_network_status={}\nshow_background_apps_status={}\nshow_date_time_status={}\nshow_date_in_status={}\nuse_24_hour_time={}\nshow_media_controls={}\nshow_media_metadata={}\nhide_when_fullscreen={}\nauto_hide_dock={}\nsearch_enabled={}\nsearch_open_with_windows_key={}\nalt_tab_enabled={}\napplication_name_overrides_count={}\napplication_icon_overrides_count={}\nhidden_executables_count={}\nitem_order_count={}\npinned_apps_count={}\nextra_fields_count={}",
         settings.update_channel,
         settings.dock_zone,
         settings.system_status_zone,
@@ -403,6 +403,7 @@ fn settings_summary(settings: &DockSettings) -> String {
         settings.show_app_dock,
         settings.show_unpinned_running_apps,
         settings.show_running_indicators,
+        settings.show_app_badges,
         settings.show_on_all_monitors,
         settings.show_desktop_button,
         settings.show_system_status,

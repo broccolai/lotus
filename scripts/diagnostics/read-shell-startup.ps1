@@ -1,5 +1,6 @@
 #requires -Version 5.1
 # Read-only snapshot. Marker presence does not validate sign-in permission.
+param([string] $BuildDirectory = (Join-Path $PSScriptRoot '..\..\target\release'))
 $ErrorActionPreference = 'Stop'
 $currentVersion = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
 
@@ -101,13 +102,56 @@ function Get-LastNativeOutcome {
     return 'Unknown record'
 }
 
+# Only inspect the two normal installations. Never follow an arbitrary policy
+# path to hash binaries. A match describes disk, not the loaded process image.
+function Read-InstalledBuild($launcher) {
+    $allowed = @("$env:LOCALAPPDATA\Programs\LotusShell\lotus-shell.exe",
+                 "$env:LOCALAPPDATA\Programs\Lotus\lotus-shell.exe")
+    if ($launcher -notin $allowed) { return 'Installed build = unrecognized location' }
+    $directory = Split-Path -Parent $launcher
+    if ((Get-Item -LiteralPath $directory).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        return 'Installed build = redirected directory'
+    }
+    foreach ($name in 'lotus-shell.exe', 'lotus.exe', 'lotus-settings.exe') {
+        $target = Join-Path $directory $name
+        $source = Join-Path $BuildDirectory $name
+        try {
+            $status = if (!(Test-Path -LiteralPath $target -PathType Leaf)) { 'missing installed file' }
+            elseif (!(Test-Path -LiteralPath $source -PathType Leaf)) { 'missing build file' }
+            elseif ((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint) { 'redirected file' }
+            elseif ((Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $target).Hash) { 'match' }
+            else { 'different' }
+        } catch { $status = 'unavailable' }
+        "$name on disk vs build (SHA256) = $status"
+    }
+}
+
+function Read-BadgePreferences {
+    $path = Join-Path $env:LOCALAPPDATA 'Lotus\standalone-lab\settings.json'
+    try {
+        $file = Get-Item -LiteralPath $path
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'redirected' }
+        $settings = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+        $value = $settings.showAppBadges
+        if ($value -is [bool]) { "App icon badges (saved) = $value" }
+        elseif ('showAppBadges' -notin $settings.PSObject.Properties.Name) { 'App icon badges = default (on)' }
+        else { 'App icon badges = invalid value' }
+    } catch { 'App icon badges = unavailable' }
+    try {
+        $key = Get-Item "$currentVersion\Explorer\Advanced"
+        $value = $key.GetValue('TaskbarBadges')
+        "Windows suppresses badges = $($value -is [int] -and $value -eq 0)"
+    } catch { 'Windows badge preference = unavailable' }
+}
+
 $now = Get-Date
-function Read-LatestShellEvent($log, $provider, $id) {
+"Observed at $($now.ToString('yyyy-MM-dd HH:mm:ss zzz'))"
+function Read-LatestShellEvent($log, $provider, $id, $anyShell = $false) {
     # Classic Winlogon events can be in Application despite provider metadata.
     $filter = @{ LogName = $log; Id = $id; StartTime = $now.AddHours(-24); EndTime = $now }
     try {
         $event = Get-WinEvent -FilterHashtable $filter | Where-Object {
-            $_.ProviderName -eq $provider -and $_.ToXml() -match '(?<![\w.-])lotus-shell\.exe(?![\w.-])'
+            $_.ProviderName -eq $provider -and ($anyShell -or $_.ToXml() -match '(?<![\w.-])lotus-shell\.exe(?![\w.-])')
         } | Select-Object -First 1
         if ($event) { return $event.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss zzz') }
         'none'
@@ -145,6 +189,10 @@ try {
     try { Read-ShellRegistration $machine $launcher } finally { $machine.Dispose() }
 } catch { 'Shell selection or registration unavailable' }
 "Last recurring native outcome = $(Get-LastNativeOutcome)"
+
+try { Read-InstalledBuild $launcher } catch { 'Installed build = unavailable' }
+Read-BadgePreferences
+"Winlogon 1002 (any shell, unattributed, last 24 hours) = $(Read-LatestShellEvent @('Application', 'System') 'Microsoft-Windows-Winlogon' 1002 $true)"
 
 'Latest events naming lotus-shell.exe (last 24 hours)'
 "Winlogon 1002 = $(Read-LatestShellEvent @('Application', 'System') 'Microsoft-Windows-Winlogon' 1002)"

@@ -18,6 +18,7 @@
   "showAppDock": true,
   "showUnpinnedRunningApps": true,
   "showRunningIndicators": true,
+  "showAppBadges": true,
   "showOnAllMonitors": false,
   "showDesktopButton": false,
   "showHdrStatus": false,

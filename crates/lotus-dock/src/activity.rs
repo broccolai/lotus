@@ -29,7 +29,7 @@ impl Activity {
         attention: false,
     };
 
-    pub fn group<'a>(windows: impl Iterator<Item = &'a Self>) -> Self {
+    pub fn group<'a>(windows: impl Iterator<Item = &'a Self>, show_badges: bool) -> Self {
         let mut result = Self::EMPTY;
         for window in windows {
             // State priority first, then the least complete window. The latest
@@ -38,7 +38,8 @@ impl Activity {
                 result.progress =
                     Some(result.progress.map_or(progress, |old| old.min(progress)));
             }
-            if let Some((seq, icon)) = &window.overlay
+            if show_badges
+                && let Some((seq, icon)) = &window.overlay
                 && result.overlay.as_ref().is_none_or(|(old, _)| old < seq)
             {
                 result.overlay = Some((*seq, icon.clone()));
