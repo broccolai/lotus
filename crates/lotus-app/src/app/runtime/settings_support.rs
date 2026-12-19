@@ -112,11 +112,6 @@ fn support(
     replies: &SettingsReplies,
     context: &mut SettingsEventContext<'_>,
 ) -> Option<SupportOutcome> {
-    if context.startup_mode == lotus_windows::startup::StartupMode::StandaloneShell
-        && action == SupportAction::OpenSetup
-    {
-        return Some(SupportOutcome::Unavailable);
-    }
     let Some(owner) = context.auxiliary.settings_foreground_owner() else {
         return Some(SupportOutcome::BringToFront);
     };
@@ -145,15 +140,6 @@ fn support(
             IntegrationRecoveryOutcome::Recovered => SupportOutcome::Recovered,
             IntegrationRecoveryOutcome::Degraded => SupportOutcome::Degraded,
         },
-        SupportAction::OpenSetup => {
-            if context
-                .auxiliary
-                .begin_setup_replay(context.dock_model.settings())
-            {
-                return None;
-            }
-            SupportOutcome::Failed
-        }
         SupportAction::Reset => {
             match context.settings_persistence.request_reset(replies.clone()) {
                 Ok(()) => return None,

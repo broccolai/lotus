@@ -12,7 +12,7 @@ use lotus_core::dock::DockItem;
 use lotus_core::settings::DockSettings;
 use lotus_settings_protocol::{
     self as protocol, AppPage, AppRequest, MascotPick, Reply, Request, SettingsSnapshot,
-    Setup, SetupMode,
+    SetupOptions,
 };
 use lotus_windows::icon_hydrator::{
     HydratedSettingsIcon, SettingsIconRequest, SettingsIconTarget,
@@ -27,21 +27,6 @@ use super::draft::{mascot_selection, settings_snapshot};
 pub(in crate::app) type SettingsReplies = SyncSender<Reply>;
 type Inbox = Arc<Mutex<Option<Request>>>;
 
-#[derive(Clone, Copy)]
-pub(super) enum SetupStage {
-    Editing(SetupMode),
-    AwaitingRestart,
-}
-
-impl SetupStage {
-    pub(super) const fn required(self) -> bool {
-        matches!(
-            self,
-            Self::Editing(SetupMode::Required) | Self::AwaitingRestart
-        )
-    }
-}
-
 #[derive(Default)]
 pub(super) struct SettingsWindow {
     generation: u64,
@@ -55,11 +40,11 @@ impl SettingsWindow {
         updates_allowed: bool,
         desktop_mode: lotus_settings_protocol::DesktopMode,
         focus: Option<&SettingsApplicationRecord>,
-        setup: Option<Setup>,
+        setup: Option<SetupOptions>,
     ) -> io::Result<bool> {
         if let Some(session) = &mut self.session
             && session.child.try_wait()?.is_none()
-            && (setup.is_none() || session.setup.is_some())
+            && (setup.is_none() || session.first_run)
             && session.activate(focus)
         {
             return Ok(true);
@@ -103,37 +88,10 @@ impl SettingsWindow {
             .is_some_and(|session| session.disconnected.load(Ordering::Acquire))
     }
 
-    pub(super) fn setup_stage(&self) -> Option<SetupStage> {
-        self.session.as_ref()?.setup
-    }
-
-    pub(super) fn begin_setup_replay(&mut self, applied: &DockSettings) -> bool {
-        let Some(session) = self
-            .session
-            .as_mut()
-            .filter(|session| session.setup.is_none())
-        else {
-            return false;
-        };
-        let started = session.replies.try_send(Reply::SetupStarted(Setup {
-            mode: SetupMode::Replay,
-            options: applied.setup_options(),
-        }));
-        if started.is_err() {
-            return false;
-        }
-        session.setup = Some(SetupStage::Editing(SetupMode::Replay));
-        session.apps.saved(&applied.application_icon_overrides);
-        session.imported_mascot = None;
-        true
-    }
-
-    pub(super) fn set_setup_stage(&mut self, generation: u64, stage: Option<SetupStage>) {
-        if self.generation == generation
-            && let Some(session) = &mut self.session
-        {
-            session.setup = stage;
-        }
+    pub(super) fn first_run(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.first_run)
     }
 
     pub(super) fn next(&self) -> Option<(u64, Request, SettingsReplies)> {
@@ -240,13 +198,13 @@ struct Session {
     replies: SettingsReplies,
     imported_mascot: Option<String>,
     apps: AppDraft,
-    setup: Option<SetupStage>,
+    first_run: bool,
     disconnected: Arc<AtomicBool>,
 }
 
 impl Session {
     fn activate(&mut self, focus: Option<&SettingsApplicationRecord>) -> bool {
-        match focus.filter(|_| self.setup.is_none()) {
+        match focus.filter(|_| !self.first_run) {
             Some(record) => self.apps.reveal(record, &self.replies),
             None => !matches!(
                 self.replies.try_send(Reply::Activate),
@@ -259,11 +217,12 @@ impl Session {
         settings: SettingsSnapshot,
         updates_allowed: bool,
         desktop_mode: lotus_settings_protocol::DesktopMode,
-        setup: Option<Setup>,
+        setup: Option<SetupOptions>,
     ) -> io::Result<Self> {
         let executable = std::env::current_exe()?.with_file_name(protocol::EXECUTABLE);
         let child = Command::new(executable)
             .arg(protocol::ARGUMENT)
+            .args(setup.is_some().then_some(protocol::FIRST_RUN))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -275,7 +234,7 @@ impl Session {
             replies,
             imported_mascot: None,
             apps: AppDraft::default(),
-            setup: setup.map(|setup| SetupStage::Editing(setup.mode)),
+            first_run: setup.is_some(),
             disconnected: Arc::new(AtomicBool::new(false)),
         };
         let reader = session

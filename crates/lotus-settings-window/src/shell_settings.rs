@@ -221,7 +221,7 @@ pub fn search(
     use SearchEdit as Edit;
 
     let mut rows = Vec::new();
-    if mode != lotus_settings_protocol::DesktopMode::Standalone {
+    if mode != lotus_settings_protocol::DesktopMode::Shell {
         rows.extend([
             switch("Enable search", value.search_enabled, Edit::Enabled),
             dependent(

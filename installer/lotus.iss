@@ -18,6 +18,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+DisableDirPage=yes
+DisableReadyPage=yes
+DisableWelcomePage=yes
 InfoAfterFile=standalone-setup.txt
 SetupIconFile=..\crates\lotus-app\assets\lotus.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
@@ -31,9 +34,9 @@ VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyVersionInfoVersion}
 
 [Files]
+Source: "..\target\release\lotus-settings.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\lotus.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\lotus-shell.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\lotus-settings.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\lotus-framework\crates\core\assets\fonts\InstrumentSans-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -88,6 +91,8 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
+var
+  Answer: Integer;
 begin
   if ExpandConstant('{param:RESTARTLOTUS|absent}') <> 'absent' then
   begin
@@ -98,7 +103,24 @@ begin
   end;
   Result := AcquireShellLease();
   if not Result then
+  begin
     SuppressibleMsgBox('End the Lotus desktop session before running Setup.', mbError, MB_OK, IDOK);
+    Exit;
+  end;
+  if WizardSilent then Exit;
+
+  { Closing the prompt, a crash or a missing runtime must never authorize Install. }
+  Result := False;
+  ExtractTemporaryFile('lotus-settings.exe');
+  if not Exec(ExpandConstant('{tmp}\lotus-settings.exe'), '--installer',
+              ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Answer) then
+  begin
+    MsgBox('could not open the installer.', mbError, MB_OK);
+    Exit;
+  end;
+  Result := Answer = 73;
+  if (not Result) and (Answer <> 0) then
+    MsgBox('the installer closed unexpectedly.', mbError, MB_OK);
 end;
 
 function GetLongPathName(FileName: String; Buffer: String; Size: LongWord): LongWord;

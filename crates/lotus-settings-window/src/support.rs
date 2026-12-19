@@ -5,7 +5,6 @@ use lotus_framework_ui::settings;
 use lotus_framework_ui::status::{self, Kind};
 use lotus_settings_protocol::{DesktopMode, SupportAction, SupportOutcome};
 
-const SETUP: &str = "lotus-support-setup";
 const RESET: &str = "lotus-support-reset";
 
 #[derive(Clone, Copy, Debug)]
@@ -43,8 +42,8 @@ impl State {
         self.confirmation = None;
     }
 
-    pub(super) fn action(&mut self, event: Event, dirty: bool) -> Option<SupportAction> {
-        use SupportAction::{FinishReset, OpenSetup, Reset, RestartIntegration};
+    pub(super) fn action(&mut self, event: Event) -> Option<SupportAction> {
+        use SupportAction::{FinishReset, Reset, RestartIntegration};
 
         let action = match event {
             Event::Run(_) if self.confirmation.is_some() => return None,
@@ -52,16 +51,12 @@ impl State {
             Event::Run(action) if self.restart_required && action != FinishReset => {
                 return None;
             }
-            Event::Run(RestartIntegration) if self.mode != DesktopMode::Standalone => {
+            Event::Run(RestartIntegration) if self.mode != DesktopMode::Shell => {
                 return None;
             }
-            Event::Run(OpenSetup) if self.mode == DesktopMode::Standalone => return None,
+
             Event::Run(Reset) => {
                 self.confirmation = Some(Reset);
-                return None;
-            }
-            Event::Run(OpenSetup) if dirty => {
-                self.confirmation = Some(OpenSetup);
                 return None;
             }
             Event::Run(action) => action,
@@ -161,20 +156,12 @@ impl State {
                 ),
                 settings::section("Recovery", {
                     let mut rows = Vec::new();
-                    if self.mode == DesktopMode::Standalone {
+                    if self.mode == DesktopMode::Shell {
                         rows.push(action_row(
                             "Windows integration",
                             "Refresh dock placement and input.",
                             "Restart integration",
                             SupportAction::RestartIntegration,
-                            enabled,
-                        ));
-                    } else {
-                        rows.push(action_row(
-                            "First setup",
-                            "Review which Lotus features are enabled.",
-                            "Run setup…",
-                            SupportAction::OpenSetup,
                             enabled,
                         ));
                     }
@@ -211,14 +198,6 @@ impl State {
                     action: "Reset and restart",
                 },
             ),
-            SupportAction::OpenSetup => (
-                SETUP,
-                Confirmation {
-                    title: "Discard changes and open setup?",
-                    detail: "Your unsaved settings edits will be discarded.",
-                    action: "Discard and open",
-                },
-            ),
             _ => return None,
         };
         Some(popup::confirmation(
@@ -241,7 +220,6 @@ fn action_row(
     let message = enabled.then_some(message);
     let action = match action {
         SupportAction::Reset => popup::dialog_trigger(RESET, button, message),
-        SupportAction::OpenSetup => popup::dialog_trigger(SETUP, button, message),
         _ => Button::new(button, message).view(),
     };
     settings::action_row(label, detail, action)
@@ -253,7 +231,6 @@ const fn pending_message(action: SupportAction) -> &'static str {
             "Preparing export…"
         }
         SupportAction::RestartIntegration => "Restarting Windows integration…",
-        SupportAction::OpenSetup => "Opening first setup…",
         SupportAction::Reset => "Backing up and resetting Lotus…",
         SupportAction::FinishReset => "Restarting Lotus…",
     }
@@ -263,7 +240,6 @@ const fn failure_message(action: Option<SupportAction>) -> &'static str {
     match action {
         Some(SupportAction::ExportSettings) => "Lotus could not export its settings.",
         Some(SupportAction::ExportDiagnostics) => "Lotus could not save a debug snapshot.",
-        Some(SupportAction::OpenSetup) => "Lotus could not open first setup.",
         Some(SupportAction::Reset) => "Lotus could not reset its settings.",
         _ => "Lotus could not finish this action.",
     }

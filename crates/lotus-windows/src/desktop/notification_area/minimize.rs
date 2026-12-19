@@ -128,8 +128,7 @@ impl Targets {
     }
 
     pub(super) fn lifecycle(message: u32, w: WPARAM) -> bool {
-        // Window lifecycle and display configuration changed, both scalar.
-        matches!(w.0, 0x11..=0x18 | 0x23) && message != 0 && MESSAGE.get() == Some(&message)
+        message != 0 && MESSAGE.get() == Some(&message) && nickel_uwu::is_view_event(w.0)
     }
 
     pub(super) fn attention(message: u32, w: WPARAM) -> Option<bool> {

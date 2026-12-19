@@ -1,6 +1,5 @@
 use lotus_core::settings::DockSettings;
 use lotus_dock::model::SettingsImpact;
-use lotus_settings_protocol::SetupMode;
 use lotus_windows::dialog::show_error;
 use lotus_windows::interaction::request_exit;
 use lotus_windows::startup::StartupMode;
@@ -33,16 +32,6 @@ pub(super) fn apply_persisted_settings(
         applications.clone(),
     )?;
 
-    if matches!(
-        reason,
-        SettingsSaveReason::Setup {
-            mode: SetupMode::Required,
-            ..
-        }
-    ) {
-        // First-run modules start in the replacement process after setup is acknowledged.
-        return Ok(());
-    }
     context.auxiliary.reconcile_switcher_windows(
         context.window_tracker.current_windows(),
         applications,

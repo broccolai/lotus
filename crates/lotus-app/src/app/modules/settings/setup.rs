@@ -1,9 +1,7 @@
-use lotus_core::settings::{CURRENT_ONBOARDING_VERSION, DockSettings, SetupOptions};
-use lotus_settings_protocol::{Reply, SetupAction, SetupMode, SetupOutcome};
+use lotus_core::settings::{CURRENT_ONBOARDING_VERSION, SetupOptions};
+use lotus_settings_protocol::{Reply, SetupAction, SetupOutcome};
 
-use super::{
-    SettingsEvent, SettingsReplies, SettingsWindow, SetupStage, settings_snapshot,
-};
+use super::{SettingsEvent, SettingsReplies, SettingsWindow};
 use crate::app::DockRuntime;
 use crate::app::settings_persistence::{
     PersistenceRequestError, SettingsPersistence, SettingsSaveReason,
@@ -12,65 +10,25 @@ use crate::app::settings_persistence::{
 impl SettingsWindow {
     pub(super) fn handle_setup(
         &mut self,
-        generation: u64,
         action: SetupAction,
-        replies: SettingsReplies,
+        replies: &SettingsReplies,
         dock: &DockRuntime,
         persistence: &SettingsPersistence,
     ) -> SettingsEvent {
-        let outcome = match (self.setup_stage(), action) {
-            (Some(SetupStage::Editing(mode)), SetupAction::Finish { baseline, next }) => {
-                let reason = SettingsSaveReason::Setup {
-                    generation,
-                    mode,
-                    replies: replies.clone(),
-                };
-                match submit_setup(dock, persistence, baseline, next, reason) {
-                    Submission::Queued => return SettingsEvent::Handled,
-                    Submission::Unchanged => {
-                        return self.finish_setup(
-                            generation,
-                            mode,
-                            replies,
-                            dock.settings(),
-                        );
-                    }
-                    Submission::Rejected(outcome) => outcome,
-                }
+        let outcome = if self.first_run() {
+            let reason = SettingsSaveReason::Setup {
+                replies: replies.clone(),
+            };
+            match submit_setup(dock, persistence, action.baseline, action.next, reason) {
+                Submission::Queued => return SettingsEvent::Handled,
+                Submission::Unchanged => SetupOutcome::Saved,
+                Submission::Rejected(outcome) => outcome,
             }
-            (Some(SetupStage::Editing(SetupMode::Replay)), SetupAction::Cancel) => {
-                self.set_setup_stage(generation, None);
-                SetupOutcome::Canceled(settings_snapshot(dock.settings()))
-            }
-            (Some(SetupStage::AwaitingRestart), SetupAction::Restart) => {
-                return SettingsEvent::RestartSetup(replies);
-            }
-            _ => SetupOutcome::Failed,
+        } else {
+            SetupOutcome::Failed
         };
         let _ = replies.try_send(Reply::Setup(outcome));
         SettingsEvent::Handled
-    }
-
-    pub(super) fn finish_setup(
-        &mut self,
-        generation: u64,
-        mode: SetupMode,
-        replies: SettingsReplies,
-        settings: &DockSettings,
-    ) -> SettingsEvent {
-        match mode {
-            SetupMode::Required => {
-                self.set_setup_stage(generation, Some(SetupStage::AwaitingRestart));
-                SettingsEvent::RestartSetup(replies)
-            }
-            SetupMode::Replay => {
-                self.set_setup_stage(generation, None);
-                let _ = replies.try_send(Reply::Setup(SetupOutcome::Saved(
-                    settings_snapshot(settings),
-                )));
-                SettingsEvent::Handled
-            }
-        }
     }
 }
 

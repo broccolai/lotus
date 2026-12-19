@@ -86,6 +86,9 @@ impl Settings {
     }
 
     pub(super) fn view(&self) -> Element<'_, Message> {
+        if self.session.is_none() {
+            return container(super::workspace::mark(72.0)).center(Fill).into();
+        }
         if let Some(setup) = &self.setup {
             let pending = self
                 .session
@@ -93,12 +96,11 @@ impl Settings {
                 .is_some_and(|session| session.pending.is_some());
             return desktop::Window::standalone().view(
                 iced::widget::column![
-                    iced::widget::mouse_area(
-                        iced::widget::Space::new().width(Fill).height(24)
-                    )
-                    .on_press(Message::Drag),
+                    super::install::title_bar(
+                        Message::Drag,
+                        (!pending).then_some(Message::Close)
+                    ),
                     setup.view(pending).map(Message::Setup),
-                    iced::widget::Space::new().height(24)
                 ]
                 .into(),
                 None,

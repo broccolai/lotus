@@ -115,16 +115,9 @@ options!(
     SetupOptions,
     setup_options,
     set_setup_options {
-        show_app_dock: bool,
-        search_enabled: bool,
-        show_system_status: bool,
-        show_media_controls: bool,
-        alt_tab_enabled: bool,
         dock_zone: DockZone,
-        media_zone: DockZone,
-        system_status_zone: DockZone,
-        hide_when_fullscreen: bool,
-        search_open_with_windows_key: bool,
+        auto_hide_dock: bool,
+        show_media_controls: bool,
         show_on_all_monitors: bool,
     }
 );

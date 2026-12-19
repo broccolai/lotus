@@ -14,9 +14,6 @@ impl ModuleHost {
         dock_model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        if self.lifecycle.is_setup() {
-            return Ok(());
-        }
         self.status
             .sync(dock, dock_model.settings(), dock_model.media(), graphics)
     }

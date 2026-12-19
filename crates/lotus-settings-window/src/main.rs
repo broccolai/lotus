@@ -5,6 +5,7 @@ mod apps;
 mod connection;
 mod dock_appearance;
 mod general;
+mod install;
 mod setup;
 mod shell_settings;
 mod support;
@@ -186,7 +187,7 @@ struct Settings {
     updates: Option<updates::Updates>,
     notice: Option<&'static str>,
     support: support::State,
-    setup: Option<setup::Wizard>,
+    setup: Option<setup::FirstRun>,
     confirm_close: Option<window::Id>,
 }
 
@@ -291,13 +292,11 @@ impl Settings {
     }
 
     fn request_close(&mut self, id: window::Id) -> Task<Message> {
-        if self.confirm_close.is_some()
-            || self.setup.as_ref().is_some_and(setup::Wizard::required)
-        {
+        if self.confirm_close.is_some() {
             return Task::none();
         }
         if let Some(session) = &self.session {
-            if session.pending == Some(Pending::Save) {
+            if matches!(session.pending, Some(Pending::Save | Pending::Setup)) {
                 return Task::none();
             }
             if self.setup.is_none()
@@ -334,7 +333,7 @@ impl Settings {
         if self.page == Page::Support
             && let Some(session) = &mut self.session
             && session.pending.is_none()
-            && let Some(action) = self.support.action(event, session.can_revert())
+            && let Some(action) = self.support.action(event)
         {
             session.pending = Some(Pending::Support(action));
             return send(Request::Support(action));
@@ -384,7 +383,7 @@ impl Settings {
                 self.updates = updates_allowed.then(updates::Updates::default);
                 self.desktop_mode = desktop_mode;
                 self.support = support::State::new(desktop_mode);
-                self.setup = setup.map(setup::Wizard::new);
+                self.setup = setup.map(setup::FirstRun::new);
                 self.notice = None;
             }
             Some(Reply::Applied(settings)) => {
@@ -459,17 +458,6 @@ impl Settings {
                 return self.search_apps();
             }
             Some(Reply::Support(outcome)) => return self.receive_support(outcome),
-            Some(Reply::SetupStarted(setup)) => {
-                if let Some(session) = &mut self.session
-                    && session.pending == Some(Pending::Support(SupportAction::OpenSetup))
-                {
-                    *session = Session::new(session.saved.clone());
-                    self.confirm_close = None;
-                    self.setup = Some(setup::Wizard::new(setup));
-                    self.notice = None;
-                }
-                return Task::none();
-            }
             Some(Reply::Setup(outcome)) => return self.receive_setup(outcome),
             // Each companion belongs to a single dock session over inherited pipes.
             None => return iced::exit(),
@@ -486,12 +474,7 @@ impl Settings {
             && let Some(setup) = &mut self.setup
         {
             match outcome {
-                SetupOutcome::Saved(settings) | SetupOutcome::Canceled(settings) => {
-                    *session = Session::new(settings);
-                    self.setup = None;
-                    self.page = Page::Support;
-                }
-                SetupOutcome::Restarting => {}
+                SetupOutcome::Saved => return iced::exit(),
                 outcome => {
                     session.pending = None;
                     setup.receive(&outcome);
@@ -585,11 +568,16 @@ fn raise_window() -> Task<Message> {
 }
 
 fn main() -> iced::Result {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--installer")) {
+        return install::run();
+    }
     if std::env::args_os().nth(1).as_deref()
         != Some(std::ffi::OsStr::new(preview::ARGUMENT))
     {
         return Ok(());
     }
+    let first_run = std::env::args_os().nth(2).as_deref()
+        == Some(std::ffi::OsStr::new(preview::FIRST_RUN));
     desktop::application(
         desktop::WindowRole::Settings,
         Settings::default,
@@ -619,7 +607,13 @@ fn main() -> iced::Result {
     .window(window::Settings {
         decorations: false,
         transparent: true,
-        size: iced::Size::new(900.0, 730.0),
+        size: if first_run {
+            iced::Size::new(444.0, 452.0)
+        } else {
+            iced::Size::new(900.0, 730.0)
+        },
+        min_size: (!first_run).then_some(desktop::WindowRole::Settings.minimum_size()),
+        resizable: !first_run,
         icon: window_icon(),
         exit_on_close_request: false,
         ..desktop::WindowRole::Settings.settings()

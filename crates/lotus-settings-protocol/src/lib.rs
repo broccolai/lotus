@@ -17,6 +17,7 @@ pub use lotus_core::settings::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub const FIRST_RUN: &str = "--first-run";
 pub const ARGUMENT: &str = "--lotus-settings-v2";
 pub const EXECUTABLE: &str = "lotus-settings.exe";
 // One page can carry eight base64-encoded 32 × 32 RGBA thumbnails.
@@ -177,36 +178,17 @@ pub enum Request {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum SetupMode {
-    Required,
-    Replay,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Setup {
-    pub mode: SetupMode,
-    pub options: SetupOptions,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum SetupAction {
-    Finish {
-        baseline: SetupOptions,
-        next: SetupOptions,
-    },
-    Cancel,
-    Restart,
+pub struct SetupAction {
+    pub baseline: SetupOptions,
+    pub next: SetupOptions,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum SetupOutcome {
-    Saved(SettingsSnapshot),
-    Canceled(SettingsSnapshot),
+    Saved,
     Conflict(SetupOptions),
     Busy,
     Failed,
-    Restarting,
-    RestartRequired,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -214,7 +196,6 @@ pub enum SupportAction {
     ExportSettings,
     ExportDiagnostics,
     RestartIntegration,
-    OpenSetup,
     Reset,
     FinishReset,
 }
@@ -261,7 +242,7 @@ pub enum UpdateIssue {
 /// Which desktop services the running dock can actually provide.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum DesktopMode {
-    Standalone,
+    Shell,
     #[default]
     Preview,
 }
@@ -273,7 +254,7 @@ pub enum Reply {
         version: String,
         updates_allowed: bool,
         desktop_mode: DesktopMode,
-        setup: Option<Setup>,
+        setup: Option<SetupOptions>,
     },
     Applied(SettingsSnapshot),
     Conflict(SettingsSnapshot),
@@ -284,7 +265,6 @@ pub enum Reply {
     OpenApp(u64),
     Update(Result<UpdateOutcome, UpdateIssue>),
     Support(SupportOutcome),
-    SetupStarted(Setup),
     Setup(SetupOutcome),
     Busy,
     SaveFailed,

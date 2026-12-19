@@ -1,11 +1,9 @@
 # Native notification banners in standalone Lotus
 
-19 December 2026, Lotus `7e9b1bc`. **Visible delivery remains unverified.**
-The strongest existing Lotus run reached a Windows dismissal callback without
-a banner in any sampled frame. It predates the [controller event routing
-repair](../windows-shell-components.md#window-events-and-hosted-apps-18-december)
-in `68969ed`. Repeat that comparison on the current desktop before adding
-another presenter or changing session startup.
+19 December 2026. **Standalone Lotus reached a sized but shell-cloaked
+CoreWindow.** The dock and controller now forward two missing Windows
+presentation events. Visible delivery and callbacks still need a guest
+comparison with both binaries updated. Normal session startup is unchanged.
 
 ## What the guest actually established
 
@@ -64,27 +62,82 @@ on this build. They do not tell us which branches ran in the guest.
    calls Hide at `0x385777`. The fixture's roughly 26-second TimedOut
    callback cannot by itself diagnose expiry of that 60-second timer.
 
-## Smallest next comparison
+## Current desktop comparison, 19 December
 
-Use the existing registered fixture in fresh offline guests with the same
-build, unlocked desktop, monitor, scale, banner settings and Do Not Disturb
-state. Keep private apps closed. Record the shell receipt, controller skips,
-Application Manager presence and the view event destination and result.
+Saved `snap-site-20261219T…Z/control/` runs on 26100.8875 used the same
+registered fixture and 1280 × 800 display. Compare `serial.log`, `show.log`
+and the send captures. An equals sign repeats the prior window sample.
 
-1. Establish the Explorer control. Repeat on current standalone Lotus without
-   changing readiness. In a separate disposable Lotus sign-in repeat desk18ad's
-   single session completion step after the desktop responds if the stamp is
-   still zero. Record both stamps. Leave normal sign-in untouched.
-2. Sample before Show and every 250 ms for 30 s from submission. For
-   ShellExperienceHost include hidden top-level and child windows, class,
-   PID, parent, bounds, monitor work area, visibility and DWM cloak state.
-   Omit titles and payloads. Compare with timestamped fixture-only frames.
-   A missing window, a cloaked or off-screen window and a visible but blank
-   surface call for different follow-ups.
-3. Only with a visible banner, click its body and verify activation. On a
-   separate send use its close button and verify UserCanceled. Record any
-   disappearance without input separately. Keep cleanup outside observation.
+| Run suffix | Session stamp | Evidence |
+| --- | --- | --- |
+| `163237746966` Explorer | 1 → 1 | Visible banner, activated on send 1 and UserCanceled on send 2. The enumeration missed the host's windows even during presentation. |
+| `163651744456` Lotus `7e9b1bc` | 0 → 0 | Show returned, Enabled, no observed ShellExperienceHost, banner or callback in 30 s. |
+| `163949207045` same Lotus with guest completion | 0 → 1 | Host at +290 ms, two CoreWindows at +515 ms. At +1003 ms window `0x20084` occupied (884,648)–(1280,800), visible flag set, DWM cloak 2. No banner in `send1-01500.png`. TimedOut at +26.225 s from Show begin, height zero at +26.514 s. |
 
-Keep session completion guest-only. It has other consumers, and these runs
-establish neither safe publication timing nor a visible fix. No evidence
-supports changing the tray, forcing a window visible or replaying toast data.
+The resized window stayed shell-cloaked in every sample. Its bounds overlap
+the display above the Lotus work area edge (y=736), so off-screen placement
+alone cannot explain the missing pixels. The Application Manager window
+was present. No per-event trace identifies the actual wait flags in this run.
+
+### Why the notification state differs
+
+On this build shell32!SHQueryUserNotificationState (`0x105ab0`) initializes
+the output to 2, finds Shell_TrayWnd and sends `0x4ef` with zero parameters
+via SendMessageTimeoutW. A successful send copies the reply verbatim.
+Explorer's CTray::QueryUserNotificationState checks several conditions before
+its available branch returns 5 at `0x11179`. The [Lotus receiver](../../crates/lotus-windows/src/desktop/notification_area.rs)
+leaves this message to DefWindowProcW, explaining the observed success with
+value 0. Matching preference samples and that zero cannot establish Do Not
+Disturb state. Returning a constant 5 would discard Explorer's conditions.
+
+### The missing readiness events
+
+The following x64 call sites use matching image and public symbol data.
+They explain the change independently of the particular guest HWND.
+
+* In win32kfull, NtUserLayoutCompleted passes `0x26` and the HWND to
+  PostIAMShellHookMessage at `0x23954e`. SetWindowCompositionFreezeSWR
+  passes `0x24` and the HWND on unfreeze at `0x254e9`. Both are scalar.
+  Delivery is conditional. No event should be fabricated from a resize.
+* Explorer's Taskbar.dll CTaskBand::v_WndProc calls its local handler at
+  `0x21aa2`, checks `0x26` for TrayForwardedIAMLayoutCompleted telemetry,
+  then forwards the original code and HWND through service slot 5 at
+  `0x21b0d`. The service and interface at `0x96088`–`0x9609d` match
+  Lotus's lifecycle_service. Both codes occur in twinui's
+  CImmersiveShellHookService::PostShellHookMessage table at `0x409f30`.
+* In twinui.pcshell, UwpWindowEventDispatcher::OnShellHookMessage
+  (`0x23a9ba`) selects exactly `0x24` and `0x26` on this branch, looks up
+  the wrapper by HWND and calls its slot at byte offset `0x148`.
+  UwpWindowWrapperBase::HandlePresentationReadinessChange calls
+  UwpWindowReadyState::HandleShellHook at `0x1a5b85`. Layout completion
+  clears bit 2, which SetWindow and PosChanged can set. Unfreeze clears
+  bit 4. Windows rechecks readiness before notifying the waiting client.
+* At `7e9b1bc` both the [dock filter](../../crates/lotus-windows/src/desktop/notification_area/minimize.rs)
+  and [controller](../../vendor/nickel-uwu/src/host.rs) dropped these events.
+  They now use one allowlist. Registered message checks, owner validation,
+  asynchronous delivery and the native service call are unchanged.
+  [AutoPresent](../../vendor/nickel-uwu/src/auto_present.rs) pairs hosted
+  application frames with their clients. A standalone shell view has no such
+  frame to repair. Leave its visibility and focus to Windows.
+
+## Verify in a disposable guest
+
+Update the dock and controller together. Repeat the untouched and single
+completion runs separately. Keep the completion step guest-only. The new
+route cannot start a presenter before the Windows subscription is active.
+
+1. Keep the same fixture, display and policy. Sample every 250 ms as before.
+   For each fixture host CoreWindow record the existing geometry and cloak
+   plus whether GetPropW for `CoreWindowResizeManager_ShouldWaitForLayoutCompletion`
+   equals 1 (helper at `0x202e0c`). Record the HRESULT and four-byte value
+   of DwmGetWindowAttribute attribute 15 (`0x137237`). These are the inputs
+   to the layout and freeze checks, not the internal wait bits. Omit titles
+   and payloads. Missing enumeration alone is inconclusive.
+2. If still hidden, trace code, HWND and relative time at dock receipt,
+   validated PostMessageW result and controller post_lifecycle HRESULT for
+   `0x24` and `0x26` in a disposable diagnostic build. Match the resized
+   HWND. Distinguish absent input, failed routing and accepted posts before
+   investigating later presentation. A successful post cannot prove display.
+3. Require a visible frame and a body click yielding activation, then a new
+   send with explicit close yielding UserCanceled. Separate cleanup. Check
+   Settings restore and input because the readiness route serves other views.

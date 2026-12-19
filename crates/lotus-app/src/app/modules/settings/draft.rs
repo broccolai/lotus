@@ -109,7 +109,7 @@ impl SettingsWindow {
         };
         self.merge_app_icons(&mut candidate);
         if mode == lotus_windows::startup::StartupMode::StandaloneShell {
-            crate::app::startup::standalone_settings(&mut candidate);
+            crate::app::startup::enforce_shell_search(&mut candidate);
         }
         let candidate = match dock.prepare_settings(candidate) {
             Ok(Some(candidate)) => candidate,

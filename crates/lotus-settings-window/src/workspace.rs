@@ -242,7 +242,7 @@ pub(super) fn range<'a, M: 'a>(
     )
 }
 
-pub(super) fn mark<'a, M: 'a>() -> Element<'a, M> {
+pub(super) fn mark<'a, M: 'a>(size: f32) -> Element<'a, M> {
     use iced::widget::image;
 
     static MARK: std::sync::OnceLock<Option<image::Handle>> = std::sync::OnceLock::new();
@@ -255,7 +255,11 @@ pub(super) fn mark<'a, M: 'a>() -> Element<'a, M> {
         ))
     });
     match mark {
-        Some(handle) => image(handle.clone()).width(64).height(64).into(),
+        Some(handle) => image(handle.clone())
+            .filter_method(image::FilterMethod::Nearest)
+            .width(size)
+            .height(size)
+            .into(),
         None => Space::new().into(),
     }
 }
@@ -266,7 +270,7 @@ pub(super) fn identity(
     update: Option<about::Update<'_>>,
 ) -> Element<'static, Message> {
     let brand = column![
-        mark(),
+        mark(64.0),
         wordmark(44.0),
         theme::caption(format!("{version}  /  {channel}")),
         Button::new("Tools and recovery", Message::Page(Page::Support)).view()

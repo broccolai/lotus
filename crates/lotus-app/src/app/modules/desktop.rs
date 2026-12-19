@@ -15,7 +15,7 @@ use crate::app::{AppError, Session};
 
 pub(super) enum DesktopServices {
     Preview,
-    Standalone {
+    Shell {
         show_desktop: ShowDesktop,
         tray: NotificationArea,
     },
@@ -24,13 +24,13 @@ pub(super) enum DesktopServices {
 impl DesktopServices {
     pub(super) fn create(session: Session) -> Result<Self, AppError> {
         match session {
-            Session::Setup | Session::Preview => Ok(Self::Preview),
-            Session::Standalone => {
+            Session::Preview => Ok(Self::Preview),
+            Session::Shell => {
                 // A shell may have appeared after the initial startup guard.
                 if lotus_windows::desktop::dock_blocked() {
                     return Err(AppError::DesktopAlreadyRunning);
                 }
-                Ok(Self::Standalone {
+                Ok(Self::Shell {
                     show_desktop: ShowDesktop::default(),
                     tray: NotificationArea::create()?,
                 })
@@ -39,28 +39,28 @@ impl DesktopServices {
     }
 
     fn native_flyouts(&self) -> bool {
-        matches!(self, Self::Standalone { .. })
+        matches!(self, Self::Shell { .. })
             && lotus_windows::desktop::host::Supervisor::inherited()
                 .is_some_and(|host| host.has_native_flyouts())
     }
 
     pub(super) const fn tray(&self) -> Option<&NotificationArea> {
         match self {
-            Self::Standalone { tray, .. } => Some(tray),
+            Self::Shell { tray, .. } => Some(tray),
             Self::Preview => None,
         }
     }
 
     pub(super) const fn commands(&self) -> CommandSet {
         match self {
-            Self::Standalone { .. } => CommandSet::Standalone,
+            Self::Shell { .. } => CommandSet::Standalone,
             Self::Preview => CommandSet::Desktop,
         }
     }
 
     pub(super) const fn settings_mode(&self) -> DesktopMode {
         match self {
-            Self::Standalone { .. } => DesktopMode::Standalone,
+            Self::Shell { .. } => DesktopMode::Shell,
             Self::Preview => DesktopMode::Preview,
         }
     }
@@ -82,7 +82,7 @@ impl ModuleHost {
     }
 
     pub(in crate::app) fn toggle_desktop(&mut self) {
-        if let DesktopServices::Standalone { show_desktop, .. } = &mut self.desktop {
+        if let DesktopServices::Shell { show_desktop, .. } = &mut self.desktop {
             let view = self.applications.view();
             show_desktop.toggle(view.assignments().by_window.keys().copied());
         }
@@ -96,7 +96,7 @@ impl ModuleHost {
     ) -> Result<SystemActionOutcome, AppError> {
         let action = match kind {
             SystemStatusKind::BackgroundApps => {
-                if let DesktopServices::Standalone { tray, .. } = &self.desktop {
+                if let DesktopServices::Shell { tray, .. } = &self.desktop {
                     let point = NotificationArea::dock_anchor(owner)?;
                     self.context_menu.open_tray(point, tray, graphics)?;
                 }

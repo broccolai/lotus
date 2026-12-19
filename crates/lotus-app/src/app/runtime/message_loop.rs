@@ -36,8 +36,10 @@ pub(crate) fn run_message_loop(
     auxiliary: &mut ModuleHost,
 ) -> Result<(), AppError> {
     MessageLoop {
-        awaiting_first_frame: runtime.session == crate::app::Session::Standalone,
-        supervisor: (runtime.session == crate::app::Session::Standalone)
+        awaiting_first_frame: runtime.session.integrates_shell(),
+        supervisor: runtime
+            .session
+            .integrates_shell()
             .then(lotus_windows::desktop::host::Supervisor::inherited)
             .flatten(),
         heartbeat: UiHeartbeatTimer::default(),
@@ -143,7 +145,7 @@ impl MessageLoop<'_, '_> {
             HeartbeatCadence::Transition
         } else if self.auxiliary.input_enabled()
             || self.runtime.session.auto_hide(self.dock_model.settings())
-            || self.runtime.session == crate::app::Session::Standalone
+            || self.runtime.session.integrates_shell()
         {
             HeartbeatCadence::Interactive
         } else if RuntimeServices::requires_maintenance(self.window_tracker) {
@@ -201,6 +203,15 @@ impl MessageLoop<'_, '_> {
         if self.awaiting_first_frame && self.dock_ready() && !self.primary_dock.is_dirty() {
             lotus_windows::desktop::host::ready(self.primary_dock.window().handle())?;
             self.awaiting_first_frame = false;
+            if self.runtime.open_onboarding
+                && let Err(error) =
+                    self.auxiliary.open_onboarding(self.dock_model.settings())
+            {
+                lotus_windows::diagnostics::record_message(
+                    "startup.onboarding",
+                    &error.to_string(),
+                );
+            }
         }
         Ok(())
     }
@@ -415,7 +426,7 @@ impl MessageLoop<'_, '_> {
         self.maximized.refresh(
             self.window_tracker,
             !enabled
-                && self.runtime.session == crate::app::Session::Standalone
+                && self.runtime.session.integrates_shell()
                 && !self.runtime.integration.owns_work_area(),
         );
         let tick = crate::app::auto_hide::AutoHideTick::new(

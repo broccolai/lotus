@@ -1,10 +1,9 @@
 use lotus_settings_protocol::{Reply, SetupOutcome};
 use lotus_windows::graphics::DeviceState;
-use lotus_windows::interaction::request_exit;
 use lotus_windows::startup::StartupMode;
 use lotus_windows::window_tracker::WindowTracker;
 
-use super::settings_commit::{apply_persisted_settings, restart_current_process};
+use super::settings_commit::apply_persisted_settings;
 use super::settings_support::{complete_reset_lotus, run_support};
 use crate::app::integration::IntegrationRecovery;
 use crate::app::modules::ModuleHost;
@@ -48,27 +47,6 @@ fn handle_settings_event(event: SettingsEvent, context: &mut SettingsEventContex
     match event {
         SettingsEvent::Handled => {}
         SettingsEvent::Support(action, replies) => run_support(action, &replies, context),
-        SettingsEvent::RestartSetup(replies) => {
-            let outcome = restart_initial_setup(context);
-            let restart_required = outcome == SetupOutcome::RestartRequired;
-            let _ = replies.try_send(Reply::Setup(outcome));
-            if restart_required {
-                context.auxiliary.handle_settings_disconnect();
-            }
-        }
-    }
-}
-
-fn restart_initial_setup(context: &SettingsEventContext<'_>) -> SetupOutcome {
-    match restart_current_process(context.startup_mode) {
-        Ok(()) => {
-            request_exit(0);
-            SetupOutcome::Restarting
-        }
-        Err(error) => {
-            lotus_windows::diagnostics::record_error("settings.setup_restart", &error);
-            SetupOutcome::RestartRequired
-        }
     }
 }
 
@@ -81,8 +59,10 @@ pub(super) fn apply_persistence_completion(
         return Ok(false);
     }
     let Some(completion) = context.settings_persistence.drain_completion() else {
-        return Ok(!context.settings_persistence.has_pending_operation()
-            && context.auxiliary.handle_settings_disconnect());
+        if !context.settings_persistence.has_pending_operation() {
+            context.auxiliary.handle_settings_disconnect();
+        }
+        return Ok(false);
     };
     match completion {
         PersistenceCompletion::Saved { reason, settings } => {
@@ -98,18 +78,8 @@ pub(super) fn apply_persistence_completion(
                         context.dock_model.settings(),
                     );
                 }
-                SettingsSaveReason::Setup {
-                    generation,
-                    mode,
-                    replies,
-                } => {
-                    let event = context.auxiliary.setup_saved(
-                        generation,
-                        mode,
-                        replies,
-                        context.dock_model.settings(),
-                    );
-                    handle_settings_event(event, context);
+                SettingsSaveReason::Setup { replies } => {
+                    let _ = replies.try_send(Reply::Setup(SetupOutcome::Saved));
                 }
                 SettingsSaveReason::Pin | SettingsSaveReason::Reorder => {}
             }

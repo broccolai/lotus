@@ -9,15 +9,13 @@ mod window;
 use applications::SettingsApplicationRecord;
 use draft::settings_snapshot;
 use lotus_core::settings::DockSettings;
-use lotus_settings_protocol::{
-    Reply, Request, Setup, SetupMode, SetupOutcome, SupportAction,
-};
+use lotus_settings_protocol::{Reply, Request, SetupOptions, SetupOutcome, SupportAction};
 use lotus_windows::WindowHandle;
 use lotus_windows::icon_hydrator::{HydratedSettingsIcon, SettingsIconClient};
 use lotus_windows::startup::StartupMode;
 use updates::SettingsUpdates;
 pub(in crate::app) use window::SettingsReplies;
-use window::{SettingsWindow, SetupStage};
+use window::SettingsWindow;
 
 use super::ModuleHost;
 use crate::app::settings_persistence::SettingsPersistence;
@@ -27,7 +25,6 @@ use crate::app::{AppError, DockRuntime};
 pub(in crate::app) enum SettingsEvent {
     Handled,
     Support(SupportAction, SettingsReplies),
-    RestartSetup(SettingsReplies),
 }
 
 pub(super) struct SettingsRuntime {
@@ -55,14 +52,7 @@ impl SettingsRuntime {
     }
 
     fn open_onboarding(&mut self, applied: &DockSettings) -> Result<(), AppError> {
-        if self.open_at(
-            applied,
-            None,
-            Some(Setup {
-                mode: SetupMode::Required,
-                options: applied.setup_options(),
-            }),
-        ) {
+        if self.open_at(applied, None, Some(applied.setup_options())) {
             Ok(())
         } else {
             Err(AppError::SettingsUnavailable)
@@ -83,7 +73,7 @@ impl SettingsRuntime {
         &mut self,
         applied: &DockSettings,
         focus: Option<&SettingsApplicationRecord>,
-        setup: Option<Setup>,
+        setup: Option<SetupOptions>,
     ) -> bool {
         match self.window.open(
             applied,
@@ -100,24 +90,12 @@ impl SettingsRuntime {
         }
     }
 
-    fn handle_disconnect(&mut self) -> bool {
-        if !self.window.disconnected() {
-            return false;
+    fn handle_disconnect(&mut self) {
+        if self.window.disconnected() {
+            self.icon_hydrator.request_settings(Vec::new());
+            self.window.close();
+            self.updates.discard_offer();
         }
-        let required = self.window.setup_stage().is_some_and(SetupStage::required);
-        self.icon_hydrator.request_settings(Vec::new());
-        self.window.close();
-        self.updates.discard_offer();
-        if required {
-            // The dock is hidden until setup finishes. Don't leave an invisible process.
-            lotus_windows::dialog::show_error(
-                self.dock,
-                "Lotus setup",
-                "Setup closed unexpectedly. Open Lotus again to continue.",
-            );
-            lotus_windows::interaction::request_exit(0);
-        }
-        required
     }
 
     pub(super) fn drain_hydrated_application_icons(
@@ -168,8 +146,8 @@ impl ModuleHost {
         self.settings.open(dock_model.settings(), Some(&record));
     }
 
-    pub(in crate::app) fn handle_settings_disconnect(&mut self) -> bool {
-        self.settings.handle_disconnect()
+    pub(in crate::app) fn handle_settings_disconnect(&mut self) {
+        self.settings.handle_disconnect();
     }
 
     pub(in crate::app) fn drain_update_results(&mut self) {
@@ -183,22 +161,6 @@ impl ModuleHost {
 
     pub(in crate::app) fn settings_foreground_owner(&self) -> Option<WindowHandle> {
         self.settings.window.foreground_owner()
-    }
-
-    pub(in crate::app) fn begin_setup_replay(&mut self, applied: &DockSettings) -> bool {
-        self.settings.window.begin_setup_replay(applied)
-    }
-
-    pub(in crate::app) fn setup_saved(
-        &mut self,
-        generation: u64,
-        mode: SetupMode,
-        replies: SettingsReplies,
-        applied: &DockSettings,
-    ) -> SettingsEvent {
-        self.settings
-            .window
-            .finish_setup(generation, mode, replies, applied)
     }
 
     pub(in crate::app) fn settings_applied(
@@ -223,7 +185,7 @@ impl ModuleHost {
     ) -> Option<SettingsEvent> {
         let window = &mut self.settings.window;
         let (generation, request, replies) = window.next()?;
-        if window.setup_stage().is_some() && !matches!(request, Request::Setup(_)) {
+        if window.first_run() && !matches!(request, Request::Setup(_)) {
             let _ = replies.try_send(Reply::Setup(SetupOutcome::Failed));
             return Some(SettingsEvent::Handled);
         }
@@ -259,13 +221,7 @@ impl ModuleHost {
                 return Some(SettingsEvent::Support(action, replies));
             }
             Request::Setup(action) => {
-                return Some(window.handle_setup(
-                    generation,
-                    action,
-                    replies,
-                    dock,
-                    persistence,
-                ));
+                return Some(window.handle_setup(action, &replies, dock, persistence));
             }
         };
         if let Some(reply) = reply {

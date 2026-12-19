@@ -5,7 +5,6 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use lotus_core::settings::{DockSettings, SettingsReset, SettingsStore};
-use lotus_settings_protocol::SetupMode;
 use lotus_windows::interaction::UiThreadWake;
 
 use crate::app::AppError;
@@ -18,8 +17,6 @@ pub(super) enum SettingsSaveReason {
         replies: SettingsReplies,
     },
     Setup {
-        generation: u64,
-        mode: SetupMode,
         replies: SettingsReplies,
     },
     Reorder,
