@@ -2,39 +2,16 @@ use std::ffi::c_void;
 use std::mem::{size_of, size_of_val};
 
 use lotus_core::settings::DockSettings;
+use lotus_window_material::apply_accent;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_NONE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DWMWCP_ROUNDSMALL, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Controls::MARGINS;
-use windows::core::{BOOL, s, w};
 
 use crate::WindowHandle;
-
-const WINDOW_COMPOSITION_ATTRIBUTE_ACCENT_POLICY: i32 = 19;
-const ACCENT_DISABLED: i32 = 0;
-const ACCENT_ENABLE_ACRYLIC_BLUR_BEHIND: i32 = 4;
-
-#[repr(C)]
-struct AccentPolicy {
-    state: i32,
-    flags: i32,
-    gradient_color: u32,
-    animation_id: i32,
-}
-
-#[repr(C)]
-struct CompositionAttributeData {
-    attribute: i32,
-    data: *mut c_void,
-    size: usize,
-}
-
-type SetWindowCompositionAttribute =
-    unsafe extern "system" fn(HWND, *mut CompositionAttributeData) -> BOOL;
 
 pub fn apply_dock_settings(window: WindowHandle, settings: &DockSettings) {
     apply_material(window.raw(), DWMWCP_ROUNDSMALL, settings);
@@ -94,44 +71,10 @@ fn apply_material(
         );
         let _ = DwmExtendFrameIntoClientArea(hwnd, &raw const margins);
     }
-    if !apply_accent(hwnd, tint) {
+    // SAFETY: Lotus owns this live window for the entire settings callback.
+    if !unsafe { apply_accent(hwnd, tint) } {
         crate::diagnostics::record_message("desktop.backdrop", "Window accent rejected");
     }
-}
-
-fn apply_accent(hwnd: HWND, tint: Option<u32>) -> bool {
-    let Ok(user32) = (unsafe { GetModuleHandleW(w!("user32.dll")) }) else {
-        return false;
-    };
-    let Some(procedure) =
-        (unsafe { GetProcAddress(user32, s!("SetWindowCompositionAttribute")) })
-    else {
-        return false;
-    };
-    let set_attribute: SetWindowCompositionAttribute =
-        unsafe { std::mem::transmute(procedure) };
-
-    let mut policy = AccentPolicy {
-        state: if tint.is_some() {
-            ACCENT_ENABLE_ACRYLIC_BLUR_BEHIND
-        } else {
-            ACCENT_DISABLED
-        },
-        flags: if tint.is_some() {
-            2
-        } else {
-            0
-        },
-        gradient_color: tint.unwrap_or_default(),
-        animation_id: 0,
-    };
-    let mut data = CompositionAttributeData {
-        attribute: WINDOW_COMPOSITION_ATTRIBUTE_ACCENT_POLICY,
-        data: (&raw mut policy).cast::<c_void>(),
-        size: size_of::<AccentPolicy>(),
-    };
-
-    unsafe { set_attribute(hwnd, &raw mut data) }.as_bool()
 }
 
 fn acrylic_tint(settings: &DockSettings) -> u32 {

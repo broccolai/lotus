@@ -6,13 +6,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use lotus_core::settings::UpdateChannel;
 
-use crate::{Release, StagedUpdate, UpdateError, UpdateStatus};
+use crate::{UpdateError, UpdateStatus};
 
-#[derive(Debug)]
-pub enum UpdateResult {
-    Checked(Result<UpdateStatus, UpdateError>),
-    Staged(Result<StagedUpdate, UpdateError>),
-}
+pub type UpdateResult = Result<UpdateStatus, UpdateError>;
 
 /// Serializes update operations until their completion is consumed by the owner.
 pub struct UpdateWorker {
@@ -52,38 +48,6 @@ impl UpdateWorker {
         channel: UpdateChannel,
         wake: impl FnOnce() + Send + 'static,
     ) -> io::Result<bool> {
-        self.spawn(
-            "lotus-update-check",
-            move || crate::check(current_version, channel),
-            UpdateResult::Checked,
-            wake,
-        )
-    }
-
-    pub fn start_download(
-        &self,
-        release: Release,
-        wake: impl FnOnce() + Send + 'static,
-    ) -> io::Result<bool> {
-        self.spawn(
-            "lotus-update-download",
-            move || crate::stage(&release),
-            UpdateResult::Staged,
-            wake,
-        )
-    }
-
-    pub fn drain(&self) -> impl Iterator<Item = UpdateResult> + '_ {
-        self.results.try_iter().map(|completion| completion.result)
-    }
-
-    fn spawn<T: Send + 'static>(
-        &self,
-        name: &'static str,
-        work: impl FnOnce() -> Result<T, UpdateError> + Send + 'static,
-        wrap: fn(Result<T, UpdateError>) -> UpdateResult,
-        wake: impl FnOnce() + Send + 'static,
-    ) -> io::Result<bool> {
         if self
             .working
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -94,14 +58,16 @@ impl UpdateWorker {
         let lease = WorkLease(Arc::clone(&self.working));
         let sender = self.sender.clone();
         std::thread::Builder::new()
-            .name(name.into())
+            .name("lotus-update-check".into())
             .spawn(move || {
                 // Each operation owns its inputs; no partially unwound state is reused.
-                let result = catch_unwind(AssertUnwindSafe(work))
-                    .unwrap_or(Err(UpdateError::WorkerPanicked));
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    crate::check(current_version, channel)
+                }))
+                .unwrap_or(Err(UpdateError::WorkerPanicked));
                 if sender
                     .send(Completion {
-                        result: wrap(result),
+                        result,
                         _lease: lease,
                     })
                     .is_ok()
@@ -110,6 +76,10 @@ impl UpdateWorker {
                 }
             })?;
         Ok(true)
+    }
+
+    pub fn drain(&self) -> impl Iterator<Item = UpdateResult> + '_ {
+        self.results.try_iter().map(|completion| completion.result)
     }
 }
 

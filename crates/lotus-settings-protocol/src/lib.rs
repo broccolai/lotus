@@ -217,7 +217,6 @@ pub enum SupportOutcome {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum UpdateAction {
     Check,
-    Download,
     RestartDock,
     NextSignIn,
 }
@@ -240,13 +239,17 @@ pub enum UpdateSchedule {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum UpdateOutcome {
     Current,
-    Available { version: String, notes: String },
-    Ready { version: String, can_restart: bool },
+    Available {
+        version: String,
+        notes: String,
+        can_restart: bool,
+    },
     Scheduled(UpdateSchedule),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum UpdateIssue {
+    AlreadyScheduled,
     Busy,
     Unavailable,
     OfferExpired,

@@ -8,8 +8,8 @@ use lotus_windows::desktop::host::Supervisor;
 use lotus_windows::diagnostics::record_error;
 use lotus_windows::startup::StartupMode;
 use lotus_windows::update::{
-    InstallTiming, Release, StagedUpdate, UpdateChecker, UpdateResult, UpdateStartError,
-    UpdateStatus, is_installed, start_install,
+    InstallTiming, Release, UpdateChecker, UpdateResult, UpdateStartError, UpdateStatus,
+    is_installed, stage, start_install,
 };
 
 use super::window::SettingsWindow;
@@ -39,7 +39,10 @@ impl SettingsUpdates {
         }
     }
 
-    pub(super) const fn state(&self) -> UpdateState {
+    pub(super) fn state(&self) -> UpdateState {
+        if self.state == UpdateState::Enabled && lotus_windows::update::pending_sign_in() {
+            return UpdateState::Scheduled(UpdateSchedule::NextSignIn);
+        }
         self.state
     }
 }
@@ -52,12 +55,7 @@ struct UpdateJob {
 
 struct Offer {
     source: UpdateJob,
-    artifact: Artifact,
-}
-
-enum Artifact {
-    Release(Release),
-    Staged(StagedUpdate, bool),
+    release: Release,
 }
 
 impl SettingsUpdates {
@@ -90,6 +88,9 @@ impl SettingsUpdates {
         if !mode.allows_update_operations() || self.state == UpdateState::Disabled {
             return Err(UpdateIssue::Unavailable);
         }
+        if self.state() == UpdateState::Scheduled(UpdateSchedule::NextSignIn) {
+            return Err(UpdateIssue::AlreadyScheduled);
+        }
         if self.job.is_some() || self.state != UpdateState::Enabled {
             return Err(UpdateIssue::Busy);
         }
@@ -115,44 +116,31 @@ impl SettingsUpdates {
                 offer.source.session == session && offer.source.channel == channel
             })
             .ok_or(UpdateIssue::OfferExpired)?;
-        match (action, &offer.artifact) {
-            (UpdateAction::Download, Artifact::Release(release)) => {
-                start(
-                    self.checker.start_download(release.clone()),
-                    UpdateIssue::DownloadFailed,
-                )?;
-                self.job = Some(offer.source);
+        let timing = match action {
+            UpdateAction::RestartDock if can_restart(&offer.release) => {
+                InstallTiming::RestartDock
             }
-            (
-                UpdateAction::RestartDock | UpdateAction::NextSignIn,
-                Artifact::Staged(staged, can_restart),
-            ) => {
-                let timing = match action {
-                    UpdateAction::RestartDock if *can_restart => InstallTiming::RestartDock,
-                    UpdateAction::NextSignIn => InstallTiming::NextSignIn,
-                    _ => return Err(UpdateIssue::OfferExpired),
-                };
-                let staged = staged.clone();
-                let wake = self.checker.wake();
-                let (sender, receiver) = mpsc::channel();
-                std::thread::Builder::new()
-                    .name("lotus-update-install".into())
-                    .spawn(move || {
-                        let result = std::panic::catch_unwind(|| install(&staged, timing))
-                            .unwrap_or(Err(UpdateIssue::InstallFailed));
-                        let _ = sender.send(result);
-                        wake();
-                    })
-                    .map_err(|error| {
-                        record_error("settings.update_worker", &error);
-                        UpdateIssue::InstallFailed
-                    })?;
-                self.installer = Some(receiver);
-                self.state = UpdateState::Preparing;
-                self.discard_offer();
-            }
+            UpdateAction::NextSignIn => InstallTiming::NextSignIn,
             _ => return Err(UpdateIssue::OfferExpired),
-        }
+        };
+        let release = offer.release.clone();
+        let wake = self.checker.wake();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("lotus-update-install".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(|| install(&release, timing))
+                    .unwrap_or(Err(UpdateIssue::InstallFailed));
+                let _ = sender.send(result);
+                wake();
+            })
+            .map_err(|error| {
+                record_error("settings.update_worker", &error);
+                UpdateIssue::InstallFailed
+            })?;
+        self.installer = Some(receiver);
+        self.state = UpdateState::Preparing;
+        self.discard_offer();
         Ok(())
     }
 
@@ -190,7 +178,7 @@ impl SettingsUpdates {
         result: UpdateResult,
     ) -> Result<UpdateOutcome, UpdateIssue> {
         match result {
-            UpdateResult::Checked(Ok(status)) => match status {
+            Ok(status) => match status {
                 UpdateStatus::Available { release, .. } => {
                     Ok(self.offer_release(job, release))
                 }
@@ -198,33 +186,9 @@ impl SettingsUpdates {
                     Ok(UpdateOutcome::Current)
                 }
             },
-            UpdateResult::Staged(Ok(staged)) => {
-                let version = display_version(&staged.version);
-                let Some(Offer {
-                    artifact: Artifact::Release(release),
-                    ..
-                }) = self.offer.take()
-                else {
-                    return Err(UpdateIssue::OfferExpired);
-                };
-                let can_restart = release.timing == InstallTiming::RestartDock
-                    && Supervisor::inherited().is_some_and(|host| host.is_attached());
-                self.offer = Some(Offer {
-                    source: job,
-                    artifact: Artifact::Staged(staged, can_restart),
-                });
-                Ok(UpdateOutcome::Ready {
-                    version,
-                    can_restart,
-                })
-            }
-            UpdateResult::Checked(Err(error)) => {
+            Err(error) => {
                 record_error("settings.update_check", &error);
                 Err(UpdateIssue::CheckFailed)
-            }
-            UpdateResult::Staged(Err(error)) => {
-                record_error("settings.update_download", &error);
-                Err(UpdateIssue::DownloadFailed)
             }
         }
     }
@@ -232,16 +196,23 @@ impl SettingsUpdates {
     fn offer_release(&mut self, source: UpdateJob, release: Release) -> UpdateOutcome {
         let version = display_version(&release.version);
         let notes = display_notes(&release.notes);
-        self.offer = Some(Offer {
-            source,
-            artifact: Artifact::Release(release),
-        });
-        UpdateOutcome::Available { version, notes }
+        let can_restart = can_restart(&release);
+        self.offer = Some(Offer { source, release });
+        UpdateOutcome::Available {
+            version,
+            notes,
+            can_restart,
+        }
     }
 }
 
+fn can_restart(release: &Release) -> bool {
+    release.timing == InstallTiming::RestartDock
+        && Supervisor::inherited().is_some_and(|host| host.is_attached())
+}
+
 fn install(
-    staged: &StagedUpdate,
+    release: &Release,
     timing: InstallTiming,
 ) -> Result<UpdateSchedule, UpdateIssue> {
     let supervisor = if timing == InstallTiming::RestartDock {
@@ -253,7 +224,11 @@ fn install(
     } else {
         None
     };
-    start_install(staged, timing).map_err(|error| {
+    let staged = stage(release).map_err(|error| {
+        record_error("settings.update_download", &error);
+        UpdateIssue::DownloadFailed
+    })?;
+    start_install(&staged, timing).map_err(|error| {
         record_error("settings.update_install", &error);
         UpdateIssue::InstallFailed
     })?;

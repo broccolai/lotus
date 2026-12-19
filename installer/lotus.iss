@@ -63,7 +63,7 @@ Type: files; Name: "{app}\lotus-release.json"
 Type: files; Name: "{app}\lotus-first-run.pending"
 
 [Run]
-Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: "Choose the desktop for future sign-ins (administrator approval required)"; Check: not UpdatingDesktop; Flags: postinstall skipifsilent runasoriginaluser nowait
+Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: "Use Lotus at sign-in (admin approval)"; Check: not UpdatingDesktop; Flags: postinstall skipifsilent runasoriginaluser nowait
 
 [Icons]
 Name: "{group}\Lotus desktop choice"; Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"
@@ -75,6 +75,11 @@ const
   ShellLeaseName = 'Local\Lotus.Standalone.Maintenance';
   WaitObject = 0;
   WaitAbandoned = $80;
+
+function SetupProcessId(): LongWord;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+function FocusSetup(Window: HWND): Boolean;
+  external 'SetForegroundWindow@user32.dll stdcall';
 
 function CreateMutex(Attributes: LongWord; InitialOwner: Boolean; Name: String): THandle;
   external 'CreateMutexW@kernel32.dll stdcall';
@@ -204,7 +209,7 @@ begin
        not FileExists(ExpandConstant('{app}\unins000.exe')) or
        DirExists(PayloadDir('')) then
     begin
-      Result := 'Cannot stage this version beside the installed desktop.';
+      Result := 'Cannot stage this update. Check the installation folder and try again.';
       Exit;
     end;
   end;
@@ -231,8 +236,8 @@ var
 begin
   if ExpandConstant('{param:RESTARTLOTUS|absent}') <> 'absent' then
   begin
-    Log('Automatic Lotus updates are unsupported. Run Setup manually while Lotus is stopped.');
-    SuppressibleMsgBox('Automatic Lotus updates are unsupported. Run Setup manually while Lotus is stopped.', mbError, MB_OK, IDOK);
+    Log('Open the latest Lotus installer directly.');
+    SuppressibleMsgBox('Open the latest Lotus installer directly.', mbError, MB_OK, IDOK);
     Result := False;
     Exit;
   end;
@@ -242,7 +247,7 @@ begin
     Result := True;
     Exit;
   end;
-  Prompt := '--installer';
+  Prompt := '--installer --install';
   if RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Policies\System', 'Shell') then
   begin
     if not SelectedLauncher() or not PreviousSetup(Version) then
@@ -250,9 +255,9 @@ begin
       SuppressibleMsgBox('A different or unrecognized desktop is selected. Setup left it unchanged.', mbError, MB_OK, IDOK);
       Exit;
     end;
-    if (Version = '{#MyAppVersion}') or DirExists(ExpandConstant('{localappdata}\Programs\Lotus\releases\{#MyAppVersion}')) then
+    if Version = '{#MyAppVersion}' then
     begin
-      SuppressibleMsgBox('This version is already installed or staged. Sign in again to use a staged update.', mbInformation, MB_OK, IDOK);
+      SuppressibleMsgBox('Already installed. Sign in again to apply a pending update.', mbInformation, MB_OK, IDOK);
       Exit;
     end;
     if Pos('2.', Version) = 1 then
@@ -282,6 +287,7 @@ begin
   { Closing the prompt, a crash or a missing runtime must never authorize Install. }
   Result := False;
   ExtractTemporaryFile('lotus-settings.exe');
+  Prompt := Prompt + ' ' + IntToStr(SetupProcessId());
   if not Exec(ExpandConstant('{tmp}\lotus-settings.exe'), Prompt,
               ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Answer) then
   begin
@@ -366,7 +372,29 @@ begin
   if not Exec(PayloadDir('') + '\lotus-shell.exe', Command, PayloadDir(''),
       SW_HIDE, ewWaitUntilTerminated, Status) or (Status <> 0) then
     RaiseException('Could not confirm this update for sign-in. Check the Lotus desktop choice before signing out.');
-  WizardForm.FinishedLabel.Caption := 'Lotus will update at your next sign-in. Your settings are unchanged.';
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if WizardSilent then Exit;
+  if CurPageID = wpFinished then
+  begin
+    if UpdatingDesktop() then
+    begin
+      WizardForm.FinishedHeadingLabel.Caption := 'Update ready';
+      WizardForm.FinishedLabel.Caption := 'Takes effect at your next sign-in.';
+    end
+    else
+    begin
+      WizardForm.FinishedHeadingLabel.Caption := 'Lotus installed';
+      WizardForm.FinishedLabel.Caption := 'Change this later in Lotus desktop choice.';
+    end;
+    WizardForm.NextButton.Caption := 'Done';
+  end;
+  { The branded prompt hands focus back once. Never keep Setup on top. }
+  if (CurPageID = wpPreparing) or (CurPageID = wpInstalling) or
+     (CurPageID = wpFinished) then
+    if not FocusSetup(WizardForm.Handle) then Log('Windows kept the current foreground window.');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

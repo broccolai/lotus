@@ -211,8 +211,9 @@ impl Settings {
             Message::FromDock(reply) => return self.receive(reply),
             Message::SendFailed => return self.receive(None),
             Message::Opened(id) => {
-                return window::run(id, |window| {
-                    Message::Backdrop(lotus_window_material::attach(window))
+                let onboarding = first_run_window();
+                return window::run(id, move |window| {
+                    Message::Backdrop(lotus_window_material::attach(window, onboarding))
                 });
             }
             Message::Backdrop(available) => self.backdrop = available,
@@ -564,6 +565,9 @@ impl Settings {
     }
 
     fn theme(&self) -> Theme {
+        if self.setup.is_some() || (self.session.is_none() && first_run_window()) {
+            return install::onboarding_theme(self.backdrop);
+        }
         let material = match &self.session {
             Some(session) if self.backdrop && session.draft.value.acrylic => {
                 #[allow(clippy::cast_possible_truncation, reason = "bounded unit opacity")]
@@ -574,7 +578,7 @@ impl Settings {
         };
         self.session.as_ref().map_or_else(
             || theme::preset(theme::Preset::Lotus),
-            |session| session.draft.theme(material, self.setup.is_some()),
+            |session| session.draft.theme(material),
         )
     }
 }
@@ -594,6 +598,10 @@ fn raise_window() -> Task<Message> {
         .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]))
 }
 
+fn first_run_window() -> bool {
+    std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new(preview::FIRST_RUN))
+}
+
 fn main() -> iced::Result {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--installer")) {
         return install::run();
@@ -603,8 +611,7 @@ fn main() -> iced::Result {
     {
         return Ok(());
     }
-    let first_run = std::env::args_os().nth(2).as_deref()
-        == Some(std::ffi::OsStr::new(preview::FIRST_RUN));
+    let first_run = first_run_window();
     desktop::application(
         desktop::WindowRole::Settings,
         Settings::default,

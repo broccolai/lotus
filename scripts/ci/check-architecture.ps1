@@ -39,7 +39,7 @@ $allowedLotusDependencies = [ordered]@{
     # Transitional adapter edges: lotus-windows currently hosts renderer and native adapters.
     'lotus-windows' = @(
         'lotus-assets', 'lotus-core', 'lotus-dock', 'lotus-media',
-        'lotus-switcher', 'lotus-ui', 'lotus-update'
+        'lotus-switcher', 'lotus-ui', 'lotus-update', 'lotus-window-material'
     )
 }
 

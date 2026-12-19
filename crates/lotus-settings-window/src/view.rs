@@ -30,7 +30,7 @@ impl Settings {
                 status::Notice::new(Kind::Waiting, "Choosing dock image…").view()
             }
             Some(Pending::Update) => {
-                status::Notice::new(Kind::Waiting, "Lotus is working on an update.").view()
+                status::Notice::new(Kind::Waiting, "Updating...").view()
             }
             Some(Pending::Apps) if self.page == Page::Apps => {
                 session.apps.view(true).map(Message::Apps)

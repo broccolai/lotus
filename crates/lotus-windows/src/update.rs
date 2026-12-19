@@ -14,7 +14,7 @@ use lotus_framework_storage::{JsonError, JsonFile, JsonFormat, WriteMode};
 use lotus_framework_update::handoff;
 use lotus_framework_update::readiness::{self, MarkerError};
 pub use lotus_update::{
-    InstallTiming, Release, StagedUpdate, UpdateError, UpdateResult, UpdateStatus,
+    InstallTiming, Release, StagedUpdate, UpdateError, UpdateResult, UpdateStatus, stage,
 };
 use lotus_update::{UpdateStateLock, UpdateWorker};
 use owner::UpdateOwner;
@@ -56,14 +56,6 @@ impl UpdateChecker {
         }
         self.worker
             .start_check(current_version, channel, self.wake())
-            .map_err(UpdateStartError::Thread)
-    }
-    pub fn start_download(&self, release: Release) -> Result<bool, UpdateStartError> {
-        if !self.updates_allowed {
-            return Err(UpdateStartError::UpdatesUnavailable);
-        }
-        self.worker
-            .start_download(release, self.wake())
             .map_err(UpdateStartError::Thread)
     }
     pub fn drain(&self) -> impl Iterator<Item = UpdateResult> + '_ {

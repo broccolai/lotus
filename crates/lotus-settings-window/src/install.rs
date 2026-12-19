@@ -35,9 +35,12 @@ struct Prompt {
 impl Prompt {
     fn update(&mut self, event: Event) -> Task<Event> {
         match event {
-            Event::Open(id) => window::run(id, |window| {
-                Event::Material(lotus_window_material::attach(window))
-            }),
+            Event::Open(id) => Task::batch([
+                window::gain_focus(id),
+                window::run(id, |window| {
+                    Event::Material(lotus_window_material::attach(window, true))
+                }),
+            ]),
             Event::Material(available) => {
                 self.backdrop = available;
                 Task::none()
@@ -45,25 +48,22 @@ impl Prompt {
             Event::Drag => window::oldest().and_then(window::drag),
             Event::Cancel => iced::exit(),
             // Inno requires this exact result. Close, failure and ordinary exit cancel.
-            Event::Install => std::process::exit(73),
+            Event::Install => {
+                if let Some(pid) = std::env::args_os()
+                    .nth(3)
+                    .and_then(|s| s.to_str()?.parse().ok())
+                {
+                    lotus_window_material::return_focus_to_setup(pid);
+                }
+                std::process::exit(73)
+            }
         }
     }
 
     fn theme(&self) -> Theme {
-        theme::window_appearance(
-            theme::Preferences {
-                preset: theme::Preset::Lotus,
-                custom_accent: None,
-            },
-            if self.backdrop {
-                theme::WindowMaterial::Translucent(0.52)
-            } else {
-                theme::WindowMaterial::Opaque
-            },
-        )
+        onboarding_theme(self.backdrop)
     }
 
-    #[allow(clippy::unused_self, reason = "Iced view callback")]
     fn view(&self) -> Element<'_, Event> {
         let body = column![
             mark(128.0),
@@ -97,6 +97,18 @@ impl Prompt {
     }
 }
 
+pub(super) fn onboarding_theme(backdrop: bool) -> Theme {
+    // Petal's Smoked reading pane at its default opacity, without the edge shade.
+    theme::custom_appearance(
+        theme::CustomTheme::new(theme::Rgb(27, 26, 27), theme::Rgb(245, 165, 165)),
+        if backdrop {
+            theme::WindowMaterial::Translucent(0.78)
+        } else {
+            theme::WindowMaterial::Opaque
+        },
+    )
+}
+
 pub(super) fn run() -> iced::Result {
     desktop::application(
         desktop::WindowRole::Settings,
@@ -106,8 +118,8 @@ pub(super) fn run() -> iced::Result {
                 .as_deref()
                 .and_then(std::ffi::OsStr::to_str)
             {
-                Some("--update") => Some("ready at next sign-in - keep your apps open"),
-                Some("--migrate") => Some("windows takes over until your next sign-in"),
+                Some("--update") => Some("updates at next sign-in"),
+                Some("--migrate") => Some("windows until next sign-in"),
                 _ => None,
             },
             ..Prompt::default()

@@ -12,7 +12,6 @@ use super::{Message, Page};
 pub(super) enum Updates {
     Idle,
     Checking,
-    Downloading,
     Preparing,
     Result(UpdateOutcome),
     Failed(UpdateIssue),
@@ -50,7 +49,6 @@ impl Updates {
                 ("Check for updates", Message::CheckUpdates)
             }
             Self::Checking => ("Checking…", about),
-            Self::Downloading => ("Downloading…", about),
             Self::Preparing => ("Preparing…", about),
             Self::Result(UpdateOutcome::Scheduled(_)) => ("Update pending", about),
             Self::Result(_) => ("View update", about),
@@ -62,16 +60,15 @@ impl Updates {
         action: UpdateAction,
         has_changes: bool,
     ) -> Option<UpdateAction> {
-        use UpdateAction::{Check, Download, NextSignIn, RestartDock};
+        use UpdateAction::{Check, NextSignIn, RestartDock};
         *self = match (action, &*self) {
             (
                 Check,
                 Self::Idle | Self::Result(UpdateOutcome::Current) | Self::Failed(_),
             ) => Self::Checking,
-            (Download, Self::Result(UpdateOutcome::Available { .. })) => Self::Downloading,
             (
                 RestartDock | NextSignIn,
-                Self::Result(UpdateOutcome::Ready { can_restart, .. }),
+                Self::Result(UpdateOutcome::Available { can_restart, .. }),
             ) if !has_changes && (action == NextSignIn || *can_restart) => Self::Preparing,
             _ => return None,
         };
@@ -81,6 +78,9 @@ impl Updates {
     pub(super) fn receive(&mut self, result: Result<UpdateOutcome, UpdateIssue>) {
         *self = match result {
             Ok(outcome) => Self::Result(outcome),
+            Err(UpdateIssue::AlreadyScheduled) => {
+                Self::Result(UpdateOutcome::Scheduled(UpdateSchedule::NextSignIn))
+            }
             Err(issue) => Self::Failed(issue),
         };
     }
@@ -89,30 +89,30 @@ impl Updates {
         let view = match self {
             Self::Idle => return None,
             Self::Checking => View::new(Phase::Checking, None),
-            Self::Downloading => View::new(Phase::Downloading, None),
-            Self::Preparing => return Some(theme::caption("Preparing update…").into()),
+            Self::Preparing => return Some(theme::caption("Updating…").into()),
             Self::Failed(issue) => View::new(Phase::Idle, Some(issue_message(*issue))),
             Self::Result(UpdateOutcome::Current) => View::new(Phase::Current, None),
-            Self::Result(UpdateOutcome::Available { version, notes }) => {
-                View::new(Phase::Available { version, notes }, None)
-            }
-            Self::Result(UpdateOutcome::Ready {
+            Self::Result(UpdateOutcome::Available {
                 version,
+                notes,
                 can_restart,
             }) => {
-                let mut body = column![theme::body(format!("Version {version} is ready"))]
+                let mut body = column![theme::body(format!("Lotus {version}"))]
                     .align_x(Center)
                     .spacing(8);
+                if !notes.trim().is_empty() {
+                    body = body.push(theme::caption(notes.clone()));
+                }
                 if has_changes {
                     body = body.push(theme::caption("Apply or revert your changes first."));
                 } else {
                     let later = Button::new(
-                        "Next sign-in",
+                        "Update at next sign-in",
                         Message::Update(UpdateAction::NextSignIn),
                     );
                     if *can_restart {
                         let now = Button::new(
-                            "Restart dock",
+                            "Update & restart dock",
                             Message::Update(UpdateAction::RestartDock),
                         );
                         body =
@@ -127,9 +127,9 @@ impl Updates {
                 return Some(
                     theme::caption(match schedule {
                         UpdateSchedule::RestartRequested => "Dock restart requested.",
-                        UpdateSchedule::NextSignIn => "Update pending until next sign-in.",
+                        UpdateSchedule::NextSignIn => "Ready for next sign-in.",
                         UpdateSchedule::RestartFailed => {
-                            "Update prepared. Dock restart failed."
+                            "Dock restart failed. Ready at next sign-in."
                         }
                     })
                     .into(),
@@ -138,15 +138,16 @@ impl Updates {
         };
         Some(updates::section(view).map(|action| match action {
             Action::Check => Message::CheckUpdates,
-            Action::Download => Message::Update(UpdateAction::Download),
+
             // Only the explicit choices above can start an install.
-            Action::Install => Message::Sent,
+            Action::Download | Action::Install => Message::Sent,
         }))
     }
 }
 
 fn issue_message(issue: UpdateIssue) -> &'static str {
     match issue {
+        UpdateIssue::AlreadyScheduled => "Ready for next sign-in.",
         UpdateIssue::Busy => "An update is already in progress.",
         UpdateIssue::Unavailable => "Updates require an installed copy of Lotus.",
         UpdateIssue::OfferExpired => "Update expired. Check again.",

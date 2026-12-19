@@ -193,13 +193,7 @@ impl Draft {
             .accent
     }
 
-    pub fn theme(&self, material: theme::WindowMaterial, setup: bool) -> Theme {
-        if setup {
-            return theme::custom_appearance(
-                CustomTheme::new(rgb(self.value.background), rgb(self.value.accent)),
-                material,
-            );
-        }
+    pub fn theme(&self, material: theme::WindowMaterial) -> Theme {
         theme::framed_appearance(self.selection.resolve(self.editor.preview()), material)
     }
 

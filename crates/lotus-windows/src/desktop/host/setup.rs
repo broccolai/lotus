@@ -12,7 +12,8 @@ use windows::Win32::UI::Shell::{
     ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_OK, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
+    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
+    SW_SHOWNORMAL,
 };
 use windows::core::{HSTRING, w};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
@@ -81,9 +82,9 @@ pub fn verify_desktop() -> Result<()> {
 pub fn apply(exe: &Path, enable: bool) -> Result<()> {
     check(exe, enable)?;
     let question = if enable {
-        "Use Lotus instead of Windows Explorer for your desktop and taskbar at every sign-in?\n\nWindows Home may ignore this setting. To switch back, open Lotus desktop choice from Start or run lotus-shell.exe --choose-desktop from the installation folder."
+        "Replace Windows Explorer with Lotus at sign-in?\n\nTo undo, open Lotus desktop choice. Windows Home may ignore this setting."
     } else {
-        "Restore Windows Explorer for future sign-ins? Your current session and settings will stay as they are."
+        "Use Windows Explorer at next sign-in? Your settings stay saved."
     };
     // SAFETY: Both modal dialog strings remain valid until the dialog returns.
     if unsafe {
@@ -91,7 +92,7 @@ pub fn apply(exe: &Path, enable: bool) -> Result<()> {
             None,
             &HSTRING::from(question),
             w!("lotus"),
-            MB_YESNO | MB_DEFBUTTON2,
+            MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND,
         )
     } != IDYES
     {
@@ -149,7 +150,7 @@ pub fn choose(
         let enable = !super::selected_by_policy(exe);
         check(exe, enable)?;
         if !request(exe, enable)? {
-            return Err("Desktop choice was cancelled or could not be applied. Check that you approved with the same account.".into());
+            return Err("Desktop unchanged. Approve with the same Windows account.".into());
         }
         if enable {
             if let Err(error) = arm(exe, true) {
@@ -165,17 +166,13 @@ pub fn choose(
             cancel()?;
         }
         let text = if enable {
-            w!(
-                "Lotus is selected. Save your work, sign out and sign back in to set up your dock. If Windows Home opens Explorer instead, restore Windows using Lotus desktop choice."
-            )
+            w!("Sign out and back in to start Lotus.")
         } else {
-            w!(
-                "Windows Explorer is selected for your next sign-in. Sign out and back in before uninstalling Lotus."
-            )
+            w!("Sign back in to Windows before uninstalling Lotus.")
         };
         // SAFETY: Modal dialog uses only static strings.
         unsafe {
-            MessageBoxW(None, text, w!("lotus"), MB_OK);
+            MessageBoxW(None, text, w!("lotus"), MB_OK | MB_SETFOREGROUND);
         }
         Ok(())
     })();
@@ -186,7 +183,7 @@ pub fn choose(
                 None,
                 &HSTRING::from(error.to_string()),
                 w!("lotus"),
-                MB_OK | MB_ICONERROR,
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
             );
         }
     }
