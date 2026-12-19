@@ -35,10 +35,20 @@ pub enum UpdateChannel {
 impl UpdateChannel {
     pub const ALL: [Self; 2] = [Self::Stable, Self::Alpha];
 
+    // Keep the saved preference intact when a prerelease is installed over stable.
+    #[must_use]
+    pub const fn effective(self) -> Self {
+        if env!("CARGO_PKG_VERSION_PRE").is_empty() {
+            self
+        } else {
+            Self::Alpha
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Stable => "Stable",
-            Self::Alpha => "Alpha",
+            Self::Alpha => "Prerelease",
         }
     }
 }

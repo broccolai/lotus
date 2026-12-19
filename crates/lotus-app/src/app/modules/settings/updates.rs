@@ -1,15 +1,22 @@
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
 use lotus_core::settings::UpdateChannel;
-use lotus_settings_protocol::{Reply, UpdateAction, UpdateIssue, UpdateOutcome};
+use lotus_settings_protocol::{
+    Reply, UpdateAction, UpdateIssue, UpdateOutcome, UpdateSchedule, UpdateState,
+};
+use lotus_windows::desktop::host::Supervisor;
 use lotus_windows::diagnostics::record_error;
 use lotus_windows::startup::StartupMode;
 use lotus_windows::update::{
-    Release, UpdateChecker, UpdateResult, UpdateStartError, UpdateStatus, is_installed,
+    InstallTiming, Release, StagedUpdate, UpdateChecker, UpdateResult, UpdateStartError,
+    UpdateStatus, is_installed, start_install,
 };
 
 use super::window::SettingsWindow;
 
 pub(super) struct SettingsUpdates {
-    allowed: bool,
+    state: UpdateState,
+    installer: Option<Receiver<Result<UpdateSchedule, UpdateIssue>>>,
     checker: UpdateChecker,
     job: Option<UpdateJob>,
     offer: Option<Offer>,
@@ -18,15 +25,20 @@ pub(super) struct SettingsUpdates {
 impl SettingsUpdates {
     pub(super) fn new(updates_allowed: bool) -> Self {
         Self {
-            allowed: updates_allowed,
+            state: if updates_allowed {
+                UpdateState::Enabled
+            } else {
+                UpdateState::Disabled
+            },
+            installer: None,
             checker: UpdateChecker::new(updates_allowed),
             job: None,
             offer: None,
         }
     }
 
-    pub(super) const fn allowed(&self) -> bool {
-        self.allowed
+    pub(super) const fn state(&self) -> UpdateState {
+        self.state
     }
 }
 
@@ -34,7 +46,6 @@ impl SettingsUpdates {
 struct UpdateJob {
     session: u64,
     channel: UpdateChannel,
-    installed: bool,
 }
 
 struct Offer {
@@ -44,7 +55,7 @@ struct Offer {
 
 enum Artifact {
     Release(Release),
-    Staged,
+    Staged(StagedUpdate, bool),
 }
 
 impl SettingsUpdates {
@@ -74,27 +85,25 @@ impl SettingsUpdates {
         mode: StartupMode,
         action: UpdateAction,
     ) -> Result<(), UpdateIssue> {
-        if !mode.allows_update_operations() {
+        if !mode.allows_update_operations() || self.state == UpdateState::Disabled {
             return Err(UpdateIssue::Unavailable);
         }
-        if self.job.is_some() {
+        if self.job.is_some() || self.state != UpdateState::Enabled {
             return Err(UpdateIssue::Busy);
         }
         if action == UpdateAction::Check {
-            let installed = is_installed().map_err(|error| {
+            if !is_installed().map_err(|error| {
                 record_error("settings.update_identity", &error);
                 UpdateIssue::CheckFailed
-            })?;
+            })? {
+                return Err(UpdateIssue::Unavailable);
+            }
             start(
                 self.checker.start_check(env!("CARGO_PKG_VERSION"), channel),
                 UpdateIssue::CheckFailed,
             )?;
             self.discard_offer();
-            self.job = Some(UpdateJob {
-                session,
-                channel,
-                installed,
-            });
+            self.job = Some(UpdateJob { session, channel });
             return Ok(());
         }
         let offer = self
@@ -112,7 +121,34 @@ impl SettingsUpdates {
                 )?;
                 self.job = Some(offer.source);
             }
-            (UpdateAction::Install, _) => return Err(UpdateIssue::Unavailable),
+            (
+                UpdateAction::RestartDock | UpdateAction::NextSignIn,
+                Artifact::Staged(staged, can_restart),
+            ) => {
+                let timing = match action {
+                    UpdateAction::RestartDock if *can_restart => InstallTiming::RestartDock,
+                    UpdateAction::NextSignIn => InstallTiming::NextSignIn,
+                    _ => return Err(UpdateIssue::OfferExpired),
+                };
+                let staged = staged.clone();
+                let wake = self.checker.wake();
+                let (sender, receiver) = mpsc::channel();
+                std::thread::Builder::new()
+                    .name("lotus-update-install".into())
+                    .spawn(move || {
+                        let result = std::panic::catch_unwind(|| install(&staged, timing))
+                            .unwrap_or(Err(UpdateIssue::InstallFailed));
+                        let _ = sender.send(result);
+                        wake();
+                    })
+                    .map_err(|error| {
+                        record_error("settings.update_worker", &error);
+                        UpdateIssue::InstallFailed
+                    })?;
+                self.installer = Some(receiver);
+                self.state = UpdateState::Preparing;
+                self.discard_offer();
+            }
             _ => return Err(UpdateIssue::OfferExpired),
         }
         Ok(())
@@ -120,6 +156,21 @@ impl SettingsUpdates {
 
     // The worker keeps its lease until drain, so at most one result has an owner.
     pub(super) fn drain_results(&mut self, window: &SettingsWindow) {
+        // An accepted install belongs to the dock, even if Settings was reopened.
+        if let Some(receiver) = &self.installer {
+            let result = match receiver.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Err(UpdateIssue::InstallFailed),
+            };
+            self.installer = None;
+            self.state = result.map_or(UpdateState::Enabled, UpdateState::Scheduled);
+            if let Some((_, replies)) = window.update_target() {
+                let _ =
+                    replies.try_send(Reply::Update(result.map(UpdateOutcome::Scheduled)));
+            }
+            return;
+        }
         let result = self.checker.drain().last();
         if let Some(result) = result
             && let Some(job) = self.job.take()
@@ -141,22 +192,28 @@ impl SettingsUpdates {
                 UpdateStatus::Available { release, .. } => {
                     Ok(self.offer_release(job, release))
                 }
-                UpdateStatus::Current { release } if !job.installed => {
-                    Ok(self.offer_release(job, release))
-                }
                 UpdateStatus::Current { .. } | UpdateStatus::Ahead { .. } => {
                     Ok(UpdateOutcome::Current)
                 }
             },
             UpdateResult::Staged(Ok(staged)) => {
                 let version = display_version(&staged.version);
+                let Some(Offer {
+                    artifact: Artifact::Release(release),
+                    ..
+                }) = self.offer.take()
+                else {
+                    return Err(UpdateIssue::OfferExpired);
+                };
+                let can_restart = release.timing == InstallTiming::RestartDock
+                    && Supervisor::inherited().is_some_and(|host| host.is_attached());
                 self.offer = Some(Offer {
                     source: job,
-                    artifact: Artifact::Staged,
+                    artifact: Artifact::Staged(staged, can_restart),
                 });
                 Ok(UpdateOutcome::Ready {
                     version,
-                    installed: job.installed,
+                    can_restart,
                 })
             }
             UpdateResult::Checked(Err(error)) => {
@@ -178,6 +235,35 @@ impl SettingsUpdates {
             artifact: Artifact::Release(release),
         });
         UpdateOutcome::Available { version, notes }
+    }
+}
+
+fn install(
+    staged: &StagedUpdate,
+    timing: InstallTiming,
+) -> Result<UpdateSchedule, UpdateIssue> {
+    let supervisor = if timing == InstallTiming::RestartDock {
+        Some(
+            Supervisor::inherited()
+                .filter(Supervisor::is_attached)
+                .ok_or(UpdateIssue::InstallFailed)?,
+        )
+    } else {
+        None
+    };
+    start_install(staged, timing).map_err(|error| {
+        record_error("settings.update_install", &error);
+        UpdateIssue::InstallFailed
+    })?;
+    let Some(supervisor) = supervisor else {
+        return Ok(UpdateSchedule::NextSignIn);
+    };
+    match supervisor.request_restart() {
+        Ok(()) => Ok(UpdateSchedule::RestartRequested),
+        Err(error) => {
+            record_error("settings.update_restart", &error);
+            Ok(UpdateSchedule::RestartFailed)
+        }
     }
 }
 

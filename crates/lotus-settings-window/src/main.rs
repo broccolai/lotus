@@ -14,11 +14,11 @@ mod view;
 mod workspace;
 
 use iced::{Subscription, Task, Theme, window};
-use lotus_framework_ui::{about, desktop, theme};
+use lotus_framework_ui::{desktop, theme};
 use lotus_settings_protocol::{
     self as preview, AppRequest, GeneralOptions, MascotPick, MascotSelection, Reply,
     Request, SearchOptions, SettingsChange, SettingsSnapshot, SetupOutcome, StatusOptions,
-    SupportAction, SupportOutcome, TaskbarOptions, UpdateAction, UpdateOutcome,
+    SupportAction, SupportOutcome, TaskbarOptions, UpdateAction, UpdateState,
 };
 
 use crate::dock_appearance::{Draft, Edit};
@@ -63,7 +63,7 @@ enum Message {
     Status(StatusEdit),
     Search(SearchEdit),
     Apps(apps::Event),
-    Update(about::Event),
+    Update(UpdateAction),
     FromDock(Option<Reply>),
     Apply,
     Revert,
@@ -99,7 +99,7 @@ enum Pending {
     Save,
     PickMascot,
     Apps,
-    Update(UpdateAction),
+    Update,
     Support(SupportAction),
     Setup,
 }
@@ -226,9 +226,7 @@ impl Settings {
             _ if self.setup.is_some() => return Task::none(),
             Message::CheckUpdates if !self.support.restart_required() => {
                 let navigate = self.select_page(Page::About);
-                let check = self.update(Message::Update(about::Event::Update(
-                    lotus_framework_ui::updates::Action::Check,
-                )));
+                let check = self.update(Message::Update(UpdateAction::Check));
                 return Task::batch([navigate, check]);
             }
             Message::Page(page) => return self.select_page(page),
@@ -265,13 +263,14 @@ impl Settings {
                         }
                     }
                     Message::Update(event) => {
-                        let has_changes = session.has_changes();
+                        let has_changes =
+                            session.has_changes() || session.draft.editing_color();
                         if let Some(action) = self
                             .updates
                             .as_mut()
                             .and_then(|updates| updates.action(event, has_changes))
                         {
-                            session.pending = Some(Pending::Update(action));
+                            session.pending = Some(Pending::Update);
                             return send(Request::Update(action));
                         }
                     }
@@ -379,14 +378,18 @@ impl Settings {
             Some(Reply::Opened {
                 settings,
                 version,
-                updates_allowed,
+                updates,
                 desktop_mode,
                 setup,
             }) => {
                 self.confirm_close = None;
                 self.version = version;
-                self.session = Some(Session::new(settings));
-                self.updates = updates_allowed.then(updates::Updates::default);
+                let mut session = Session::new(settings);
+                if updates == UpdateState::Preparing {
+                    session.pending = Some(Pending::Update);
+                }
+                self.session = Some(session);
+                self.updates = updates::Updates::new(updates);
                 self.desktop_mode = desktop_mode;
                 self.support = support::State::new(desktop_mode);
                 self.setup = setup.map(setup::FirstRun::new);
@@ -459,13 +462,11 @@ impl Settings {
             }
             Some(Reply::Update(result)) => {
                 if let Some(session) = &mut self.session
-                    && let Some(Pending::Update(action)) = session.pending
+                    && let Some(Pending::Update) = session.pending
                     && let Some(updates) = &mut self.updates
                 {
-                    let installing = matches!(result, Ok(UpdateOutcome::Installing));
-                    if updates.receive(action, result) && !installing {
-                        session.pending = None;
-                    }
+                    updates.receive(result);
+                    session.pending = None;
                 }
                 return self.search_apps();
             }
@@ -527,7 +528,7 @@ impl Settings {
             && session.saved.general.update_channel != settings.general.update_channel
             && let Some(updates) = &mut self.updates
         {
-            *updates = updates::Updates::default();
+            updates.reset_offer();
         }
     }
 

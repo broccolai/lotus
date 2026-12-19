@@ -77,7 +77,7 @@ impl SettingsRuntime {
     ) -> bool {
         match self.window.open(
             applied,
-            self.updates.allowed(),
+            self.updates.state(),
             self.desktop_mode,
             focus,
             setup,
@@ -212,7 +212,7 @@ impl ModuleHost {
                 self.settings.updates.handle_action(
                     window,
                     action,
-                    dock.settings().update_channel,
+                    dock.settings().update_channel.effective(),
                     mode,
                 );
                 None

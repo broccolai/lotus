@@ -37,7 +37,7 @@ impl SettingsWindow {
     pub(super) fn open(
         &mut self,
         settings: &DockSettings,
-        updates_allowed: bool,
+        updates: protocol::UpdateState,
         desktop_mode: lotus_settings_protocol::DesktopMode,
         focus: Option<&SettingsApplicationRecord>,
         setup: Option<SetupOptions>,
@@ -50,12 +50,8 @@ impl SettingsWindow {
             return Ok(true);
         }
         self.close();
-        let mut session = Session::start(
-            settings_snapshot(settings),
-            updates_allowed,
-            desktop_mode,
-            setup,
-        )?;
+        let mut session =
+            Session::start(settings_snapshot(settings), updates, desktop_mode, setup)?;
         if focus.is_some() && !session.activate(focus) {
             return Ok(false);
         }
@@ -218,7 +214,7 @@ impl Session {
 
     fn start(
         settings: SettingsSnapshot,
-        updates_allowed: bool,
+        updates: protocol::UpdateState,
         desktop_mode: lotus_settings_protocol::DesktopMode,
         setup: Option<SetupOptions>,
     ) -> io::Result<Self> {
@@ -257,7 +253,7 @@ impl Session {
                 let opened = Reply::Opened {
                     settings,
                     version: env!("CARGO_PKG_VERSION").into(),
-                    updates_allowed,
+                    updates,
                     desktop_mode,
                     setup,
                 };
