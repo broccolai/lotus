@@ -24,7 +24,9 @@ DisableWelcomePage=yes
 UsePreviousAppDir=no
 SetupIconFile=..\crates\lotus-app\assets\lotus.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
-CloseApplications=no
+CloseApplications=yes
+CloseApplicationsFilter=lotus.exe,lotus-settings.exe
+SetupMutex=Local\Lotus.Setup
 RestartApplications=no
 OutputDir=..\dist
 OutputBaseFilename=lotus-v{#MyAppVersion}-windows-x86_64-setup
@@ -61,7 +63,7 @@ Type: files; Name: "{app}\lotus-release.json"
 Type: files; Name: "{app}\lotus-first-run.pending"
 
 [Run]
-Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: "Choose the desktop for future sign-ins (administrator approval required)"; Flags: postinstall skipifsilent runasoriginaluser nowait
+Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: "Choose the desktop for future sign-ins (administrator approval required)"; Check: not UpdatingDesktop; Flags: postinstall skipifsilent runasoriginaluser nowait
 
 [Icons]
 Name: "{group}\Lotus desktop choice"; Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"
@@ -83,6 +85,32 @@ function CloseHandle(Handle: THandle): Boolean;
 
 var
   ShellLease: THandle;
+  ManualPayload, MigrateDesktop: Boolean;
+
+function UpdatingDesktop(): Boolean;
+begin
+  Result := ManualPayload or MigrateDesktop;
+end;
+
+function SelectedLauncher(): Boolean;
+var
+  Policy, Launcher: String;
+begin
+  Launcher := ExpandConstant('{localappdata}\Programs\Lotus\lotus-shell.exe');
+  Result := RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Policies\System', 'Shell', Policy) and
+    ((CompareText(Trim(Policy), Launcher) = 0) or (CompareText(Trim(Policy), '"' + Launcher + '"') = 0));
+end;
+
+function PreviousSetup(var Version: String): Boolean;
+var
+  Root, Location: String;
+begin
+  Root := ExpandConstant('{localappdata}\Programs\Lotus');
+  Result := RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{EB208C8B-11C0-4B22-93A9-8113140647AA}_is1', 'InstallLocation', Location) and
+    (CompareText(RemoveBackslashUnlessRoot(Location), Root) = 0) and
+    FileExists(Root + '\unins000.exe') and
+    FileExists(Root + '\lotus-shell.exe') and RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{EB208C8B-11C0-4B22-93A9-8113140647AA}_is1', 'DisplayVersion', Version);
+end;
 
 function AcquireShellLease(): Boolean;
 var
@@ -104,7 +132,7 @@ end;
 
 function IsPayloadUpdate(): Boolean;
 begin
-  Result := WizardSilent and (ExpandConstant('{param:LOTUSUPDATE|}') = '{#MyAppVersion}');
+  Result := ManualPayload or (WizardSilent and (ExpandConstant('{param:LOTUSUPDATE|}') = '{#MyAppVersion}'));
 end;
 
 function PayloadDir(Param: String): String;
@@ -130,6 +158,31 @@ begin
     RaiseException('The Windows symbols did not match this release.');
 end;
 
+{ Only the 1.3 launcher needs to exit. It cannot dispatch a versioned payload.
+  Keep the policy and ask its supervisor to hand this session back normally. }
+function RetireOldDesktop(): String;
+var
+  Status, Attempt: Integer;
+begin
+  Result := 'The previous desktop could not finish closing. Nothing was replaced.';
+  if not SelectedLauncher() then Exit;
+  if CheckForMutexes('Local\Lotus.Supervisor.SingleInstance') then
+  begin
+    if not Exec(ExpandConstant('{app}\lotus-shell.exe'), '--return', ExpandConstant('{app}'),
+        SW_HIDE, ewWaitUntilTerminated, Status) or (Status <> 0) then Exit;
+  end;
+  for Attempt := 1 to 200 do
+  begin
+    if not CheckForMutexes('Local\Lotus.Supervisor.SingleInstance,Local\Lotus.Standalone.SingleInstance') then
+      if (ShellLease <> 0) or AcquireShellLease() then
+      begin
+        if SelectedLauncher() then Result := '';
+        Exit;
+      end;
+    Sleep(100);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Status: Integer;
@@ -138,6 +191,11 @@ begin
   if CompareText(ExpandConstant('{app}'), ExpandConstant('{localappdata}\Programs\Lotus')) <> 0 then
   begin
     Result := 'Use the default per-user Lotus folder.';
+    Exit;
+  end;
+  if UpdatingDesktop() and not SelectedLauncher() then
+  begin
+    Result := 'The desktop selection changed. Open Setup again.';
     Exit;
   end;
   if IsPayloadUpdate() then
@@ -162,12 +220,14 @@ begin
   except
     Result := 'Could not verify the Windows files. ' + GetExceptionMessage();
   end;
+  if (Result = '') and MigrateDesktop then Result := RetireOldDesktop();
 end;
 
 
 function InitializeSetup(): Boolean;
 var
   Answer: Integer;
+  Version, Prompt: String;
 begin
   if ExpandConstant('{param:RESTARTLOTUS|absent}') <> 'absent' then
   begin
@@ -182,28 +242,47 @@ begin
     Result := True;
     Exit;
   end;
-  if CheckForMutexes('Local\Lotus.Dock.SingleInstance,Local\Lotus.Standalone.SingleInstance') then
-  begin
-    SuppressibleMsgBox('Quit the current Lotus dock before installing. Your preferences will be kept.', mbError, MB_OK, IDOK);
-    Exit;
-  end;
+  Prompt := '--installer';
   if RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Policies\System', 'Shell') then
   begin
-    SuppressibleMsgBox('Restore Windows Explorer for sign-in before installing Lotus.', mbError, MB_OK, IDOK);
-    Exit;
-  end;
-  Result := AcquireShellLease();
-  if not Result then
+    if not SelectedLauncher() or not PreviousSetup(Version) then
+    begin
+      SuppressibleMsgBox('A different or unrecognized desktop is selected. Setup left it unchanged.', mbError, MB_OK, IDOK);
+      Exit;
+    end;
+    if (Version = '{#MyAppVersion}') or DirExists(ExpandConstant('{localappdata}\Programs\Lotus\releases\{#MyAppVersion}')) then
+    begin
+      SuppressibleMsgBox('This version is already installed or staged. Sign in again to use a staged update.', mbInformation, MB_OK, IDOK);
+      Exit;
+    end;
+    if Pos('2.', Version) = 1 then
+    begin
+      ManualPayload := True;
+      Prompt := '--installer --update';
+    end
+    else if (Version = '1.3.0') and not WizardSilent then
+    begin
+      MigrateDesktop := True;
+      Prompt := '--installer --migrate';
+    end
+    else
+    begin
+      SuppressibleMsgBox('This desktop needs a compatible interactive installer.', mbError, MB_OK, IDOK);
+      Exit;
+    end;
+  end
+  else if not AcquireShellLease() then
   begin
-    SuppressibleMsgBox('End the Lotus desktop session before running Setup.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('A different Lotus desktop is still running. No files were changed.', mbError, MB_OK, IDOK);
     Exit;
   end;
+  Result := True;
   if WizardSilent then Exit;
 
   { Closing the prompt, a crash or a missing runtime must never authorize Install. }
   Result := False;
   ExtractTemporaryFile('lotus-settings.exe');
-  if not Exec(ExpandConstant('{tmp}\lotus-settings.exe'), '--installer',
+  if not Exec(ExpandConstant('{tmp}\lotus-settings.exe'), Prompt,
               ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Answer) then
   begin
     MsgBox('could not open the installer.', mbError, MB_OK);
@@ -275,14 +354,19 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Status: Integer;
+  Command: String;
 begin
-  if (CurStep = ssPostInstall) and not IsPayloadUpdate() then
-  begin
-    RemoveLegacyStartupEntry();
-    if not WizardSilent then
-      if not SaveStringToFile(ExpandConstant('{app}\lotus-first-run.pending'), '1', False) then
-        RaiseException('Could not schedule first run.');
-  end;
+  if CurStep <> ssPostInstall then Exit;
+  if not IsPayloadUpdate() then RemoveLegacyStartupEntry();
+  if not UpdatingDesktop() then Exit;
+  if ManualPayload then Command := '--stage-installed-update'
+  else Command := '--upgrade-sign-in';
+  if not Exec(PayloadDir('') + '\lotus-shell.exe', Command, PayloadDir(''),
+      SW_HIDE, ewWaitUntilTerminated, Status) or (Status <> 0) then
+    RaiseException('Could not confirm this update for sign-in. Check the Lotus desktop choice before signing out.');
+  WizardForm.FinishedLabel.Caption := 'Lotus will update at your next sign-in. Your settings are unchanged.';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

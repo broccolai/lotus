@@ -42,6 +42,11 @@ fn run() -> Result<()> {
         }
         Some("--select-lotus") => return host::setup::apply(&executable, true),
         Some("--restore-windows") => return host::setup::apply(&executable, false),
+        Some("--stage-installed-update") => {
+            host::setup::verify_desktop()?;
+            return Ok(lotus_windows::update::stage_installed_update()?);
+        }
+        Some("--upgrade-sign-in") => return permission::upgrade_sign_in(&executable),
         Some("--verify-desktop") => return host::setup::verify_desktop(),
         Some("--material-helper") => return host::run_material_helper(),
         Some("--try-acrylic" | "--stop-acrylic")

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub use delivery::{
-    boot_payload, dock_payload, installed_root, pending_sign_in, start_install,
+    boot_payload, dock_payload, installed_root, pending_sign_in, stage_installed_update,
+    start_install,
 };
 pub use lotus_core::settings::UpdateChannel;
 use lotus_framework_storage::{JsonError, JsonFile, JsonFormat, WriteMode};

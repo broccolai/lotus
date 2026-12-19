@@ -1,6 +1,9 @@
 Lotus 2.0 prerelease - Windows 11 26H2 x64
 
-Quit the previous Lotus dock before installing. You do not need to uninstall it.
+Already using Lotus 2? Open Setup and choose update. Keep using your desktop
+until your next sign-in. You do not need to quit or switch back to Windows.
+For 1.3, Setup returns this session to Explorer and keeps Lotus selected.
+For a first install or an older companion dock, follow the steps below.
 Setup replaces the old dock in the default installation folder and removes
 its matching automatic startup entry. It leaves both settings folders intact.
 
@@ -25,7 +28,7 @@ If Explorer stays active, reopen Lotus desktop choice and restore Windows.
 
 Return to Windows
 Open Lotus desktop choice, approve with the same account and confirm restore.
-Sign out and back in to Explorer before uninstalling or updating.
+Sign out and back in to Explorer before uninstalling.
 If the desktop does not appear, press Ctrl+Shift+Esc and use Run new task:
 "%LOCALAPPDATA%\Programs\Lotus\lotus-shell.exe" --choose-desktop
 

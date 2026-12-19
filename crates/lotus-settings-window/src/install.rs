@@ -29,6 +29,7 @@ pub(super) fn title_bar<'a, M: Clone + 'a>(drag: M, close: Option<M>) -> Element
 #[derive(Default)]
 struct Prompt {
     backdrop: bool,
+    update: Option<&'static str>,
 }
 
 impl Prompt {
@@ -67,12 +68,19 @@ impl Prompt {
         let body = column![
             mark(128.0),
             wordmark(46.0),
-            theme::caption("windows shell replacement"),
+            theme::caption(self.update.unwrap_or("windows shell replacement")),
             Space::new().height(24),
-            Button::new("install", Event::Install)
-                .primary()
-                .width(ActionWidth::Dialog)
-                .view(),
+            Button::new(
+                if self.update.is_some() {
+                    "update"
+                } else {
+                    "install"
+                },
+                Event::Install
+            )
+            .primary()
+            .width(ActionWidth::Dialog)
+            .view(),
         ]
         .align_x(Center);
         desktop::Window::standalone().view(
@@ -92,7 +100,18 @@ impl Prompt {
 pub(super) fn run() -> iced::Result {
     desktop::application(
         desktop::WindowRole::Settings,
-        Prompt::default,
+        || Prompt {
+            update: match std::env::args_os()
+                .nth(2)
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str)
+            {
+                Some("--update") => Some("ready at next sign-in - keep your apps open"),
+                Some("--migrate") => Some("windows takes over until your next sign-in"),
+                _ => None,
+            },
+            ..Prompt::default()
+        },
         Prompt::update,
         Prompt::view,
     )

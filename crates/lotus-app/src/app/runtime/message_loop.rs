@@ -203,14 +203,14 @@ impl MessageLoop<'_, '_> {
         if self.awaiting_first_frame && self.dock_ready() && !self.primary_dock.is_dirty() {
             lotus_windows::desktop::host::ready(self.primary_dock.window().handle())?;
             self.awaiting_first_frame = false;
-            if self.runtime.open_onboarding {
-                match self.auxiliary.open_onboarding(self.dock_model.settings()) {
-                    Ok(()) => crate::app::startup::finish_first_run(),
-                    Err(error) => lotus_windows::diagnostics::record_message(
-                        "startup.onboarding",
-                        &error.to_string(),
-                    ),
-                }
+            if self.runtime.open_onboarding
+                && let Err(error) =
+                    self.auxiliary.open_onboarding(self.dock_model.settings())
+            {
+                lotus_windows::diagnostics::record_message(
+                    "startup.onboarding",
+                    &error.to_string(),
+                );
             }
         }
         Ok(())

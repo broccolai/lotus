@@ -55,8 +55,6 @@ pub(super) fn prepare() -> Result<Option<Launch>, AppError> {
     let live_sign_in =
         session.integrates_shell() && supervisor.is_some_and(Supervisor::active_sign_in);
     let (settings, store, open_onboarding) = load_settings(session, live_sign_in)?;
-    // Setup requests the dock editor once, even for a returning preview user.
-    let open_onboarding = open_onboarding || (live_sign_in && first_run_pending());
     let post_install_health = if live_sign_in {
         prepare_installed_health(&store)
     } else {
@@ -77,21 +75,6 @@ pub(super) fn prepare() -> Result<Option<Launch>, AppError> {
         store,
         post_install_health,
     }))
-}
-
-fn first_run_pending() -> bool {
-    lotus_windows::update::is_installed().unwrap_or(false)
-        && std::env::current_exe()
-            .is_ok_and(|exe| exe.with_file_name("lotus-first-run.pending").is_file())
-}
-
-pub(super) fn finish_first_run() {
-    if first_run_pending()
-        && let Ok(exe) = std::env::current_exe()
-        && let Err(error) = fs::remove_file(exe.with_file_name("lotus-first-run.pending"))
-    {
-        lotus_windows::diagnostics::record_message("startup.first_run", &error.to_string());
-    }
 }
 
 fn prepare_installed_health(

@@ -301,6 +301,25 @@ pub(super) fn arm_full(executable: &Path, daily: bool) -> Result<()> {
     verify_daily(executable)?;
     check_launcher(executable)?;
     let markers = Markers::open()?;
+    publish_full(&markers, executable)
+}
+
+pub(super) fn upgrade_sign_in(executable: &Path) -> Result<()> {
+    check_launcher(executable)?;
+    verify_daily(executable)?;
+    let markers = Markers::open()?;
+    if !markers.matches(DAILY, executable)
+        || [STARTING, ONCE, RUNNING, TRIAL]
+            .iter()
+            .any(|name| markers.root.join(name).exists())
+        || !host::selected_by_policy(executable)
+    {
+        return Err("Recurring desktop selection changed during setup".into());
+    }
+    publish_full(&markers, executable)
+}
+
+fn publish_full(markers: &Markers, executable: &Path) -> Result<()> {
     // Publish the constraint first. An interrupted upgrade must never leave a
     // newly usable ordinary grant. Publish daily last on a fresh installation.
     markers.publish(executable, FULL)?;

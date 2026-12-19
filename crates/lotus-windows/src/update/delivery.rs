@@ -129,21 +129,57 @@ pub fn start_install(update: &StagedUpdate, timing: InstallTiming) -> Result<(),
     if !status.success() {
         return Err(Error::Delivery(format!("Setup exited with {status}")));
     }
-    let dir = payload(&root, &update.version)?;
+    publish(
+        &root,
+        &Selection {
+            version: update.version.clone(),
+            restart_dock: timing == InstallTiming::RestartDock,
+            previous_dock: (!paths_equal(&exe, &root.join(DOCK)))
+                .then(|| env!("CARGO_PKG_VERSION").to_owned()),
+        },
+    )
+}
+
+/// Interactive Setup runs this from the new version directory. Silent Setup
+/// leaves publication to the calling dock, which already holds the lease.
+pub fn stage_installed_update() -> Result<(), Error> {
+    let _lease = super::lock_update_journal()?;
+    let exe = env::current_exe().map_err(Error::CurrentExecutable)?;
+    let root = installed_root(&exe).ok_or(Error::InvalidInstallDirectory)?;
+    let version = env!("CARGO_PKG_VERSION");
+    if !paths_equal(&exe, &payload(&root, version)?.join(SHELL))
+        || !host::selected_by_policy(&root.join(SHELL))
+    {
+        return Err(Error::UpdatesUnavailable);
+    }
+    let previous = selection(&root)?;
+    if let Some(old) = &previous {
+        payload(&root, &old.version)?;
+        let parse = |s: &str| semver::Version::parse(s).map_err(|_| Error::InvalidSource);
+        if parse(&old.version)? >= parse(version)? {
+            return Err(Error::InvalidSource);
+        }
+    }
+    publish(
+        &root,
+        &Selection {
+            version: version.to_owned(),
+            restart_dock: false,
+            previous_dock: previous.map(|s| s.version),
+        },
+    )
+}
+
+fn publish(root: &Path, next: &Selection) -> Result<(), Error> {
+    let dir = payload(root, &next.version)?;
     if std::fs::read(dir.join(super::POST_INSTALL_HEALTH_MARKER_NAME))
         .ok()
         .as_deref()
-        != Some(update.version.as_bytes())
+        != Some(next.version.as_bytes())
     {
         return Err(Error::InvalidSource);
     }
-    let next = Selection {
-        version: update.version.clone(),
-        restart_dock: timing == InstallTiming::RestartDock,
-        previous_dock: (!paths_equal(&exe, &root.join(DOCK)))
-            .then(|| env!("CARGO_PKG_VERSION").to_owned()),
-    };
     JsonFile::new(&root.join(RECEIPT))
-        .write(&next, JsonFormat::Compact, WriteMode::Replace)
+        .write(next, JsonFormat::Compact, WriteMode::Replace)
         .map_err(|e| Error::Delivery(e.to_string()))
 }
