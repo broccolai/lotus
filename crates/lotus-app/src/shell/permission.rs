@@ -16,6 +16,9 @@ const STARTING: &str = "starting";
 const TRIAL: &str = "native-once";
 const NATIVE: &str = "native-daily";
 const RUNNING: &str = "native-running";
+// A constraint, never a grant. It survives failed and interrupted attempts so
+// the ordinary first-frame renewal cannot silently select a reduced desktop.
+const FULL: &str = "full-required";
 const NATIVE_MARKERS: &[&str] = &[RUNNING, NATIVE, TRIAL];
 const ALL: &[&str] = &[STARTING, DAILY, ONCE, RUNNING, NATIVE, TRIAL];
 
@@ -23,6 +26,7 @@ pub(super) enum Mode {
     Rehearsal,
     Once,
     Daily(Pending, Native),
+    Full(Pending, Pending),
 }
 
 pub(super) enum Native {
@@ -141,6 +145,40 @@ impl Markers {
         }
     }
 
+    fn require_full(&self, executable: &Path) -> Result<()> {
+        if ![FULL, DAILY, NATIVE]
+            .iter()
+            .all(|name| self.matches(name, executable))
+            || self.root.join(STARTING).try_exists()?
+            || self.root.join(RUNNING).try_exists()?
+            || self.root.join(TRIAL).try_exists()?
+            || self.root.join(ONCE).try_exists()?
+        {
+            return Err("Full Lotus sign-in is incomplete or was interrupted. Restore Windows in Lotus desktop choice, then open Setup again.".into());
+        }
+        Ok(())
+    }
+
+    fn begin_full(self, executable: &Path) -> Result<Mode> {
+        self.require_full(executable)?;
+        // Verification may read the symbol cache. Leave cancellation available
+        // and keep both grants armed on a compatibility refusal.
+        drop(self);
+        let compatible = verify_daily(executable);
+        let markers = Self::open()?;
+        markers.require_full(executable)?;
+        if let Err(error) = compatible {
+            markers.outcome("deferred");
+            return Err(
+                format!("Full Lotus services could not be verified: {error}").into(),
+            );
+        }
+        let daily = markers.claim(executable, DAILY, STARTING)?;
+        let native = markers.claim(executable, NATIVE, RUNNING)?;
+        markers.outcome("pending");
+        Ok(Mode::Full(daily, native))
+    }
+
     fn native(self, executable: &Path) -> Result<Native> {
         let trial = self.matches(TRIAL, executable);
         let interrupted = self.matches(RUNNING, executable);
@@ -243,7 +281,7 @@ impl Drop for Pending {
     }
 }
 
-pub(super) fn arm(executable: &Path, daily: bool) -> Result<()> {
+fn check_launcher(executable: &Path) -> Result<()> {
     if !host::selected_by_policy(executable) || !host::can_arm_trial() {
         return Err("Select this launcher by policy and arm from Explorer or a running Lotus sign-in session".into());
     }
@@ -252,11 +290,35 @@ pub(super) fn arm(executable: &Path, daily: bool) -> Result<()> {
             return Err(format!("Missing {file}").into());
         }
     }
+    Ok(())
+}
+
+pub(super) fn arm_full(executable: &Path, daily: bool) -> Result<()> {
+    if !daily {
+        return Err("Full Lotus services require recurring sign-in".into());
+    }
+    check_launcher(executable)?;
+    verify_daily(executable)?;
+    check_launcher(executable)?;
+    let markers = Markers::open()?;
+    // Publish the constraint first. An interrupted upgrade must never leave a
+    // newly usable ordinary grant. Publish daily last on a fresh installation.
+    markers.publish(executable, FULL)?;
+    markers.remove(&[STARTING, ONCE, RUNNING, TRIAL])?;
+    markers.publish(executable, NATIVE)?;
+    markers.publish(executable, DAILY)?;
+    markers.outcome("full-requested");
+    Ok(())
+}
+
+pub(super) fn arm(executable: &Path, daily: bool) -> Result<()> {
+    check_launcher(executable)?;
     let markers = Markers::open()?;
     if markers.matches(NATIVE, executable) || markers.matches(RUNNING, executable) {
         markers.outcome("ordinary-requested");
     }
     markers.remove(ALL)?;
+    markers.remove(&[FULL])?;
     let name = if daily {
         DAILY
     } else {
@@ -279,12 +341,13 @@ pub(super) fn arm_native(executable: &Path, daily: bool) -> Result<()> {
         return Err("Native services require a healthy recurring Lotus setup".into());
     }
     markers.remove(NATIVE_MARKERS)?;
-    let name = if daily {
-        NATIVE
+    if daily {
+        markers.publish(executable, NATIVE)
     } else {
-        TRIAL
-    };
-    markers.publish(executable, name)
+        markers.publish(executable, TRIAL)?;
+        markers.remove(&[FULL])?;
+        Ok(())
+    }
 }
 
 fn verify_daily(executable: &Path) -> Result<()> {
@@ -298,6 +361,7 @@ fn verify_daily(executable: &Path) -> Result<()> {
 pub(super) fn cancel() -> Result<()> {
     let markers = Markers::open()?;
     markers.remove(ALL)?;
+    markers.remove(&[FULL])?;
     markers.outcome("cancelled");
     Ok(())
 }
@@ -305,6 +369,7 @@ pub(super) fn cancel() -> Result<()> {
 pub(super) fn cancel_native() -> Result<()> {
     let markers = Markers::open()?;
     markers.remove(NATIVE_MARKERS)?;
+    markers.remove(&[FULL])?;
     markers.outcome("cancelled");
     Ok(())
 }
@@ -315,6 +380,9 @@ pub(super) fn discard_one_use() -> Result<()> {
 
 pub(super) fn begin(executable: &Path) -> Result<Option<Mode>> {
     let markers = Markers::open()?;
+    if markers.root.join(FULL).try_exists()? {
+        return markers.begin_full(executable).map(Some);
+    }
     if markers.matches(DAILY, executable) {
         markers.remove(&[ONCE])?;
         let daily = markers.claim(executable, DAILY, STARTING)?;
