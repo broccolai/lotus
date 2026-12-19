@@ -99,6 +99,53 @@ The following RVAs are lookup aids for this build only.
   [desktop experiments](windows-shell-components.md#desktop-view-and-wallpaper)
   for what the guest actually demonstrated.
 
+## Dock and input comparison, 18 December
+
+Static observations on the installed Windows build, using Explorer,
+ExplorerFrame and Taskbar.dll with matching public symbols. Taskbar.pdb
+identity E6BFF37F792CE007D4416BBD8DDEAFDA1. No gesture or delivery tests
+in this pass. None of these routes establishes an Application Manager
+dependency. Record that separately if a comparison demonstrates one.
+
+1. **Application attention.** The [existing shell hook](../crates/lotus-windows/src/desktop/notification_area/minimize.rs)
+   handles minimize targets. [HSHELL_FLASH](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registershellhookwindow)
+   carries the requesting window. Taskbar has CWindowTaskItem::v_OnFlashingChange
+   (0x84f30), CTaskBtnGroup::NotifyFlashingChange (0x9f910) and per-group
+   IsRequestingAttention (0x1b734). Verify actual delivery first. Test two
+   background windows in one group, focus one, close the other, then reuse
+   its handle. Bind requests to tracked window identity. Respect the Windows
+   flashing preference and avoid perpetual animation.
+2. **Application progress.** The tray broadcast TaskbarCreated tells clients
+   to restore tray icons. [TaskbarButtonCreated](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-itaskbarlist3)
+   goes to each eligible application window once its button is available.
+   Lotus has the former. Providing the latter requires a working receiver
+   first. ExplorerFrame SetProgressValue (0xd1cd0) and SetProgressState
+   (0xe5cd0) both look up TaskbandHWND. Taskbar.dll matches the window,
+   updates CTaskItem and refreshes presentation (0x185b8 and 0x18254).
+   Group at presentation time using [Windows priority and tie rules](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-itaskbarlist3-setprogressstate).
+   Test a client that waits for readiness, error, pause, resume, clear,
+   multiple windows and dock restart. Verify overlay ownership separately.
+   [ManagedShell](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.WindowsTasks/TasksService.cs)
+   is an independent example of both sides of this handshake.
+3. **Numbered apps.** Taskbar.dll routes HandleWinNumHotKey through TrayUI
+   (0xd9d40) and CTaskListWnd (0x1495f0), which calls _HandleClick at
+   0x149833. Route to the existing dock action in displayed app order.
+   Check pinned but closed apps, excluded utilities, multiple windows and
+   reordering. Avoid a second launch or window-selection implementation.
+4. **Windows input panels.** Explorer's _HandleGlobalHotkey calls separate
+   handlers for Run (0x85aea), expressive input (0x85d21), dictation
+   (0x85d3b) and clipboard history (0x85d48). The Lotus desktop shortcut
+   module routes Show Desktop, Files and Snip. Check existing Windows
+   ownership for each shortcut before adding any binding. Confirm visible UI
+   and paste into the original focused editor. A working clipboard alone
+   does not prove the history UI exists.
+5. **Third-party edge bars.** CTray::_OnAppBarMessage (0x612d0) dispatches
+   registration, query, positioning, removal and auto-hide. Lotus reserves
+   work area for its own displays. Its AppBarLayout calculates geometry.
+   It does not implement a broker for [other edge bars](https://learn.microsoft.com/en-us/windows/win32/shell/application-desktop-toolbars).
+   Only pursue with a concrete client. Test a second bar attaching and
+   leaving, then maximize and check work-area restoration on both displays.
+
 ## Notification comparison, 18 December
 
 Three fresh offline 26100.8875 guests used the same experimental desktop,
