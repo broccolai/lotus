@@ -10,6 +10,4 @@ mod window_events;
 mod work;
 
 pub(super) use message_loop::{flush_frame, run_message_loop};
-pub(super) use presentation::{
-    apply_fullscreen_visibility, present_dock_change, resize_surface,
-};
+pub(super) use presentation::{apply_fullscreen_visibility, resize_surface};

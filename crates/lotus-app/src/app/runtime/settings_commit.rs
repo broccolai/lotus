@@ -20,6 +20,7 @@ pub(super) fn apply_persisted_settings(
         return Ok(());
     }
 
+    let previous_size = context.dock_model.scene().desired_size();
     let impact = SettingsImpact::between(context.dock_model.settings(), &settings);
     let applications = context.auxiliary.reconcile_application_view(
         context.window_tracker.current_windows(),
@@ -49,12 +50,13 @@ pub(super) fn apply_persisted_settings(
     )?;
 
     if matches!(reason, SettingsSaveReason::Pin) {
-        return present_dock_change(
-            context.primary_dock,
-            context.graphics,
-            context.auxiliary,
-            context.dock_model,
-        );
+        if context.dock_model.scene().desired_size() != previous_size {
+            context
+                .primary_dock
+                .resize_for_model(context.graphics, context.dock_model)?;
+        }
+        context.primary_dock.invalidate();
+        return Ok(());
     }
     if !impact.changed {
         return Ok(());

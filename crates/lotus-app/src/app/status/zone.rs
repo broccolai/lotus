@@ -120,6 +120,31 @@ impl StatusZone {
         Ok(())
     }
 
+    // Keep the HWND, backdrop and status readings intact for content-only
+    // changes. Scene replacement also reconciles presses against the session.
+    pub(super) fn update_media(
+        &mut self,
+        placement: Option<DockZone>,
+        media_zone: DockZone,
+        media: Option<&MediaItem>,
+    ) -> bool {
+        if self.zone != placement {
+            return false;
+        }
+        if placement != Some(media_zone) {
+            return true;
+        }
+        // Media width depends only on presence and metadata mode at a fixed DPI.
+        if self.scene.media().map(|item| item.show_metadata)
+            != media.map(|item| item.show_metadata)
+        {
+            return false;
+        }
+        self.scene.replace_media(media.cloned());
+        self.invalidate();
+        true
+    }
+
     pub(super) fn set_visible(&self, dock_visible: bool) {
         self.window.set_visible(dock_visible && self.zone.is_some());
     }

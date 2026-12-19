@@ -21,6 +21,27 @@ use crate::app::monitors::MonitorDocks;
 use crate::app::status::StatusRuntime;
 use crate::app::switcher::SwitcherRuntime;
 
+// A dock redraw also schedules the frame that presents auxiliary surfaces.
+#[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub(in crate::app) enum PresentationChange {
+    #[default]
+    None,
+    Frame,
+    Dock,
+}
+
+impl PresentationChange {
+    const fn from_changes(dock: bool, auxiliary: bool) -> Self {
+        if dock {
+            Self::Dock
+        } else if auxiliary {
+            Self::Frame
+        } else {
+            Self::None
+        }
+    }
+}
+
 pub(super) struct ModuleHost {
     lifecycle: lifecycle::ModuleLifecycle,
     desktop: desktop::DesktopServices,

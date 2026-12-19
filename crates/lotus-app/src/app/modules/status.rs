@@ -4,10 +4,11 @@ use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::{DockWindow, PointerEvent, StatusEvent};
 
-use super::ModuleHost;
+use super::{ModuleHost, PresentationChange};
 use crate::app::AppError;
 use crate::app::dock::DockRuntime;
 use crate::app::status::ZoneAction;
+
 impl ModuleHost {
     pub(in crate::app) fn refresh_status(&mut self, settings: &DockSettings) {
         self.status.refresh(settings);
@@ -21,8 +22,22 @@ impl ModuleHost {
         }
     }
 
-    pub(in crate::app) fn drain_media(&mut self, dock_model: &mut DockRuntime) -> bool {
-        self.media.drain(dock_model)
+    pub(in crate::app) fn drain_media(
+        &mut self,
+        dock: &DockWindow,
+        model: &mut DockRuntime,
+        graphics: &mut DeviceState,
+    ) -> Result<PresentationChange, AppError> {
+        if !self.media.drain(model) || self.lifecycle.is_setup() {
+            return Ok(PresentationChange::None);
+        }
+        let settings = model.settings();
+        if settings.media_zone == settings.dock_zone {
+            return Ok(PresentationChange::Dock);
+        }
+        self.status
+            .sync_media(dock, settings, model.media(), graphics)?;
+        Ok(PresentationChange::Frame)
     }
 
     pub(in crate::app) fn set_status_visible(&mut self, visible: bool) {

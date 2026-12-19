@@ -1,33 +1,7 @@
-use super::ModuleHost;
+use super::{ModuleHost, PresentationChange};
 use crate::app::AppError;
 use crate::app::applications::{ApplicationView, HydratedIconBatch};
 use crate::app::dock::DockRuntime;
-
-pub(in crate::app) enum ApplicationChange {
-    None,
-    Frame,
-    Dock,
-}
-
-impl ApplicationChange {
-    const fn from_changes(dock: bool, auxiliary: bool) -> Self {
-        if dock {
-            Self::Dock
-        } else if auxiliary {
-            Self::Frame
-        } else {
-            Self::None
-        }
-    }
-
-    pub(in crate::app) const fn requests_frame(&self) -> bool {
-        !matches!(self, Self::None)
-    }
-
-    pub(in crate::app) const fn dock_presentation_changed(&self) -> bool {
-        matches!(self, Self::Dock)
-    }
-}
 
 impl ModuleHost {
     pub(in crate::app) fn reconcile_application_view(
@@ -46,7 +20,7 @@ impl ModuleHost {
         dock_model: &mut DockRuntime,
         tracker: &lotus_windows::window_tracker::WindowTracker,
         graphics: &mut lotus_windows::graphics::DeviceState,
-    ) -> Result<ApplicationChange, AppError> {
+    ) -> Result<PresentationChange, AppError> {
         // Search can open after discovery completes but before this wake runs.
         // Its generation must never gate the dock or switcher's publication.
         let previous = self.applications.view();
@@ -66,7 +40,7 @@ impl ModuleHost {
         let launcher_changed = self
             .launcher
             .refresh_catalog_if_ready(dock, catalog, graphics)?;
-        Ok(ApplicationChange::from_changes(
+        Ok(PresentationChange::from_changes(
             dock_changed,
             launcher_changed,
         ))
@@ -75,7 +49,7 @@ impl ModuleHost {
     pub(in crate::app) fn drain_hydrated_icons(
         &mut self,
         dock_model: &mut DockRuntime,
-    ) -> ApplicationChange {
+    ) -> PresentationChange {
         let HydratedIconBatch {
             launcher,
             switcher,
@@ -88,6 +62,6 @@ impl ModuleHost {
         let dock_changed = dock_model.drain_hydrated_window_icons(dock);
         self.settings.drain_hydrated_application_icons(settings);
 
-        ApplicationChange::from_changes(dock_changed, launcher_changed || switcher_changed)
+        PresentationChange::from_changes(dock_changed, launcher_changed || switcher_changed)
     }
 }

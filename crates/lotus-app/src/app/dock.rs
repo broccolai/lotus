@@ -292,14 +292,13 @@ impl DockRuntime {
     pub(super) fn prepare_monitor_presentation(
         &mut self,
         targets: Vec<MonitorReplicaTarget>,
-    ) -> Result<MonitorPresentationInput, AppError> {
-        let settings = self.model.settings().clone();
+    ) -> Result<MonitorPresentationInput<'_>, AppError> {
         let replicas = targets
             .into_iter()
-            .map(|target| self.prepare_monitor_replica(target, &settings))
+            .map(|target| self.prepare_monitor_replica(target))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(MonitorPresentationInput {
-            settings,
+            settings: self.model.settings(),
             revision: self.revision,
             replicas,
         })
@@ -308,7 +307,6 @@ impl DockRuntime {
     fn prepare_monitor_replica(
         &mut self,
         target: MonitorReplicaTarget,
-        settings: &DockSettings,
     ) -> Result<MonitorReplicaInput, AppError> {
         if target.dpi == 0 {
             return Err(AppError::InvalidScene);
@@ -319,12 +317,9 @@ impl DockRuntime {
         scene.set_pressed(None);
         scene.cancel_drag();
         scene.set_mascot(self.mascot.icon());
-        scene.replace_status_items(docked_status_items(settings, target.owner));
-        if settings.show_media_controls && settings.media_zone == settings.dock_zone {
-            scene.replace_media(self.media.clone());
-        } else {
-            scene.replace_media(None);
-        }
+        // Media is already in the cloned scene. Only status depends on the monitor.
+        scene
+            .replace_status_items(docked_status_items(self.model.settings(), target.owner));
         let icon_size = scene
             .icon_size_pixels()
             .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
@@ -481,6 +476,13 @@ impl DockRuntime {
         if self.media == media {
             return false;
         }
+        let settings = self.model.settings();
+        if !settings.show_media_controls || settings.media_zone != settings.dock_zone {
+            // An external strip owns its own hit targets. Playback there must
+            // not cancel a drag on the app dock or rebuild every replica.
+            self.media = media;
+            return true;
+        }
         let action_changed = match (&self.media, &media) {
             (Some(previous), Some(current)) => {
                 previous.session != current.session
@@ -491,18 +493,16 @@ impl DockRuntime {
             (None, None) => false,
             _ => true,
         };
-        if action_changed {
+        if self.media.is_some() != media.is_some() {
+            // Adding or removing the strip moves hit targets under the pointer.
             self.invalidate_interaction();
+        } else if action_changed {
+            // Reject queued replica actions. The primary scene reconciles its
+            // own held media button without disturbing an unrelated icon drag.
+            self.interaction_revision = self.interaction_revision.wrapping_add(1);
         }
         self.media = media;
-        let docked = self.model.settings().show_media_controls
-            && self.model.settings().media_zone == self.model.settings().dock_zone;
-        if self
-            .scene
-            .replace_media(docked.then(|| self.media.clone()).flatten())
-        {
-            self.invalidate_interaction();
-        }
+        self.scene.replace_media(self.media.clone());
         self.mark_changed();
         true
     }

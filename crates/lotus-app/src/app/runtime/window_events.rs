@@ -6,7 +6,6 @@ use lotus_windows::window::DockEvent;
 use lotus_windows::window_tracker::{WindowTracker, WindowTrackerEvent};
 
 use super::dock_events;
-use super::presentation::present_dock_change;
 use crate::app::modules::ModuleHost;
 use crate::app::primary_dock::PrimaryDock;
 use crate::app::settings_persistence::SettingsPersistence;
@@ -152,20 +151,14 @@ pub(super) fn drain_tracker_snapshot(
             )
         })?;
         if context.dock_model.scene().desired_size() != previous_size {
-            measure_tracker_ui_phase(
-                TrackerUiPhase::PresentationStatusSynchronization,
-                || {
-                    complete_after_graphics_loss(
-                        present_dock_change(
-                            context.primary_dock,
-                            context.graphics,
-                            context.auxiliary,
-                            context.dock_model,
-                        ),
-                        context.graphics,
-                    )
-                },
-            )?;
+            measure_tracker_ui_phase(TrackerUiPhase::DockResize, || {
+                complete_after_graphics_loss(
+                    context
+                        .primary_dock
+                        .resize_for_model(context.graphics, context.dock_model),
+                    context.graphics,
+                )
+            })?;
         }
         context.primary_dock.invalidate();
     }

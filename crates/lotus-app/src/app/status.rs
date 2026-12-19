@@ -61,6 +61,22 @@ impl StatusRuntime {
         Ok(())
     }
 
+    pub(super) fn sync_media(
+        &mut self,
+        dock: &DockWindow,
+        settings: &DockSettings,
+        media: Option<&MediaItem>,
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
+        let occupied = occupied_external_zones(settings, media.is_some());
+        for (zone, placement) in self.zones.iter_mut().zip(occupied) {
+            if !zone.update_media(placement, settings.media_zone, media) {
+                zone.sync(dock, placement, settings, media, graphics)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn set_visible(&self, dock_visible: bool) {
         for zone in &self.zones {
             zone.set_visible(dock_visible);

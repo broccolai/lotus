@@ -49,8 +49,8 @@ pub(super) struct MonitorDockEventDrain {
     pub(super) drained_events: usize,
 }
 
-pub(super) struct MonitorPresentationInput {
-    pub(super) settings: DockSettings,
+pub(super) struct MonitorPresentationInput<'a> {
+    pub(super) settings: &'a DockSettings,
     pub(super) revision: u64,
     pub(super) replicas: Vec<MonitorReplicaInput>,
 }
@@ -186,7 +186,7 @@ impl MonitorDocks {
         &mut self,
         dock: &DockWindow,
         request: MonitorPresentationRequest,
-        input: MonitorPresentationInput,
+        input: MonitorPresentationInput<'_>,
         graphics: &mut DeviceState,
         tracker: &WindowTracker,
     ) -> Result<(), AppError> {
@@ -201,10 +201,10 @@ impl MonitorDocks {
                 Ok(())
             }
             MonitorPresentationRequest::Recreate(windows) => {
-                self.recreate(dock, windows, replicas, &settings, graphics)
+                self.recreate(dock, windows, replicas, settings, graphics)
             }
             MonitorPresentationRequest::Refresh(_) => {
-                self.refresh_content(dock, replicas, &settings, graphics)
+                self.refresh_content(dock, replicas, settings, graphics)
             }
         };
         if let Err(error) = result {
@@ -219,13 +219,13 @@ impl MonitorDocks {
                 self.reservation_revision != dock.reservation_revision();
             for replica in &mut self.docks {
                 if reservation_changed || replica.display_refresh_pending() {
-                    replica.reposition(dock, &settings)?;
+                    replica.reposition(dock, settings)?;
                 }
             }
         }
         self.reservation_revision = dock.reservation_revision();
         self.rendered_revision = revision;
-        self.sync_visibility(&settings, tracker)?;
+        self.sync_visibility(settings, tracker)?;
         Ok(())
     }
 

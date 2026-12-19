@@ -50,7 +50,7 @@ pub enum TrackerUiPhase {
     SwitcherReconciliation,
     DockModelRebuildForegroundUpdate,
     VisiblePickerReconciliation,
-    PresentationStatusSynchronization,
+    DockResize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -281,7 +281,7 @@ impl TrackerUiPhase {
         Self::SwitcherReconciliation,
         Self::DockModelRebuildForegroundUpdate,
         Self::VisiblePickerReconciliation,
-        Self::PresentationStatusSynchronization,
+        Self::DockResize,
     ];
 
     const fn index(self) -> usize {
@@ -290,7 +290,7 @@ impl TrackerUiPhase {
             Self::SwitcherReconciliation => 1,
             Self::DockModelRebuildForegroundUpdate => 2,
             Self::VisiblePickerReconciliation => 3,
-            Self::PresentationStatusSynchronization => 4,
+            Self::DockResize => 4,
         }
     }
 
@@ -302,9 +302,7 @@ impl TrackerUiPhase {
                 "dock_model_rebuild_foreground_update"
             }
             Self::VisiblePickerReconciliation => "visible_picker_reconciliation",
-            Self::PresentationStatusSynchronization => {
-                "presentation_status_synchronization"
-            }
+            Self::DockResize => "dock_resize",
         }
     }
 }
