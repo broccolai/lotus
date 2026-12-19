@@ -13,7 +13,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsIconic, IsWindow, PostMessageW, SC_CLOSE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOWNORMAL, ShowWindowAsync, SwitchToThisWindow, WM_SYSCOMMAND,
+    SW_SHOWNORMAL, ShowWindowAsync, WM_SYSCOMMAND,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -23,6 +23,7 @@ use crate::interaction::{FocusClaim, activate_exact_window};
 
 mod force_close;
 pub(crate) mod packaged;
+mod restore;
 mod shell_launch;
 
 pub use force_close::ForceCloseFailure;
@@ -131,12 +132,15 @@ pub fn execute_activation(
     match decision {
         ActivationDecision::Launch => launch(item).map(|_| ActivationCompletion::Requested),
         ActivationDecision::Minimize(window) => measure_activation(|| minimize(window)),
-        ActivationDecision::Focus(window) => measure_activation(|| focus(window)),
+        ActivationDecision::Focus(window) => {
+            measure_activation(|| focus(window, restore::Target::Application))
+        }
     }
 }
 
 fn minimize(window: TrackedWindowKey) -> Result<ActivationCompletion, ActivationError> {
     let existing = existing_window(window)?;
+    restore::cancel();
     let requested = unsafe { ShowWindowAsync(existing.hwnd, SW_MINIMIZE) }.as_bool();
     ensure_current(window)?;
     if requested {
@@ -149,33 +153,18 @@ fn minimize(window: TrackedWindowKey) -> Result<ActivationCompletion, Activation
     }
 }
 
-fn focus(window: TrackedWindowKey) -> Result<ActivationCompletion, ActivationError> {
+fn focus(
+    window: TrackedWindowKey,
+    target: restore::Target,
+) -> Result<ActivationCompletion, ActivationError> {
     let existing = existing_window(window)?;
-    let restore_queued = if unsafe { IsIconic(existing.hwnd) }.as_bool() {
-        ensure_current(window)?;
-        let queued = unsafe { ShowWindowAsync(existing.hwnd, SW_RESTORE) }.as_bool();
-        ensure_current(window)?;
-        if !queued && unsafe { IsIconic(existing.hwnd) }.as_bool() {
-            // A foreign window can reject a direct show request. Ask Windows
-            // to perform an Alt+Tab-style switch to this exact target instead.
-            // SwitchToThisWindow has no success result. Never infer focus from it.
-            ensure_current(window)?;
-            unsafe { SwitchToThisWindow(existing.hwnd, true) };
-            ensure_current(window)?;
-            return Ok(ActivationCompletion::Requested);
-        }
-        queued
-    } else {
-        false
-    };
+    restore::cancel();
+    if unsafe { IsIconic(existing.hwnd) }.as_bool() {
+        return restore::switch(window, target);
+    }
     let existing = existing_window(window)?;
     let claim = activate_exact_window(existing.hwnd);
-    let minimized = restore_queued && unsafe { IsIconic(existing.hwnd) }.as_bool();
     ensure_current(window)?;
-    if minimized {
-        // Foreground ownership can change before a queued restore runs.
-        return Ok(ActivationCompletion::Requested);
-    }
     match claim {
         FocusClaim::Owned => Ok(ActivationCompletion::Completed),
         FocusClaim::Requested => Ok(ActivationCompletion::Requested),
@@ -186,7 +175,7 @@ fn focus(window: TrackedWindowKey) -> Result<ActivationCompletion, ActivationErr
 pub fn focus_window(
     window: TrackedWindowKey,
 ) -> Result<ActivationCompletion, ActivationError> {
-    measure_activation(|| focus(window))
+    measure_activation(|| focus(window, restore::Target::Exact))
 }
 
 pub fn switch_window(
@@ -324,8 +313,10 @@ pub fn take_launch_completions() -> Vec<LaunchCompletion> {
 }
 
 pub fn activation_requests_pending() -> bool {
-    shell_launch::pending() || force_close::pending()
+    restore::pending() || shell_launch::pending() || force_close::pending()
 }
+
+pub use restore::poll_restore;
 
 pub fn take_force_close_failures() -> Vec<ForceCloseFailure> {
     force_close::take_failures()

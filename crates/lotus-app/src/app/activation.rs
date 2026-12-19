@@ -36,6 +36,7 @@ impl ActivationOutcome {
 }
 
 pub(super) fn poll_close_failures(owner: lotus_windows::WindowHandle) {
+    lotus_windows::activation::poll_restore();
     let failures = lotus_windows::activation::take_force_close_failures();
     let Some(first) = failures.first() else {
         return;
