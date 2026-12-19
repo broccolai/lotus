@@ -45,7 +45,7 @@ try {
 } catch { Write-Output 'ScreenSketch: lookup failed' }
 
 $groups = @(
-    @{ File = 'twinui.dll'; Hash = '7517676F7CB1024E86B61F5ECCA2C9489F841EE695F6FCD5B0932D49C71DE2B4'; Classes = @(
+    @{ File = 'twinui.dll'; Hash = '06BDC47D3542466C2A78F6D84E6542EBD8E399D1EA6CDD2852A7A659B17228A8'; Classes = @(
         @{ Name = 'MESSAGES'; Id = '0363215c-3b87-4c3d-8300-ff3fd3e02b91' },
         @{ Name = 'MONITORS'; Id = '205447d9-4af1-4f97-a773-e10ff2e44ead' },
         @{ Name = 'HOOKS'; Id = 'f94cdf40-02d6-4e79-89f7-b5357f3b1a39' },
@@ -55,12 +55,12 @@ $groups = @(
         @{ Name = 'slot 27'; Id = '1add3454-9cd8-449b-8777-341dac8a3b0a' },
         @{ Name = 'slot 29'; Id = '4bb24bc2-abfd-433d-935f-5950b42a4b3f' }
     ) },
-    @{ File = 'twinui.pcshell.dll'; Hash = '72D8178D3F27C65B7365EC23ECDAAB80DE6F6D3B70B36B4048344DB7050B9506'; Classes = @(
+    @{ File = 'twinui.pcshell.dll'; Hash = '9F86CDEA28FAB3AB287EBC93EA70F4E9BFFFE44095B14FC29E973E48F857C00E'; Classes = @(
         @{ Name = 'ACRYLIC'; Id = '85d88658-cfdb-4f51-ad06-4dac60cb5afb' },
         @{ Name = 'ENVIRONMENT'; Id = '8f70ded9-9e4e-4cd1-8547-c83666d055e3' },
         @{ Name = 'slot 94'; Id = 'f580a09b-ea6e-4d83-9a03-add6cb756ab3' }
     ) },
-    @{ File = 'Windows.ImmersiveShell.ServiceProvider.dll'; Hash = 'F0D9730171F5E07A8386A3E4A8987D0F296D0891D5B980BEC987893DE88ED4D0'; Classes = @(
+    @{ File = 'Windows.ImmersiveShell.ServiceProvider.dll'; Hash = '113D14FAFEE870DABAB619350AB1E4A557212BDCF7DEDF6D597CE7E451219476'; Classes = @(
         @{ Name = 'CONTROLLER'; Id = '23650f94-13b8-4f39-b2c3-817e6564a756' }
         @{ Name = 'slot 21'; Id = '4075b76f-fcdc-43b6-b0b9-5a005b38b335' }
     ) }

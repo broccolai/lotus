@@ -4,7 +4,7 @@ The [Windows shell component catalogue](windows-shell-components.md) lists the r
 
 Lotus can run a dock, notification area and wallpaper on a desktop without an Explorer taskbar. Windows still handles window creation, sizing, composition and ordinary app activation. The standalone dock delegates folder windows to Windows. Use the standalone supervisor for sign-in and rehearsals.
 
-**Status.** A Windows 11 Pro sign-in on build 26200 started the standalone supervisor and dock without an Explorer desktop. That first trial exposed wallpaper, startup, tray and window placement gaps. The updated dock was exercised in the same session. A second sign-in started the revised supervisor. After removing the per-user policy, the return command ended both trial processes and Explorer registered its desktop and taskbar without a sign-out. Per-entry startup still needs verification. No Lotus installer, settings action or launcher command writes a shell policy.
+**Target.** [Windows 11 26H2 x64, build 26300.10251](research/windows-26h2.md). Older Windows results below are historical and do not certify this port. Lotus does not write shell policy during setup.
 
 Use the [deployment checklist](deployment-checklist.md) before staging and again after sign-in.
 
@@ -14,9 +14,9 @@ Select the stable per-user launcher with Windows custom shell policy, then run t
 
 ## Native shell services
 
-The [sign-in session](../crates/lotus-app/src/shell/session.rs) distinguishes two configurations.
+The [sign-in session](../crates/lotus-app/src/shell/session.rs) keeps desktop ownership separate from native service permission. Ordinary recurring sign-in tries the Shell32 desktop without the immersive controller. A one-use ordinary trial and recovery after interrupted native startup use the minimal wallpaper window.
 
-| Selection | Startup | Verified behavior |
+| Selection | Startup | Earlier observations |
 | --- | --- | --- |
 | One-time native trial | After the first responsive frame, start the seven-service controller. | [Capture and paste](native-clipboard.md) worked on the test PC. |
 | Recurring native sign-in | The supervised Shell32 desktop gets first claim. If it cannot start, the supervisor tries a local controller. | The guest demonstrated [application views](application-manager-startup.md), [Snap Assist](native-snap.md) and [native panels](windows-shell-components.md#embedded-desktop-checks). Verify each new build at sign-in. |
@@ -25,7 +25,7 @@ The [sign-in session](../crates/lotus-app/src/shell/session.rs) distinguishes tw
 
 The recurring controller checks its registered classes, three Windows modules and both local symbol files before claiming a saved request. If a prerequisite is missing or different, the supervisor records `deferred` and leaves the existing request in place. It checks again at the next ordinary Lotus sign-in. Cancellation takes precedence. New native requests still require matching prerequisites, and an interrupted or failed controller attempt never uses this exception.
 
-The desktop browser has its own Shell32 check in the supervised child. During deferral it can register and paint the desktop without starting the controller, a monitor probe or Snap. If the browser cannot start, Lotus uses its wallpaper window. Conversely, when only Shell32 is unavailable, the existing local controller path remains eligible. The acrylic helper and packaged startup tasks retain their separate checks. The one-use trial has no dependency on the recurring controller's symbol cache.
+The desktop browser has its own Shell32 check in the supervised child. On ordinary recurring sign-in or during deferral it can register and paint the desktop without starting the controller, a monitor probe or Snap. If the browser cannot start, Lotus uses its wallpaper window. Conversely, when only Shell32 is unavailable, the existing local controller path remains eligible. The acrylic helper and packaged startup tasks retain their separate checks. The one-use trial has no dependency on the recurring controller's symbol cache.
 
 Run [Lotus-Check.cmd](../scripts/diagnostics/Lotus-Check.cmd) to compare these files independently. File matches cannot establish shell policy support, sign-in success or visible Windows features.
 

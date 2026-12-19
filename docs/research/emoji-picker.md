@@ -75,11 +75,4 @@ and exits. It does not call OnShellHotKey. Stop on an unavailable provider,
 failed query, timeout or process change. A failed external query alone cannot
 distinguish a missing component from a publication or marshaling problem.
 
-Only in a separately coordinated activation trial after a successful query,
-focus a synthetic editor with the caret between two known characters. Launch
-the same command hidden with `-EditorProcessId <pid>` from the guest controller.
-The probe checks the foreground PID immediately before one request. It
-cannot lock focus during the call. Check the native panel visually, select
-one emoji and confirm it appears between the characters. Verify ordinary
-period input and that the original desktop and dock survived. The probe
-registers no keys, sends no input and performs no clipboard operations.
+The 26H2 probe is query-only. The old activation experiment was retired.

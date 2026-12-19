@@ -1,6 +1,6 @@
-# Disposable interactive guest only. With no editor PID this only queries the service.
+# Query availability only. No activation method has been verified for this build.
 [CmdletBinding()]
-param([ValidateRange(1, 2147483647)][int] $EditorProcessId)
+param()
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -17,10 +17,10 @@ if ($marker.PSIsContainer -or ($marker.Attributes -band [IO.FileAttributes]::Rep
 }
 if (-not [Environment]::Is64BitProcess -or
     (Get-FileHash "$env:windir\System32\twinui.pcshell.dll").Hash -ne
-    '72D8178D3F27C65B7365EC23ECDAAB80DE6F6D3B70B36B4048344DB7050B9506' -or
+    '9F86CDEA28FAB3AB287EBC93EA70F4E9BFFFE44095B14FC29E973E48F857C00E' -or
     (Get-FileHash "$env:windir\explorer.exe").Hash -ne
-    '80B21E6F70524EFD84037A4EDA479DDC4BC55C0D6C1A33439B85A554E740F30C') {
-    throw 'Requires the inspected x64 26100.8875 images.'
+    'D01D48A0FA6FA89FA408B1927EEE1C3793ECF75B13E2C35C4DC2E5FA043AC3D5') {
+    throw 'Requires the inspected x64 26300.10251 images.'
 }
 
 Add-Type -TypeDefinition @"
@@ -39,21 +39,13 @@ public static class EmojiService
 
     [ComImport, Guid("9516d866-ca0f-40ca-8997-efa618b50f99"),
      InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface Keyboard
-    {
-        [PreserveSig] int GetIsSystemInputApp([MarshalAs(UnmanagedType.LPWStr)] string appId, out int value);
-        [PreserveSig] int OnShellHotKey(int kind);
-    }
+    interface Keyboard {}
 
     [DllImport("ole32.dll")]
     static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, uint context,
                                        ref Guid iid, out Provider provider);
-    [DllImport("user32.dll")]
-    static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
 
-    public static string Run(uint editor)
+    public static string Run()
     {
         Guid shell = new Guid("c2f03a33-21f5-47fa-b4bb-156362a2f239");
         Guid providerId = typeof(Provider).GUID;
@@ -65,14 +57,8 @@ public static class EmojiService
         Keyboard keyboard;
         hr = provider.QueryService(ref sid, ref iid, out keyboard);
         if (hr != 0 || keyboard == null) return "QueryService 0x" + hr.ToString("X8") + " unavailable";
-        if (editor == 0) return "QueryService 0x00000000 available";
-
-        uint pid;
-        if (GetWindowThreadProcessId(GetForegroundWindow(), out pid) == 0 || pid != editor)
-            return "Skipped: editor is not foreground";
-        hr = keyboard.OnShellHotKey(1);
-        return "OnShellHotKey(1) 0x" + hr.ToString("X8");
+        return "QueryService 0x00000000 available";
     }
 }
 "@
-[EmojiService]::Run($EditorProcessId)
+[EmojiService]::Run()

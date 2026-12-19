@@ -1,10 +1,7 @@
 //! x64 Windows.ApplicationModel.dll, guarded by registration and SHA-256.
-//! See docs/research/windows-26h2.md for the second reviewed build.
+//! See docs/research/windows-26h2.md for the reviewed 26H2 build.
 //! Treat returned COM references as `IUnknown` until the expected IID is confirmed.
-//! Microsoft symbols: `StartupTaskInternalStatics` vtable RVA 9a338,
-//! `StartupTaskInternalServer` 974f8, `StartupTaskActivator` 9ddf8. Explorer
-//! 26100.8875 uses these interfaces at 1e06c and 1e328. The operation and
-//! view IIDs were also checked with `GetIids` and `QueryInterface` on the results.
+//! The reviewed statics, task and activator tables are at RVAs 99338, 964f8 and 9ce08.
 use std::ffi::c_void;
 
 use windows::core::{HRESULT, HSTRING, IInspectable_Vtbl, IUnknown};

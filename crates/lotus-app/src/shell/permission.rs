@@ -143,7 +143,8 @@ impl Markers {
 
     fn native(self, executable: &Path) -> Result<Native> {
         let trial = self.matches(TRIAL, executable);
-        if self.matches(RUNNING, executable) {
+        let interrupted = self.matches(RUNNING, executable);
+        if interrupted {
             self.outcome("interrupted");
             record_diagnostic(
                 "shell.native_daily",
@@ -159,7 +160,13 @@ impl Markers {
             return Ok(Native::Trial);
         }
         if !self.matches(NATIVE, executable) {
-            return Ok(Native::Off);
+            // Regular sign-in can use Shell32 independently of the immersive services.
+            // After an interrupted startup keep the minimal recovery desktop.
+            return Ok(if interrupted {
+                Native::Off
+            } else {
+                Native::DesktopOnly
+            });
         }
         // A compatibility refusal happens before any service starts. Keep the
         // user's choice intact, but recheck cancellation after the disk reads.

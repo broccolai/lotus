@@ -17,7 +17,7 @@ use super::Result;
 use super::services::Services;
 use crate::diagnostics::record_diagnostic;
 
-// The 10.0.26100.8875 controller queries this IID after creation. Slot 5
+// The controller queries this IID after creation. Slot 5
 // is a separate completion phase, before unsubscription and shutdown.
 #[interface("e67ad469-a445-4371-82a5-7a5cefa85fc4")]
 pub(crate) unsafe trait IImmersiveShellComponent: IUnknown {

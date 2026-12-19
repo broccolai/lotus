@@ -85,7 +85,7 @@ namespace LotusLab {
         }
 
         public static string Read() {
-            // WNF_IMSN_TRANSPARENCYPOLICY in twinui.pcshell 10.0.26100.8875.
+            // WNF_IMSN_TRANSPARENCYPOLICY (identifier present in 26H2 twinui.pcshell).
             ulong name = 0x0F950324A3BC4035UL;
             uint size = 4, stamp, value;
             try {

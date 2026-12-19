@@ -2,7 +2,7 @@
 
 Target x64 build 26300.10251. [KB5143579](https://support.microsoft.com/en-us/servicing/os/windows-11/2026/12/kb5143579-windows-11-24h2-25h2-26h2-security-update)
 also services 24H2 and 25H2. The five [update file entries](https://go.microsoft.com/fwlink/?LinkId=2392707)
-reviewed here carry file version 10.0.26100.10248. Use exact System32 identities.
+are listed at 10.0.26100.10248. Embedded versions differ. The provisioned VM reports Shell32 26100.9549 and twinui.pcshell 26100.9278 with the same hashes. Match System32 files by digest.
 The CSV includes other architectures and small forwarders with the same names.
 
 ## Two independent adapters
@@ -22,25 +22,32 @@ embedded signatures. Public symbols matched the image CodeView GUID and DBI age.
   Keep the supervisor, desktop ownership checks and child failure recovery.
 - Windows.ApplicationModel, PDB key `CAED2B687BFCC2EF82E93592C44FE35F1`.
   All six interface IDs from [abi.rs](../../crates/lotus-windows/src/desktop/host/startup/packaged/abi.rs)
-  occur in both images. The new statics table at RVA 99338 has enabled
+  occur in the target image. The new statics table at RVA 99338 has enabled
   enumeration at slot 7, the internal server at 964f8 returns identity, state
   and task ID at slots 11, 16 and 18, and the activator at 9ce08 has Activate
   with a task and output PID at slot 6. Query the returned operation, vector
   and item for the expected interface before invoking any typed methods.
   Keep the separate WinRT registration checks and existing startup policy.
 
-## Still unverified
+## Controller boundary
 
 All 27 requested public names in twinui.pcshell and the one in the service
 provider are present in the corresponding Microsoft symbols. Several names
 can share an address. Preserve aliases when comparing by name. This does not
-validate the controller, internal layouts or session behavior. The production
-controller remains gated on the previous reviewed images and symbol files.
-The limited desktop path applies to an existing recurring request when service
-checks fail. It does not enroll a fresh installation or grant native services.
+validate the controller, internal layouts or session behavior. The controller now expects only the 26H2 images and matching PDBs.
+An ordinary daily launch checks Shell32 independently and needs no symbol files.
+It grants no permission to start immersive services.
 
-The 25H2 read-only enumeration returned one registration without dispatch.
-The offline 26H2 image comparison accepted both adapters and refused the
-controller. Before deployment verify actual desktop creation, wallpaper,
-icons, sign-out, and packaged startup in a 26H2 session. Home sign-in policy
-support is a separate question.
+## First sign-in on Enterprise Evaluation
+
+On 19 December 2026 the offline Hyper-V guest on 26300.10251 passed all
+five file checks, eleven registration checks and both symbol cache checks.
+The previous development machine images were rejected. The release supervisor
+started the desktop with ordinary daily permission only. Windows reported the
+desktop child as the shell owner. The visible dock responded to all six samples
+over five seconds. The supervisor measured 1,098 ms to desktop creation and
+4,094 ms to dock responsiveness. No Explorer fallback or replacement occurred.
+The guest was shut down and the clean checkpoint preserved.
+
+This test did not inspect wallpaper pixels or exercise packaged activation,
+Snap, screenshot paste, the immersive controller or Home sign-in policy.
