@@ -9,6 +9,16 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub(super) const MESSAGES: GUID = GUID::from_u128(0x0363215c_3b87_4c3d_8300_ff3fd3e02b91);
 
 pub(super) fn verify(classes: &[GUID], file: &str, digest: [u8; 32]) -> Result<()> {
+    verify_one_of(classes, file, &[digest])
+}
+
+/// Each digest covers a reviewed implementation of the same interface.
+/// A Windows release number alone never identifies the installed binary.
+pub(super) fn verify_one_of(
+    classes: &[GUID],
+    file: &str,
+    digests: &[[u8; 32]],
+) -> Result<()> {
     let path = super::windows_directory()?.join("System32").join(file);
     let relative = format!(r"%SystemRoot%\System32\{file}");
     for class in classes {
@@ -31,7 +41,8 @@ pub(super) fn verify(classes: &[GUID], file: &str, digest: [u8; 32]) -> Result<(
         }
         hash.update(&buffer[..count]);
     }
-    if hash.finalize().as_slice() != digest {
+    let actual: [u8; 32] = hash.finalize().into();
+    if !digests.contains(&actual) {
         return Err(format!("Unverified Windows build for {file}").into());
     }
     Ok(())

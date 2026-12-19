@@ -11,7 +11,7 @@ use windows::Win32::System::WinRT::{
 };
 use windows::core::{HSTRING, Interface};
 
-use self::abi::{Activator, AsyncInfo, Statics, Task, View};
+use self::abi::{Activator, AsyncInfo, Operation, Statics, Task, View};
 use super::{AliasCheck, Claims};
 use crate::diagnostics::record_diagnostic;
 
@@ -37,13 +37,22 @@ fn verify() -> Result<()> {
             return Err("unexpected startup class registration".into());
         }
     }
-    super::super::verified::verify(
+    super::super::verified::verify_one_of(
         &[],
         DLL,
-        [
-            0xac, 0xe0, 0x91, 0xb1, 0x2e, 0xe2, 0xd3, 0x65, 0x14, 0xea, 0x89, 0xe2, 0xd0,
-            0x3e, 0x15, 0xb4, 0x49, 0xfb, 0x98, 0x7f, 0xda, 0xe1, 0x59, 0x90, 0x2a, 0x14,
-            0x9c, 0x83, 0x11, 0x7c, 0x8a, 0x9e,
+        &[
+            // 26100.8737
+            [
+                0xac, 0xe0, 0x91, 0xb1, 0x2e, 0xe2, 0xd3, 0x65, 0x14, 0xea, 0x89, 0xe2,
+                0xd0, 0x3e, 0x15, 0xb4, 0x49, 0xfb, 0x98, 0x7f, 0xda, 0xe1, 0x59, 0x90,
+                0x2a, 0x14, 0x9c, 0x83, 0x11, 0x7c, 0x8a, 0x9e,
+            ],
+            // 26100.10248
+            [
+                0x1e, 0xee, 0x4d, 0xe6, 0x83, 0xc7, 0x99, 0xd1, 0x0a, 0x37, 0xad, 0x87,
+                0xe7, 0x87, 0xd9, 0xc9, 0x3b, 0x49, 0x88, 0x26, 0x64, 0x3d, 0x41, 0x35,
+                0x4d, 0xca, 0x47, 0x0a, 0xd0, 0x24, 0x15, 0xbf,
+            ],
         ],
     )
 }
@@ -112,7 +121,10 @@ fn enabled_tasks() -> std::result::Result<View, &'static str> {
     let mut operation = None;
     unsafe { (factory.vtable().enabled)(factory.as_raw(), &raw mut operation).ok() }
         .map_err(|_| "enumeration failed")?;
-    let operation = operation.ok_or("missing startup operation")?;
+    let operation = operation
+        .ok_or("missing startup operation")?
+        .cast::<Operation>()
+        .map_err(|_| "unexpected startup operation interface")?;
     let info = operation
         .cast::<AsyncInfo>()
         .map_err(|_| "async info unavailable")?;
@@ -134,7 +146,9 @@ fn enabled_tasks() -> std::result::Result<View, &'static str> {
     let mut view = None;
     unsafe { (operation.vtable().results)(operation.as_raw(), &raw mut view).ok() }
         .map_err(|_| "results unavailable")?;
-    view.ok_or("missing startup task list")
+    view.ok_or("missing startup task list")?
+        .cast::<View>()
+        .map_err(|_| "unexpected startup task list interface")
 }
 
 fn wait_for_completion(
@@ -169,7 +183,7 @@ struct Registration<T> {
 fn read(view: &View, index: u32) -> Result<Registration<Task>> {
     let mut task = None;
     unsafe { (view.vtable().at)(view.as_raw(), index, &raw mut task).ok()? };
-    let task = task.ok_or("missing startup task")?;
+    let task = task.ok_or("missing startup task")?.cast::<Task>()?;
     let mut state = 0;
     let mut identity = HSTRING::new();
     let mut id = HSTRING::new();

@@ -1,7 +1,7 @@
 @echo off
 setlocal
 title Lotus compatibility check
-echo Lotus 1.3 - desktop compatibility check v3
+echo Lotus 1.3 - desktop compatibility check v4
 echo Read only. No installation, downloads or sign-in changes.
 echo.
 set "ps=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -19,14 +19,14 @@ if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "ps=
  "$busy=$null -ne $key -and $key.GetValueNames() -contains 'Shell';" ^
  "if($busy){Write-Host 'Custom shell policy: already set. Do not overwrite.'}else{Write-Host 'Custom shell policy: no user selection found.'};" ^
  "if($os.EditionID -like 'Core*'){Write-Host 'Home: Microsoft does not list this policy for Home. Sign-in unverified.'}else{Write-Host 'Sign-in behaviour: untested. No shell was launched.'};" ^
- "function CheckFile($path,$expected,[switch]$details){try{if(!(Test-Path -LiteralPath $path -PathType Leaf)){return 'missing'};$hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash;if($details){$info=[Diagnostics.FileVersionInfo]::GetVersionInfo($path);Write-Host ('  {0}  {1}.{2}.{3}.{4}' -f $name,$info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart,$info.FilePrivatePart);Write-Host ('  SHA256 '+$hash)};if($hash -eq $expected){return 'match'};return 'different'}catch{return 'unreadable'}};" ^
+ "function CheckFile($path,$expected,[switch]$details){try{if(!(Test-Path -LiteralPath $path -PathType Leaf)){return 'missing'};$hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash;if($details){$info=[Diagnostics.FileVersionInfo]::GetVersionInfo($path);Write-Host ('  {0}  {1}.{2}.{3}.{4}' -f $name,$info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart,$info.FilePrivatePart);Write-Host ('  SHA256 '+$hash)};if($expected -contains $hash){return 'match'};return 'different'}catch{return 'unreadable'}};" ^
  "function CheckShell($name,$expected,$ids){" ^
  "$path=Join-Path ([Environment]::SystemDirectory) $name;$status=CheckFile $path $expected -details;$count=0;" ^
  "foreach($id in $ids){try{$k=[Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey(('CLSID\{'+$id+'}\InprocServer32'));if($null -ne $k){$file=$k.GetValue('',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);$k.Close();if($file -eq $path -or $file -eq ([string][char]37+'SystemRoot'+[char]37+'\System32\'+$name)){$count++}}}catch{}};" ^
  "Write-Host ('  {0}, registrations {1}/{2}' -f $status,$count,$ids.Count);return ($status -eq 'match' -and $count -eq $ids.Count)};" ^
  "function Component($name,$expected){$result=CheckFile (Join-Path ([Environment]::SystemDirectory) $name) $expected -details;Write-Host ('  '+$result);return $result};" ^
- "Write-Host '';Write-Host 'Desktop icons and wallpaper';$browser=Component 'shell32.dll' '54BE3EFC4DFDB3F42012722E6894BBB8AD3B8D45D3F33846733AF27FDD100CD8';" ^
- "Write-Host 'Packaged startup DLL';$tasks=Component 'Windows.ApplicationModel.dll' 'ACE091B12EE2D36514EA89E2D03E15B449FB987FDAE159902A149C83117C8A9E';" ^
+ "Write-Host '';Write-Host 'Desktop icons and wallpaper';$browser=Component 'shell32.dll' @('54BE3EFC4DFDB3F42012722E6894BBB8AD3B8D45D3F33846733AF27FDD100CD8','896F4AEB5B662316C27D1CBBE11AF16FD9D7CBB8B0C92047DD90E9F20E986CE3');" ^
+ "Write-Host 'Packaged startup DLL';$tasks=Component 'Windows.ApplicationModel.dll' @('ACE091B12EE2D36514EA89E2D03E15B449FB987FDAE159902A149C83117C8A9E','1EEE4DE683C799D10A37AD87E787D9C93B498826643D41354DCA470AD02415BF');" ^
  "Write-Host 'Native service controller';" ^
  "$a=CheckShell 'twinui.dll' '7517676F7CB1024E86B61F5ECCA2C9489F841EE695F6FCD5B0932D49C71DE2B4' @('0363215c-3b87-4c3d-8300-ff3fd3e02b91','205447d9-4af1-4f97-a773-e10ff2e44ead','f94cdf40-02d6-4e79-89f7-b5357f3b1a39','a919ea73-490e-4d5c-9ba7-97cbc73119fe','a894ca92-2e31-4af2-bc7e-41079a8e5be9');" ^
  "$b=CheckShell 'twinui.pcshell.dll' '72D8178D3F27C65B7365EC23ECDAAB80DE6F6D3B70B36B4048344DB7050B9506' @('85d88658-cfdb-4f51-ad06-4dac60cb5afb','8f70ded9-9e4e-4cd1-8547-c83666d055e3');" ^
@@ -34,8 +34,8 @@ if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "ps=
  "$root=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Lotus\native-symbols';" ^
  "$d=CheckFile (Join-Path $root 'twinui.pcshell.pdb\06D692620003180BB9EE4DE2222CB6CF1\twinui.pcshell.pdb') '5BE209D2A7B5A4C47296805496705EB460D65C5D7D90DD4A3AD8D6A6E4BF7789';" ^
  "$e=CheckFile (Join-Path $root 'Windows.ImmersiveShell.ServiceProvider.pdb\F5766FA8FE27513AA1D64D6AC73DCE391\Windows.ImmersiveShell.ServiceProvider.pdb') 'CADE3CC8470138E071CC4B2E0970EEEC30A29F189F1934D91950CF8ACA5B51BD';" ^
+ "if(!($a -and $b -and $c)){Write-Host 'Native controller unverified. Desktop and startup checks are independent. Leave Explorer selected.';exit 2};" ^
  "Write-Host '';Write-Host ('Lotus symbol cache: desktop {0}, service provider {1}' -f $d,$e);Write-Host 'Missing symbols are expected on a new PC.';Write-Host '';" ^
- "if(!($a -and $b -and $c)){Write-Host 'Native controller unavailable. Leave Explorer selected.';exit 2};" ^
  "if($d -ne 'match' -or $e -ne 'match'){Write-Host 'Controller DLLs match. Native service files still needed.';exit 3};" ^
  "Write-Host 'Controller files match. Sign-in and desktop features are untested.';" ^
  "}catch{Write-Host 'Check incomplete. Windows could not report the required information.';exit 1}"

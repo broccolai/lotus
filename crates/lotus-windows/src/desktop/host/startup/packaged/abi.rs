@@ -1,11 +1,13 @@
 //! x64 Windows.ApplicationModel.dll, guarded by registration and SHA-256.
+//! See docs/research/windows-26h2.md for the second reviewed build.
+//! Treat returned COM references as `IUnknown` until the expected IID is confirmed.
 //! Microsoft symbols: `StartupTaskInternalStatics` vtable RVA 9a338,
 //! `StartupTaskInternalServer` 974f8, `StartupTaskActivator` 9ddf8. Explorer
 //! 26100.8875 uses these interfaces at 1e06c and 1e328. The operation and
 //! view IIDs were also checked with `GetIids` and `QueryInterface` on the results.
 use std::ffi::c_void;
 
-use windows::core::{HRESULT, HSTRING, IInspectable_Vtbl};
+use windows::core::{HRESULT, HSTRING, IInspectable_Vtbl, IUnknown};
 use windows_core::imp::define_interface;
 
 type This = *mut c_void;
@@ -16,7 +18,7 @@ define_interface!(Statics, StaticsVtbl, 0x9a3392ce_bb67_4d5d_a130_59b6ca9ee5a3);
 pub struct StaticsVtbl {
     base: IInspectable_Vtbl,
     get_all: usize,
-    pub enabled: Get<Option<Operation>>,
+    pub enabled: Get<Option<IUnknown>>,
 }
 
 define_interface!(
@@ -28,7 +30,7 @@ define_interface!(
 pub struct OperationVtbl {
     base: IInspectable_Vtbl,
     completion: [usize; 2],
-    pub results: Get<Option<View>>,
+    pub results: Get<Option<IUnknown>>,
 }
 
 define_interface!(
@@ -49,7 +51,7 @@ define_interface!(View, ViewVtbl, 0x887a2f49_8225_56ee_bb8b_98e3e5180472);
 #[repr(C)]
 pub struct ViewVtbl {
     base: IInspectable_Vtbl,
-    pub at: unsafe extern "system" fn(This, u32, *mut Option<Task>) -> HRESULT,
+    pub at: unsafe extern "system" fn(This, u32, *mut Option<IUnknown>) -> HRESULT,
     pub size: Get<u32>,
 }
 
