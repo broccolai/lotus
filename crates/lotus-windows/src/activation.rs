@@ -13,7 +13,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsIconic, IsWindow, PostMessageW, SC_CLOSE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOWNORMAL, ShowWindowAsync, WM_SYSCOMMAND,
+    SW_RESTORE, SW_SHOWNORMAL, ShowWindowAsync, SwitchToThisWindow, WM_SYSCOMMAND,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -92,7 +92,7 @@ pub enum ActivationError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ActivationCompletion {
     Completed,
-    /// A request was accepted; native observation or a completion reports its result.
+    /// A request was issued; native observation or a completion reports its result.
     Requested,
 }
 
@@ -151,21 +151,34 @@ fn minimize(window: TrackedWindowKey) -> Result<ActivationCompletion, Activation
 
 fn focus(window: TrackedWindowKey) -> Result<ActivationCompletion, ActivationError> {
     let existing = existing_window(window)?;
-    let restoring = unsafe { IsIconic(existing.hwnd) }.as_bool();
-    if restoring && !unsafe { ShowWindowAsync(existing.hwnd, SW_RESTORE) }.as_bool() {
+    let restore_queued = if unsafe { IsIconic(existing.hwnd) }.as_bool() {
         ensure_current(window)?;
-        return Err(ActivationError::PresentationDenied {
-            window,
-            operation: "restore",
-        });
-    }
-    ensure_current(window)?;
+        let queued = unsafe { ShowWindowAsync(existing.hwnd, SW_RESTORE) }.as_bool();
+        ensure_current(window)?;
+        if !queued && unsafe { IsIconic(existing.hwnd) }.as_bool() {
+            // A foreign window can reject a direct show request. Ask Windows
+            // to perform an Alt+Tab-style switch to this exact target instead.
+            // SwitchToThisWindow has no success result. Never infer focus from it.
+            ensure_current(window)?;
+            unsafe { SwitchToThisWindow(existing.hwnd, true) };
+            ensure_current(window)?;
+            return Ok(ActivationCompletion::Requested);
+        }
+        queued
+    } else {
+        false
+    };
     let existing = existing_window(window)?;
     let claim = activate_exact_window(existing.hwnd);
+    let minimized = restore_queued && unsafe { IsIconic(existing.hwnd) }.as_bool();
     ensure_current(window)?;
+    if minimized {
+        // Foreground ownership can change before a queued restore runs.
+        return Ok(ActivationCompletion::Requested);
+    }
     match claim {
-        FocusClaim::Owned if !restoring => Ok(ActivationCompletion::Completed),
-        FocusClaim::Owned | FocusClaim::Requested => Ok(ActivationCompletion::Requested),
+        FocusClaim::Owned => Ok(ActivationCompletion::Completed),
+        FocusClaim::Requested => Ok(ActivationCompletion::Requested),
         FocusClaim::Denied => Err(ActivationError::ForegroundDenied(window.id)),
     }
 }
@@ -225,17 +238,17 @@ struct ExistingWindow {
 }
 
 fn existing_window(key: TrackedWindowKey) -> Result<ExistingWindow, ActivationError> {
-    if !crate::window_tracker::is_current_tracked_window(key) {
+    let Some(expected_thread) = crate::window_tracker::tracked_window_thread(key) else {
         crate::window_tracker::report_stale_target(key);
         return Err(ActivationError::RetiredWindow(key));
-    }
+    };
     let hwnd = hwnd_from_id(key.id)?;
     if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         crate::window_tracker::report_stale_target(key);
         return Err(ActivationError::MissingWindow(key.id));
     }
     let mut process_id = 0;
-    unsafe {
+    let thread = unsafe {
         windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
             hwnd,
             Some(&raw mut process_id),
@@ -247,6 +260,12 @@ fn existing_window(key: TrackedWindowKey) -> Result<ExistingWindow, ActivationEr
             key,
             actual_process_id: process_id,
         });
+    }
+    // A recycled HWND can already belong to another UI thread of the same
+    // process before the tracker has consumed its destroy/create events.
+    if thread != expected_thread {
+        crate::window_tracker::report_stale_target(key);
+        return Err(ActivationError::RetiredWindow(key));
     }
     Ok(ExistingWindow { hwnd })
 }
