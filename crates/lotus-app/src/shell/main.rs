@@ -1,4 +1,4 @@
-//! Independent, opt-in sign-in launcher. No installer or policy writes.
+//! Independent, opt-in sign-in launcher. Setup is an explicit interactive command.
 #![windows_subsystem = "windows"]
 
 mod dock;
@@ -37,6 +37,9 @@ fn run() -> Result<()> {
         return Err("Expected a single shell command".into());
     }
     let rehearsal = match argument.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--choose-desktop") => return host::setup::choose(&executable, arm, cancel),
+        Some("--select-lotus") => return host::setup::apply(&executable, true),
+        Some("--restore-windows") => return host::setup::apply(&executable, false),
         Some("--material-helper") => return host::run_material_helper(),
         Some("--try-acrylic" | "--stop-acrylic")
             if host::selected_by_policy(&executable) =>

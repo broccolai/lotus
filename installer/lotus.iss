@@ -21,7 +21,7 @@ WizardStyle=modern
 DisableDirPage=yes
 DisableReadyPage=yes
 DisableWelcomePage=yes
-InfoAfterFile=standalone-setup.txt
+UsePreviousAppDir=no
 SetupIconFile=..\crates\lotus-app\assets\lotus.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=no
@@ -50,9 +50,18 @@ Source: "..\docs\standalone-shell.md"; DestDir: "{app}\docs"; Flags: ignoreversi
 #include "..\vendor\lotus-framework\scripts\Install-HealthMarker.iss"
 
 [InstallDelete]
+Type: files; Name: "{app}\lotus_shell_bridge.dll"
+Type: files; Name: "{app}\lotus_explorer_bridge.dll"
 Type: files; Name: "{group}\lotus.lnk"
 
+[UninstallDelete]
+Type: files; Name: "{app}\lotus-first-run.pending"
+
+[Run]
+Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: "Choose the desktop for future sign-ins (administrator approval required)"; Flags: postinstall skipifsilent runasoriginaluser nowait
+
 [Icons]
+Name: "{group}\Lotus desktop choice"; Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"
 Name: "{group}\Lotus setup and recovery"; Filename: "{app}\Lotus setup and recovery.txt"
 
 [Code]
@@ -99,6 +108,17 @@ begin
     Log('Automatic Lotus updates are unsupported. Run Setup manually while Lotus is stopped.');
     SuppressibleMsgBox('Automatic Lotus updates are unsupported. Run Setup manually while Lotus is stopped.', mbError, MB_OK, IDOK);
     Result := False;
+    Exit;
+  end;
+  Result := False;
+  if CheckForMutexes('Local\Lotus.Dock.SingleInstance,Local\Lotus.Standalone.SingleInstance') then
+  begin
+    SuppressibleMsgBox('Quit the current Lotus dock before installing. Your preferences will be kept.', mbError, MB_OK, IDOK);
+    Exit;
+  end;
+  if RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Policies\System', 'Shell') then
+  begin
+    SuppressibleMsgBox('Restore Windows Explorer for sign-in before installing Lotus.', mbError, MB_OK, IDOK);
     Exit;
   end;
   Result := AcquireShellLease();
@@ -186,22 +206,16 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     RemoveLegacyStartupEntry();
+    if not WizardSilent then
+      if not SaveStringToFile(ExpandConstant('{app}\lotus-first-run.pending'), '1', False) then
+        RaiseException('Could not schedule first run.');
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  RemoveUserData: Boolean;
 begin
   if CurUninstallStep = usUninstall then
-  begin
     RemoveLegacyStartupEntry();
-    RemoveUserData := ExpandConstant('{param:PURGEUSERDATA|0}') = '1';
-    if (not WizardSilent) and (not RemoveUserData) then
-      RemoveUserData := MsgBox(
-        'Remove Lotus user data from ' + ExpandConstant('{localappdata}\Lotus') + '?',
-        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
-    if RemoveUserData then
-      DelTree(ExpandConstant('{localappdata}\Lotus'), True, True, True);
-  end;
 end;

@@ -55,6 +55,8 @@ pub(super) fn prepare() -> Result<Option<Launch>, AppError> {
     let live_sign_in =
         session.integrates_shell() && supervisor.is_some_and(Supervisor::active_sign_in);
     let (settings, store, open_onboarding) = load_settings(session, live_sign_in)?;
+    // Setup requests the dock editor once, even for a returning preview user.
+    let open_onboarding = open_onboarding || (live_sign_in && first_run_pending());
     let post_install_health = if live_sign_in {
         prepare_installed_health(&store)
     } else {
@@ -75,6 +77,21 @@ pub(super) fn prepare() -> Result<Option<Launch>, AppError> {
         store,
         post_install_health,
     }))
+}
+
+fn first_run_pending() -> bool {
+    lotus_windows::update::is_installed().unwrap_or(false)
+        && std::env::current_exe()
+            .is_ok_and(|exe| exe.with_file_name("lotus-first-run.pending").is_file())
+}
+
+pub(super) fn finish_first_run() {
+    if first_run_pending()
+        && let Ok(exe) = std::env::current_exe()
+        && let Err(error) = fs::remove_file(exe.with_file_name("lotus-first-run.pending"))
+    {
+        lotus_windows::diagnostics::record_message("startup.first_run", &error.to_string());
+    }
 }
 
 fn prepare_installed_health(
@@ -155,13 +172,19 @@ fn load_settings(
             })?;
 
     if fresh {
-        let mut shipped_defaults = decode_settings(include_str!(
-            "../../../lotus-core/assets/settings.default.json"
-        ))?;
+        let imported = live_sign_in
+            .then(|| companion_preferences(&store))
+            .flatten();
+        let mut initial = match imported {
+            Some(settings) => settings,
+            None => decode_settings(include_str!(
+                "../../../lotus-core/assets/settings.default.json"
+            ))?,
+        };
         if session.integrates_shell() {
-            enforce_shell_search(&mut shipped_defaults);
+            enforce_shell_search(&mut initial);
         }
-        store.save(&shipped_defaults)?;
+        store.save(&initial)?;
     }
 
     let load = store.load()?;
@@ -194,6 +217,18 @@ fn load_settings(
         enforce_shell_search(&mut settings);
     }
     Ok((settings, store, live_sign_in && fresh))
+}
+
+// Never load the companion store in place. Its migration and recovery paths write files.
+fn companion_preferences(store: &SettingsStore) -> Option<DockSettings> {
+    let legacy = store.directory().parent()?.join("settings.json");
+    let source = fs::read_to_string(legacy).ok()?;
+    let mut settings = decode_settings(source.trim_start_matches('\u{feff}')).ok()?;
+    if settings.schema_version > lotus_core::settings::CURRENT_SETTINGS_SCHEMA_VERSION {
+        return None;
+    }
+    settings.onboarding_version = 0;
+    Some(settings)
 }
 
 /// The shell relies on Search as its way into Windows.

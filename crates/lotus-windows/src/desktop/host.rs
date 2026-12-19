@@ -13,6 +13,7 @@ pub use controller::NativeController;
 pub use native_trial::{check_native_services, verify_daily_services, verify_native_trial};
 mod menu;
 mod policy;
+pub mod setup;
 mod startup;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;

@@ -1,14 +1,30 @@
-Lotus setup and recovery
+Lotus 1.3 - Windows 11 26H2 x64
 
-Setup installs the supervisor, dock and Settings. To rehearse on a separate,
-shell-free Windows desktop, run lotus-shell.exe --rehearse. End the rehearsal
-from the Lotus desktop menu or with lotus-shell.exe --return.
+Quit the previous Lotus dock before installing. You do not need to uninstall it.
+Setup replaces the old dock in the default installation folder and removes
+its matching automatic startup entry. It leaves both settings folders intact.
 
-For sign-in instructions and recovery steps, see docs\standalone-shell.md in the
-installation folder. Lotus relies on the per-user Custom User Interface policy
-and a separate sign-in permission. Keep access to Task Manager and a way to
-restore your previous policy.
+At Finish, keep the desktop choice checked to configure sign-in. Approve with
+the same Windows account and confirm the change. Wait for the confirmation,
+save your work, then sign out and back in. No restart is required.
+If you skip this step, open Lotus desktop choice from Start later.
 
-Run Setup manually to update Lotus after returning to Windows. Before
-uninstalling, restore the previous Windows shell policy and verify a Windows
-sign-in.
+The first Lotus sign-in opens the dock editor. If there is no shell profile,
+Lotus reads compatible preferences from %LOCALAPPDATA%\Lotus\settings.json
+and saves a separate copy in %LOCALAPPDATA%\Lotus\standalone-lab.
+The original is left alone. Windows-key search is required by the shell.
+
+This build uses the ordinary desktop. It does not enable experimental native
+services or Welcome delegation. Windows Home may ignore the shell selection.
+If Explorer stays active, reopen Lotus desktop choice and restore Windows.
+
+Return to Windows
+Open Lotus desktop choice, approve with the same account and confirm restore.
+Sign out and back in to Explorer before uninstalling or updating.
+If the desktop does not appear, press Ctrl+Shift+Esc and use Run new task:
+"%LOCALAPPDATA%\Programs\Lotus\lotus-shell.exe" --choose-desktop
+
+If the launcher is missing, run explorer.exe from Task Manager. In Registry
+Editor, check HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\System.
+Only if the Shell value is the exact installed Programs\Lotus\lotus-shell.exe
+path, remove that value alone. Do not remove the key. Sign out and back in.
