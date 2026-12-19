@@ -53,16 +53,19 @@ pub(super) struct Session {
     startup: Option<Startup>,
     services: Services,
     probe: SessionProbe,
+    warn_on_degradation: bool,
 }
 
 impl Session {
     pub(super) fn begin(mode: Mode) -> Result<(DesktopHost, Option<Self>)> {
+        let warn_on_degradation = matches!(mode, Mode::Full(..));
         let (daily, native) = match mode {
             Mode::Rehearsal => {
                 return Ok((DesktopHost::create(DesktopMode::Rehearsal)?, None));
             }
             Mode::Once => (None, Native::Off),
             Mode::Daily(grant, native) => (Some(grant), native),
+            Mode::Full(grant, native) => (Some(grant), Native::Recurring(native)),
         };
         let mode = match native {
             Native::Recurring(_) => DesktopMode::Windows,
@@ -105,6 +108,7 @@ impl Session {
             }),
             services,
             probe,
+            warn_on_degradation,
         };
         session.probe.sample("desktop-created");
         if session.probe.missing_policy() && !lotus_windows::desktop::dock_blocked() {
@@ -165,9 +169,26 @@ impl Session {
     fn fallback(&mut self, reason: &str) {
         record_message(LOG, reason);
         self.decline("controller");
+        self.warn_degraded();
         self.services = Services::Material(Experiment::default());
         if self.probe.missing_policy() {
             self.material(true);
+        }
+    }
+
+    fn warn_degraded(&mut self) {
+        if !std::mem::take(&mut self.warn_on_degradation) || host::ending_session() {
+            return;
+        }
+        // A modal prompt on the supervisor thread would stall dock monitoring
+        // and desktop recovery until the user dismissed it.
+        if let Err(error) = std::thread::Builder::new().spawn(|| {
+            lotus_windows::dialog::show_unowned_error(
+                "Lotus desktop",
+                "Lotus could not confirm full desktop services. Snap and screenshots may be unavailable.\n\nWhen you are ready, open Lotus desktop choice to restore Windows, then open Setup again.",
+            );
+        }) {
+            record_message("shell.native_daily", &error.to_string());
         }
     }
 
@@ -202,6 +223,7 @@ impl Session {
         {
             record_diagnostic("shell.native_daily", reason);
             grant.decline(reason);
+            self.warn_degraded();
         }
     }
 
@@ -228,6 +250,7 @@ impl Session {
                     if let Some(grant) = renewal.take() {
                         grant.decline("service-check");
                     }
+                    self.warn_degraded();
                 }
             }
         }
@@ -253,8 +276,11 @@ impl Session {
             self.disqualify_native();
             return;
         }
-        if let Some(grant) = renewal.take() {
-            restore_native(grant);
+        if let Some(grant) = renewal.take()
+            && let Err(error) = grant.restore()
+        {
+            record_message("shell.native_daily", &error.to_string());
+            self.warn_degraded();
         }
     }
 
@@ -274,7 +300,9 @@ impl Session {
         };
         if let Some(grant) = renewal {
             if stopped && passed {
-                restore_native(grant);
+                if let Err(error) = grant.restore() {
+                    record_message("shell.native_daily", &error.to_string());
+                }
             } else {
                 grant.decline(if passed {
                     "shutdown"
@@ -287,11 +315,5 @@ impl Session {
                 );
             }
         }
-    }
-}
-
-fn restore_native(grant: Pending) {
-    if let Err(error) = grant.restore() {
-        record_message("shell.native_daily", &error.to_string());
     }
 }

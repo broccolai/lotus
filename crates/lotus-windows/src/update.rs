@@ -1,15 +1,20 @@
+mod delivery;
 mod owner;
-
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+pub use delivery::{
+    boot_payload, dock_payload, installed_root, pending_sign_in, start_install,
+};
 pub use lotus_core::settings::UpdateChannel;
 use lotus_framework_storage::{JsonError, JsonFile, JsonFormat, WriteMode};
 use lotus_framework_update::handoff;
 use lotus_framework_update::readiness::{self, MarkerError};
-pub use lotus_update::{Release, StagedUpdate, UpdateError, UpdateResult, UpdateStatus};
+pub use lotus_update::{
+    InstallTiming, Release, StagedUpdate, UpdateError, UpdateResult, UpdateStatus,
+};
 use lotus_update::{UpdateStateLock, UpdateWorker};
 use owner::UpdateOwner;
 use serde::{Deserialize, Serialize};
@@ -63,7 +68,7 @@ impl UpdateChecker {
     pub fn drain(&self) -> impl Iterator<Item = UpdateResult> + '_ {
         self.worker.drain()
     }
-    fn wake(&self) -> impl FnOnce() + Send + 'static {
+    pub fn wake(&self) -> impl FnOnce() + Send + 'static {
         let owner_thread = self.owner_thread;
         move || {
             let _ = unsafe {
@@ -108,12 +113,14 @@ pub struct PostInstallHealthCheck {
     expected_version: String,
 }
 
+pub fn live_install() -> bool {
+    is_installed().unwrap_or(false)
+        && crate::desktop::host::Supervisor::inherited().is_some_and(|s| s.active_sign_in())
+}
+
 pub fn is_installed() -> Result<bool, UpdateInstallError> {
     let current = std::env::current_exe().map_err(UpdateInstallError::CurrentExecutable)?;
-    Ok(current
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("lotus.exe"))
-        && registered_install_location_matches(&current))
+    Ok(registered_install_location_matches(&current))
 }
 
 /// Inspect legacy handoff requests before they can change the journal or run Setup.
@@ -306,8 +313,10 @@ fn post_install_health_marker() -> Result<PathBuf, UpdateInstallError> {
 }
 
 fn registered_install_location_matches(executable: &Path) -> bool {
-    registered_install_location()
-        .is_some_and(|location| paths_equal(executable, &location.join("lotus.exe")))
+    executable
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("lotus.exe"))
+        && installed_root(executable).is_some()
 }
 
 fn registered_install_location() -> Option<PathBuf> {
@@ -489,6 +498,8 @@ pub enum UpdateStartError {
 }
 #[derive(Debug, Error)]
 pub enum UpdateInstallError {
+    #[error("Could not prepare this update: {0}")]
+    Delivery(String),
     #[error("LOCALAPPDATA is unavailable")]
     MissingLocalAppData,
     #[error("Lotus could not locate its executable: {0}")]

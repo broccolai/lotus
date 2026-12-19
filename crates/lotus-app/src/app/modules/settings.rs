@@ -77,7 +77,7 @@ impl SettingsRuntime {
     ) -> bool {
         match self.window.open(
             applied,
-            self.updates.allowed(),
+            self.updates.state(),
             self.desktop_mode,
             focus,
             setup,

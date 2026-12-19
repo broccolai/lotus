@@ -13,7 +13,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsIconic, IsWindow, PostMessageW, SC_CLOSE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOWNORMAL, ShowWindowAsync, WM_SYSCOMMAND,
+    SW_SHOWNORMAL, ShowWindowAsync, WM_SYSCOMMAND,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -23,6 +23,7 @@ use crate::interaction::{FocusClaim, activate_exact_window};
 
 mod force_close;
 pub(crate) mod packaged;
+mod restore;
 mod shell_launch;
 
 pub use force_close::ForceCloseFailure;
@@ -92,7 +93,7 @@ pub enum ActivationError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ActivationCompletion {
     Completed,
-    /// A request was accepted; native observation or a completion reports its result.
+    /// A request was issued; native observation or a completion reports its result.
     Requested,
 }
 
@@ -131,12 +132,15 @@ pub fn execute_activation(
     match decision {
         ActivationDecision::Launch => launch(item).map(|_| ActivationCompletion::Requested),
         ActivationDecision::Minimize(window) => measure_activation(|| minimize(window)),
-        ActivationDecision::Focus(window) => measure_activation(|| focus(window)),
+        ActivationDecision::Focus(window) => {
+            measure_activation(|| focus(window, restore::Target::Application))
+        }
     }
 }
 
 fn minimize(window: TrackedWindowKey) -> Result<ActivationCompletion, ActivationError> {
     let existing = existing_window(window)?;
+    restore::cancel();
     let requested = unsafe { ShowWindowAsync(existing.hwnd, SW_MINIMIZE) }.as_bool();
     ensure_current(window)?;
     if requested {
@@ -149,23 +153,21 @@ fn minimize(window: TrackedWindowKey) -> Result<ActivationCompletion, Activation
     }
 }
 
-fn focus(window: TrackedWindowKey) -> Result<ActivationCompletion, ActivationError> {
+fn focus(
+    window: TrackedWindowKey,
+    target: restore::Target,
+) -> Result<ActivationCompletion, ActivationError> {
     let existing = existing_window(window)?;
-    let restoring = unsafe { IsIconic(existing.hwnd) }.as_bool();
-    if restoring && !unsafe { ShowWindowAsync(existing.hwnd, SW_RESTORE) }.as_bool() {
-        ensure_current(window)?;
-        return Err(ActivationError::PresentationDenied {
-            window,
-            operation: "restore",
-        });
+    restore::cancel();
+    if unsafe { IsIconic(existing.hwnd) }.as_bool() {
+        return restore::switch(window, target);
     }
-    ensure_current(window)?;
     let existing = existing_window(window)?;
     let claim = activate_exact_window(existing.hwnd);
     ensure_current(window)?;
     match claim {
-        FocusClaim::Owned if !restoring => Ok(ActivationCompletion::Completed),
-        FocusClaim::Owned | FocusClaim::Requested => Ok(ActivationCompletion::Requested),
+        FocusClaim::Owned => Ok(ActivationCompletion::Completed),
+        FocusClaim::Requested => Ok(ActivationCompletion::Requested),
         FocusClaim::Denied => Err(ActivationError::ForegroundDenied(window.id)),
     }
 }
@@ -173,7 +175,7 @@ fn focus(window: TrackedWindowKey) -> Result<ActivationCompletion, ActivationErr
 pub fn focus_window(
     window: TrackedWindowKey,
 ) -> Result<ActivationCompletion, ActivationError> {
-    measure_activation(|| focus(window))
+    measure_activation(|| focus(window, restore::Target::Exact))
 }
 
 pub fn switch_window(
@@ -225,17 +227,17 @@ struct ExistingWindow {
 }
 
 fn existing_window(key: TrackedWindowKey) -> Result<ExistingWindow, ActivationError> {
-    if !crate::window_tracker::is_current_tracked_window(key) {
+    let Some(expected_thread) = crate::window_tracker::tracked_window_thread(key) else {
         crate::window_tracker::report_stale_target(key);
         return Err(ActivationError::RetiredWindow(key));
-    }
+    };
     let hwnd = hwnd_from_id(key.id)?;
     if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         crate::window_tracker::report_stale_target(key);
         return Err(ActivationError::MissingWindow(key.id));
     }
     let mut process_id = 0;
-    unsafe {
+    let thread = unsafe {
         windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
             hwnd,
             Some(&raw mut process_id),
@@ -247,6 +249,12 @@ fn existing_window(key: TrackedWindowKey) -> Result<ExistingWindow, ActivationEr
             key,
             actual_process_id: process_id,
         });
+    }
+    // A recycled HWND can already belong to another UI thread of the same
+    // process before the tracker has consumed its destroy/create events.
+    if thread != expected_thread {
+        crate::window_tracker::report_stale_target(key);
+        return Err(ActivationError::RetiredWindow(key));
     }
     Ok(ExistingWindow { hwnd })
 }
@@ -305,8 +313,10 @@ pub fn take_launch_completions() -> Vec<LaunchCompletion> {
 }
 
 pub fn activation_requests_pending() -> bool {
-    shell_launch::pending() || force_close::pending()
+    restore::pending() || shell_launch::pending() || force_close::pending()
 }
+
+pub use restore::poll_restore;
 
 pub fn take_force_close_failures() -> Vec<ForceCloseFailure> {
     force_close::take_failures()

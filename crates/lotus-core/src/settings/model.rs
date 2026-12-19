@@ -38,7 +38,7 @@ impl UpdateChannel {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Stable => "Stable",
-            Self::Alpha => "Alpha",
+            Self::Alpha => "Prerelease",
         }
     }
 }

@@ -26,7 +26,6 @@ SetupIconFile=..\crates\lotus-app\assets\lotus.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=no
 RestartApplications=no
-AppMutex=Local\Lotus.Dock.SingleInstance,Local\Lotus.Standalone.SingleInstance
 OutputDir=..\dist
 OutputBaseFilename=lotus-v{#MyAppVersion}-windows-x86_64-setup
 VersionInfoVersion={#MyVersionInfoVersion}
@@ -34,9 +33,9 @@ VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyVersionInfoVersion}
 
 [Files]
-Source: "..\target\release\lotus-settings.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\lotus.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\lotus-shell.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\lotus-settings.exe"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion
+Source: "..\target\release\lotus.exe"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion
+Source: "..\target\release\lotus-shell.exe"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\lotus-framework\crates\core\assets\fonts\InstrumentSans-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -47,14 +46,18 @@ Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "standalone-setup.txt"; DestDir: "{app}"; DestName: "Lotus setup and recovery.txt"; Flags: ignoreversion
 Source: "..\docs\standalone-shell.md"; DestDir: "{app}\docs"; Flags: ignoreversion
-#include "..\vendor\lotus-framework\scripts\Install-HealthMarker.iss"
+#define FrameworkHealthMarker GetEnv("LOTUS_FRAMEWORK_HEALTH_MARKER")
+Source: "{#FrameworkHealthMarker}"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion
 
 [InstallDelete]
 Type: files; Name: "{app}\lotus_shell_bridge.dll"
 Type: files; Name: "{app}\lotus_explorer_bridge.dll"
 Type: files; Name: "{group}\lotus.lnk"
 
+Type: files; Name: "{app}\lotus-release.json"; Check: not IsPayloadUpdate
+
 [UninstallDelete]
+Type: files; Name: "{app}\lotus-release.json"
 Type: files; Name: "{app}\lotus-first-run.pending"
 
 [Run]
@@ -99,6 +102,69 @@ begin
   { Keep the acquired handle until Setup or Uninstall exits. }
 end;
 
+function IsPayloadUpdate(): Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:LOTUSUPDATE|}') = '{#MyAppVersion}');
+end;
+
+function PayloadDir(Param: String): String;
+begin
+  Result := ExpandConstant('{app}');
+  if IsPayloadUpdate() then
+    Result := Result + '\releases\{#MyAppVersion}';
+end;
+
+procedure RequireSymbols(Name, CacheKey, Digest: String);
+var
+  Folder, Path, Url: String;
+begin
+  Folder := ExpandConstant('{localappdata}\Lotus\native-symbols\') + Name + '\' + CacheKey;
+  Path := Folder + '\' + Name;
+  if FileExists(Path) then
+    if CompareText(GetSHA256OfFile(Path), Digest) = 0 then Exit;
+  Url := 'https://msdl.microsoft.com/download/symbols/' + Name + '/' + CacheKey + '/' + Name;
+  DownloadTemporaryFile(Url, Name, Digest, nil);
+  if not ForceDirectories(Folder) or not CopyFile(ExpandConstant('{tmp}\') + Name, Path, False) then
+    RaiseException('Could not save the Windows symbols.');
+  if CompareText(GetSHA256OfFile(Path), Digest) <> 0 then
+    RaiseException('The Windows symbols did not match this release.');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Status: Integer;
+begin
+  Result := 'The full Lotus desktop requires the supported Windows 11 26H2 build.';
+  if CompareText(ExpandConstant('{app}'), ExpandConstant('{localappdata}\Programs\Lotus')) <> 0 then
+  begin
+    Result := 'Use the default per-user Lotus folder.';
+    Exit;
+  end;
+  if IsPayloadUpdate() then
+  begin
+    if not FileExists(ExpandConstant('{app}\lotus-shell.exe')) or
+       not FileExists(ExpandConstant('{app}\unins000.exe')) or
+       DirExists(PayloadDir('')) then
+    begin
+      Result := 'Cannot stage this version beside the installed desktop.';
+      Exit;
+    end;
+  end;
+  try
+    RequireSymbols('twinui.pcshell.pdb', '21EBF8C7535EEFCFFBA43869628C0C281',
+      '4AD8DC221EEE815D5BC8AFB3AE02EFB6A24928245832DDE87ADBD82F762E2579');
+    RequireSymbols('Windows.ImmersiveShell.ServiceProvider.pdb', '2A31853F6F12197771A606FD8E9F08571',
+      '16312B262383EDC41C11234E84B94D730936DF6A483FD2646BBD84CBB4AA020D');
+    ExtractTemporaryFile('lotus-shell.exe');
+    if Exec(ExpandConstant('{tmp}\lotus-shell.exe'), '--verify-desktop',
+            ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Status) then
+      if Status = 0 then Result := '';
+  except
+    Result := 'Could not verify the Windows files. ' + GetExceptionMessage();
+  end;
+end;
+
+
 function InitializeSetup(): Boolean;
 var
   Answer: Integer;
@@ -111,6 +177,11 @@ begin
     Exit;
   end;
   Result := False;
+  if IsPayloadUpdate() then
+  begin
+    Result := True;
+    Exit;
+  end;
   if CheckForMutexes('Local\Lotus.Dock.SingleInstance,Local\Lotus.Standalone.SingleInstance') then
   begin
     SuppressibleMsgBox('Quit the current Lotus dock before installing. Your preferences will be kept.', mbError, MB_OK, IDOK);
@@ -205,7 +276,7 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
+  if (CurStep = ssPostInstall) and not IsPayloadUpdate() then
   begin
     RemoveLegacyStartupEntry();
     if not WizardSilent then

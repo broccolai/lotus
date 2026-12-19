@@ -76,9 +76,13 @@ Win+Shift+S asks Windows to open `ms-screenclip:capture?mode=default&clippingMod
 
 ## Install and update
 
-Setup stages the three executables and adds a Start menu link to setup and recovery instructions. Follow the sign-in trial instructions below if you choose to use Lotus at sign-in.
+Setup checks the Windows build and registrations, downloads missing pinned symbols from Microsoft and runs the incoming launcher?s read-only desktop verification. A failed check stops installation. The interactive desktop choice arms both ongoing grants and requires full services. A failure before confirmation can return to Explorer. A failure after startup can leave a degraded session with a warning. Reopen Lotus desktop choice to restore Windows.
 
-Automatic updates are unavailable. Return to Windows and run Setup manually to update. Restore the previous policy and verify a normal sign-in before moving, deleting or updating the launcher. Setup and uninstall refuse while Lotus is running, and uninstall also refuses while the per-user Shell policy selects Lotus. The first responsive supervised sign-in from the installed location completes the pending installation health check.
+For the first upgrade from 1.3, restore Windows using Lotus desktop choice, sign out and back into Explorer, then run Setup. Choose Lotus at Finish and sign in again. Restore Windows before uninstalling or replacing the fixed launcher manually.
+
+In installed 2.0 builds, enable **Prerelease updates** in General, apply and check for updates. An update installs to a new version folder. The fixed launcher and its policy stay in place. The dock verifies the staged installer, waits for Setup and checks the new files and health marker before atomically selecting that version. A responsive supervised dock clears the health marker. If the update is interrupted before selection the old version remains selected. No automatic sign-out or automatic rollback after a failed new launch.
+
+**Next sign-in** is always available. **Restart dock** is offered only for an explicitly compatible source version. For a dock-compatible release, create installer/dock-from/<target-version>.txt with one tested source version per line, without a v prefix. CI publishes a separate marker for each pair. Omit it whenever the supervisor, desktop services or their protocol must change. Verify compatibility with every supported running supervisor before adding a marker.
 
 ## Supervised rehearsal
 

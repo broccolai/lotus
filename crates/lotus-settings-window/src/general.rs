@@ -3,7 +3,7 @@
 use iced::Element;
 use lotus_framework_ui::controls::Button;
 use lotus_framework_ui::layout;
-use lotus_settings_protocol::{GeneralOptions, MascotSelection};
+use lotus_settings_protocol::{GeneralOptions, MascotSelection, UpdateChannel};
 
 use super::workspace;
 
@@ -11,6 +11,7 @@ use super::workspace;
 pub enum Edit {
     UnpinnedApps(bool),
     AltTab(bool),
+    Prerelease(bool),
 
     ChooseImage,
     RestoreImage,
@@ -40,6 +41,11 @@ pub fn view(general: GeneralOptions, mascot: MascotSelection) -> Element<'static
             Edit::AltTab,
         ),
         workspace::line("Dock image", images),
+        toggle(
+            "Prerelease updates",
+            general.update_channel == UpdateChannel::Alpha,
+            Edit::Prerelease,
+        ),
     ])
 }
 

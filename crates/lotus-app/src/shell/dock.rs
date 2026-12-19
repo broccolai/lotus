@@ -49,7 +49,12 @@ impl Dock {
         if dock_blocked() || host::ending_session() {
             return Err("A desktop appeared or sign-out began during startup".into());
         }
-        let mut command = Command::new(executable);
+        let payload = if rehearsal {
+            executable.to_owned()
+        } else {
+            lotus_windows::update::dock_payload(executable)?
+        };
+        let mut command = Command::new(payload);
         command.arg("--standalone-shell");
         host::attach(&mut command, rehearsal);
         if settings {

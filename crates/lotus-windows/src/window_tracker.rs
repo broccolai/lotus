@@ -72,13 +72,21 @@ impl TrackedWindowLifetime {
 }
 
 pub(crate) fn is_current_tracked_window(key: TrackedWindowKey) -> bool {
+    tracked_window_thread(key).is_some()
+}
+
+pub(crate) fn tracked_window_thread(key: TrackedWindowKey) -> Option<u32> {
     let started = Instant::now();
     let Ok(registry) = TRACKED_WINDOWS.lock() else {
         METRICS.record_tracked_window_registry_lock(started.elapsed());
-        return false;
+        return None;
     };
     METRICS.record_tracked_window_registry_lock(started.elapsed());
-    registry.contains(key)
+    registry
+        .windows
+        .iter()
+        .find(|entry| entry.key == key)
+        .map(|entry| entry.origin.thread_id)
 }
 
 impl TrackedWindowRegistry {

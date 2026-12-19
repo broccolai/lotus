@@ -307,7 +307,7 @@ pub fn run() -> Result<(), AppError> {
             applications,
         },
         session,
-        startup_mode.allows_update_operations(),
+        startup_mode.allows_update_operations() && lotus_windows::update::live_install(),
     )?;
     startup_phases.auxiliary_windows = startup_phases.complete();
     lotus_windows::diagnostics::record_diagnostic(

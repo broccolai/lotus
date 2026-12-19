@@ -196,11 +196,9 @@ pub(super) fn should_include_window(hwnd: HWND) -> bool {
     let app_window = usize::try_from(WS_EX_APPWINDOW.0).unwrap_or_default();
     let is_tool_window = extended_style & tool_window != 0;
     let is_app_window = extended_style & app_window != 0;
-    if !is_visible
-        || root != hwnd
-        || (has_owner && !is_app_window)
-        || (is_tool_window && !is_app_window)
-    {
+    // Taskbar.dll's ShouldAddWindowToTrayHelper checks the tool bit even
+    // when APPWINDOW lets an owned window qualify for its own button.
+    if !is_visible || root != hwnd || is_tool_window || (has_owner && !is_app_window) {
         return false;
     }
     if excluded_window_class(&window_class(hwnd)) {

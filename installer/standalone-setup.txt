@@ -1,4 +1,4 @@
-Lotus 1.3 - Windows 11 26H2 x64
+Lotus 2.0 prerelease - Windows 11 26H2 x64
 
 Quit the previous Lotus dock before installing. You do not need to uninstall it.
 Setup replaces the old dock in the default installation folder and removes
@@ -14,8 +14,13 @@ Lotus reads compatible preferences from %LOCALAPPDATA%\Lotus\settings.json
 and saves a separate copy in %LOCALAPPDATA%\Lotus\standalone-lab.
 The original is left alone. Windows-key search is required by the shell.
 
-This build uses the ordinary desktop. It does not enable experimental native
-services or Welcome delegation. Windows Home may ignore the shell selection.
+Setup checks the Windows components needed for Snap and screenshots. If missing,
+it downloads two verified symbol files from Microsoft. Internet access is
+required on a new PC. Windows Home may ignore the shell selection.
+
+For updates, choose Prerelease updates in General and apply your changes.
+Check for updates, then choose Restart dock when offered or Next sign-in.
+Your applications stay open. Lotus will never sign you out automatically.
 If Explorer stays active, reopen Lotus desktop choice and restore Windows.
 
 Return to Windows

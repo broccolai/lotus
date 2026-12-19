@@ -1,117 +1,157 @@
-use lotus_framework_ui::about::{Event, Update};
-use lotus_framework_ui::updates::{
-    Action, Completion, InstallNotice, Operation, Retry, Workflow,
+use iced::widget::{column, row};
+use iced::{Center, Element};
+use lotus_framework_ui::controls::Button;
+use lotus_framework_ui::theme;
+use lotus_framework_ui::updates::{self, Action, Phase, View};
+use lotus_settings_protocol::{
+    UpdateAction, UpdateIssue, UpdateOutcome, UpdateSchedule, UpdateState,
 };
-use lotus_settings_protocol::{UpdateAction, UpdateIssue, UpdateOutcome};
 
-#[derive(Default)]
-pub(super) struct Updates {
-    workflow: Workflow<Release, Staged>,
-    operation: Option<Operation>,
-    error: Option<&'static str>,
-}
+use super::{Message, Page};
 
-struct Release {
-    version: String,
-    notes: String,
-}
-
-struct Staged {
-    version: String,
-    installed: bool,
+pub(super) enum Updates {
+    Idle,
+    Checking,
+    Downloading,
+    Preparing,
+    Result(UpdateOutcome),
+    Failed(UpdateIssue),
 }
 
 impl Updates {
-    pub(super) fn action(
-        &mut self,
-        event: Event,
-        has_changes: bool,
-    ) -> Option<UpdateAction> {
-        let Event::Update(action) = event else {
-            return None;
-        };
-        if action == Action::Install && has_changes {
-            return None;
-        }
-        self.operation = Some(self.workflow.begin(action)?.operation);
-        self.error = None;
-        Some(match action {
-            Action::Check => UpdateAction::Check,
-            Action::Download => UpdateAction::Download,
-            Action::Install => UpdateAction::Install,
+    pub(super) fn new(state: UpdateState) -> Option<Self> {
+        Some(match state {
+            UpdateState::Disabled => return None,
+            UpdateState::Enabled => Self::Idle,
+            UpdateState::Preparing => Self::Preparing,
+            UpdateState::Scheduled(schedule) => {
+                Self::Result(UpdateOutcome::Scheduled(schedule))
+            }
         })
     }
 
-    pub(super) fn receive(
-        &mut self,
-        pending: UpdateAction,
-        result: Result<UpdateOutcome, UpdateIssue>,
-    ) -> bool {
-        let (completion, error) = match result {
-            Ok(UpdateOutcome::Current) => (Completion::Checked(None), None),
-            Ok(UpdateOutcome::Available { version, notes }) => {
-                (Completion::Checked(Some(Release { version, notes })), None)
-            }
-            Ok(UpdateOutcome::Ready { version, installed }) => {
-                (Completion::Downloaded(Staged { version, installed }), None)
-            }
-            Ok(UpdateOutcome::Installing) => (Completion::InstallerStarted, None),
-            Err(issue) => {
-                let action = match pending {
-                    UpdateAction::Check => Action::Check,
-                    UpdateAction::Download => Action::Download,
-                    UpdateAction::Install => Action::Install,
-                };
-                let retry = match issue {
-                    UpdateIssue::Busy
-                    | UpdateIssue::Unavailable
-                    | UpdateIssue::DownloadFailed => Retry::SameAction,
-                    UpdateIssue::OfferExpired
-                    | UpdateIssue::CheckFailed
-                    | UpdateIssue::InstallFailed => Retry::CheckAgain,
-                };
-                (
-                    Completion::Failed(action, retry),
-                    Some(issue_message(issue)),
-                )
-            }
-        };
-        let Some(operation) = self.operation.as_ref() else {
-            return false;
-        };
-        if !self.workflow.finish(operation, completion) {
-            return false;
+    pub(super) fn reset_offer(&mut self) {
+        if !matches!(
+            self,
+            Self::Preparing | Self::Result(UpdateOutcome::Scheduled(_))
+        ) {
+            *self = Self::Idle;
         }
-        self.operation = None;
-        self.error = error;
-        true
     }
 
-    pub(super) fn view(&self, has_changes: bool) -> Update<'_> {
-        let install = if has_changes {
-            InstallNotice::Blocked("Apply or revert your settings before installing.")
-        } else {
-            InstallNotice::None
+    pub(super) const fn idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+
+    pub(super) const fn sidebar(&self) -> (&'static str, Message) {
+        let about = Message::Page(Page::About);
+        match self {
+            Self::Idle | Self::Result(UpdateOutcome::Current) | Self::Failed(_) => {
+                ("Check for updates", Message::CheckUpdates)
+            }
+            Self::Checking => ("Checking…", about),
+            Self::Downloading => ("Downloading…", about),
+            Self::Preparing => ("Preparing…", about),
+            Self::Result(UpdateOutcome::Scheduled(_)) => ("Update pending", about),
+            Self::Result(_) => ("View update", about),
+        }
+    }
+
+    pub(super) fn action(
+        &mut self,
+        action: UpdateAction,
+        has_changes: bool,
+    ) -> Option<UpdateAction> {
+        use UpdateAction::{Check, Download, NextSignIn, RestartDock};
+        *self = match (action, &*self) {
+            (
+                Check,
+                Self::Idle | Self::Result(UpdateOutcome::Current) | Self::Failed(_),
+            ) => Self::Checking,
+            (Download, Self::Result(UpdateOutcome::Available { .. })) => Self::Downloading,
+            (
+                RestartDock | NextSignIn,
+                Self::Result(UpdateOutcome::Ready { can_restart, .. }),
+            ) if !has_changes && (action == NextSignIn || *can_restart) => Self::Preparing,
+            _ => return None,
         };
-        Update::from_workflow(
-            &self.workflow,
-            |release| (&release.version, &release.notes),
-            |staged| (&staged.version, staged.installed),
-            self.error,
-        )
-        .install_notice(install)
+        Some(action)
+    }
+
+    pub(super) fn receive(&mut self, result: Result<UpdateOutcome, UpdateIssue>) {
+        *self = match result {
+            Ok(outcome) => Self::Result(outcome),
+            Err(issue) => Self::Failed(issue),
+        };
+    }
+
+    pub(super) fn details(&self, has_changes: bool) -> Option<Element<'static, Message>> {
+        let view = match self {
+            Self::Idle => return None,
+            Self::Checking => View::new(Phase::Checking, None),
+            Self::Downloading => View::new(Phase::Downloading, None),
+            Self::Preparing => return Some(theme::caption("Preparing update…").into()),
+            Self::Failed(issue) => View::new(Phase::Idle, Some(issue_message(*issue))),
+            Self::Result(UpdateOutcome::Current) => View::new(Phase::Current, None),
+            Self::Result(UpdateOutcome::Available { version, notes }) => {
+                View::new(Phase::Available { version, notes }, None)
+            }
+            Self::Result(UpdateOutcome::Ready {
+                version,
+                can_restart,
+            }) => {
+                let mut body = column![theme::body(format!("Version {version} is ready"))]
+                    .align_x(Center)
+                    .spacing(8);
+                if has_changes {
+                    body = body.push(theme::caption("Apply or revert your changes first."));
+                } else {
+                    let later = Button::new(
+                        "Next sign-in",
+                        Message::Update(UpdateAction::NextSignIn),
+                    );
+                    if *can_restart {
+                        let now = Button::new(
+                            "Restart dock",
+                            Message::Update(UpdateAction::RestartDock),
+                        );
+                        body =
+                            body.push(row![now.primary().view(), later.view()].spacing(8));
+                    } else {
+                        body = body.push(later.primary().view());
+                    }
+                }
+                return Some(body.into());
+            }
+            Self::Result(UpdateOutcome::Scheduled(schedule)) => {
+                return Some(
+                    theme::caption(match schedule {
+                        UpdateSchedule::RestartRequested => "Dock restart requested.",
+                        UpdateSchedule::NextSignIn => "Update pending until next sign-in.",
+                        UpdateSchedule::RestartFailed => {
+                            "Update prepared. Dock restart failed."
+                        }
+                    })
+                    .into(),
+                );
+            }
+        };
+        Some(updates::section(view).map(|action| match action {
+            Action::Check => Message::CheckUpdates,
+            Action::Download => Message::Update(UpdateAction::Download),
+            // Only the explicit choices above can start an install.
+            Action::Install => Message::Sent,
+        }))
     }
 }
 
 fn issue_message(issue: UpdateIssue) -> &'static str {
     match issue {
-        UpdateIssue::Busy => "Lotus is already working on an update. Try again shortly.",
-        UpdateIssue::Unavailable => "Updates are unavailable in this session.",
-        UpdateIssue::OfferExpired => {
-            "Check again to get the latest update for this channel."
-        }
-        UpdateIssue::CheckFailed => "Lotus could not check for updates. Try again.",
-        UpdateIssue::DownloadFailed => "Lotus could not prepare the update. Try again.",
-        UpdateIssue::InstallFailed => "Lotus could not start the installer. Check again.",
+        UpdateIssue::Busy => "An update is already in progress.",
+        UpdateIssue::Unavailable => "Updates require an installed copy of Lotus.",
+        UpdateIssue::OfferExpired => "Update expired. Check again.",
+        UpdateIssue::CheckFailed => "Couldn’t check for updates.",
+        UpdateIssue::DownloadFailed => "Couldn’t download the update.",
+        UpdateIssue::InstallFailed => "Couldn’t prepare the update.",
     }
 }

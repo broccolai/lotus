@@ -129,7 +129,6 @@ fn validate_post_install_files(store: &SettingsStore) -> Result<(), String> {
         "lotus.exe",
         "lotus-shell.exe",
         lotus_settings_protocol::EXECUTABLE,
-        "unins000.exe",
     ] {
         if !directory.join(component).is_file() {
             return Err(format!("The installed {component} is missing"));
@@ -175,11 +174,16 @@ fn load_settings(
         let imported = live_sign_in
             .then(|| companion_preferences(&store))
             .flatten();
-        let mut initial = match imported {
-            Some(settings) => settings,
-            None => decode_settings(include_str!(
+        let mut initial = if let Some(settings) = imported {
+            settings
+        } else {
+            let mut defaults = decode_settings(include_str!(
                 "../../../lotus-core/assets/settings.default.json"
-            ))?,
+            ))?;
+            if !env!("CARGO_PKG_VERSION_PRE").is_empty() {
+                defaults.update_channel = lotus_core::settings::UpdateChannel::Alpha;
+            }
+            defaults
         };
         if session.integrates_shell() {
             enforce_shell_search(&mut initial);

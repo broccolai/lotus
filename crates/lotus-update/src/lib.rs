@@ -28,8 +28,15 @@ const INSTALLER_DOWNLOAD_LIMIT: NonZeroU64 = NonZeroU64::new(64 * 1024 * 1024).u
 const PRODUCT: &str = "lotus";
 const STAGING_PREFIX: &str = "lotus-update-";
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InstallTiming {
+    RestartDock,
+    NextSignIn,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Release {
+    pub timing: InstallTiming,
     pub version: String,
     pub page_url: String,
     pub notes: String,
@@ -46,6 +53,7 @@ pub enum UpdateStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StagedUpdate {
+    pub timing: InstallTiming,
     pub version: String,
     pub executable: PathBuf,
     pub directory: PathBuf,
@@ -112,11 +120,12 @@ pub fn stage(release: &Release) -> Result<StagedUpdate, UpdateError> {
     let installer = client
         .stream(&release.installer_url)
         .map_err(UpdateError::Request)?;
-    stage_installer(&release.version, digest, installer)
+    stage_installer(&release.version, release.timing, digest, installer)
 }
 
 fn stage_installer(
     version: &str,
+    timing: InstallTiming,
     digest: Sha256Digest,
     installer: impl Read,
 ) -> Result<StagedUpdate, UpdateError> {
@@ -131,6 +140,7 @@ fn stage_installer(
         )
         .map_err(stage_error)?;
     Ok(StagedUpdate {
+        timing,
         version: version.to_owned(),
         executable: layout.installer_path(&directory),
         directory,
@@ -207,7 +217,19 @@ fn fetch_release(channel: UpdateChannel) -> Result<(Version, Release), UpdateErr
         &release.version,
         release.notes.as_deref().unwrap_or_default(),
     );
+    // Compatibility is directional. Never infer it from a version bump.
+    let marker = format!(
+        "lotus-v{}-dock-from-{}.txt",
+        release.version,
+        env!("CARGO_PKG_VERSION")
+    );
+    let timing = if release.asset(&marker).is_some() {
+        InstallTiming::RestartDock
+    } else {
+        InstallTiming::NextSignIn
+    };
     let selected = Release {
+        timing,
         version: release.version.to_string(),
         page_url: release.page_url,
         notes,

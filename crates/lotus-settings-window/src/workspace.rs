@@ -3,7 +3,7 @@ use iced::widget::{Space, button, column, container, mouse_area, row, text};
 use iced::{Center, Element, Fill, Font, Theme, font};
 use lotus_framework_ui::controls::{ActionHeight, ActionWidth, Button, IconButton};
 use lotus_framework_ui::icons::Icon;
-use lotus_framework_ui::{about, layout, theme};
+use lotus_framework_ui::{layout, theme};
 
 use super::{ACTIVE_SETTINGS_PAGE, Message, Page, Settings};
 
@@ -50,18 +50,10 @@ fn navigation(app: &Settings, height: f32) -> Element<'static, Message> {
         .view();
     let enabled = !app.support.restart_required();
     let entry = |page| destination(page, app.page, enabled, height);
-    let phase = app
-        .updates
-        .as_ref()
-        .map(|updates| updates.view(false).phase);
-    let (label, action) = match phase {
-        Some(about::Phase::Idle | about::Phase::Current) => {
-            ("Check for updates", Message::CheckUpdates)
-        }
-        Some(about::Phase::Checking) => ("Checking...", Message::Page(Page::About)),
-        Some(_) => ("View update", Message::Page(Page::About)),
-        None => ("Updates unavailable", Message::Page(Page::About)),
-    };
+    let (label, action) = app.updates.as_ref().map_or(
+        ("Updates unavailable", Message::Page(Page::About)),
+        super::updates::Updates::sidebar,
+    );
     let update = Button::new(
         label,
         (enabled
@@ -75,7 +67,9 @@ fn navigation(app: &Settings, height: f32) -> Element<'static, Message> {
     .width(ActionWidth::Fill)
     .height(ActionHeight::Large)
     .view();
-    let update = if app.page == Page::About && !matches!(phase, Some(about::Phase::Idle)) {
+    let update = if app.page == Page::About
+        && app.updates.as_ref().is_none_or(|updates| !updates.idle())
+    {
         Space::new().height(44).into()
     } else {
         footer_action(update)
@@ -267,7 +261,7 @@ pub(super) fn mark<'a, M: 'a>(size: f32) -> Element<'a, M> {
 pub(super) fn identity(
     version: &str,
     channel: &str,
-    update: Option<about::Update<'_>>,
+    update: Option<Element<'static, Message>>,
 ) -> Element<'static, Message> {
     let brand = column![
         mark(64.0),
@@ -277,13 +271,9 @@ pub(super) fn identity(
     ]
     .align_x(Center)
     .spacing(8);
-    let Some(update) = update.filter(|update| {
-        update.error.is_some() || !matches!(update.phase, about::Phase::Idle)
-    }) else {
+    let Some(details) = update else {
         return container(brand).center(Fill).into();
     };
-    let details = lotus_framework_ui::updates::section(update)
-        .map(|action| Message::Update(about::Event::Update(action)));
     let content = column![brand, details]
         .align_x(Center)
         .spacing(24)

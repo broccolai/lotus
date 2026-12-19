@@ -29,7 +29,7 @@ impl Settings {
             Some(Pending::PickMascot) => {
                 status::Notice::new(Kind::Waiting, "Choosing dock image…").view()
             }
-            Some(Pending::Update(_)) => {
+            Some(Pending::Update) => {
                 status::Notice::new(Kind::Waiting, "Lotus is working on an update.").view()
             }
             Some(Pending::Apps) if self.page == Page::Apps => {
@@ -119,10 +119,13 @@ impl Settings {
                         | Pending::Support(_)
                         | Pending::Setup,
                     ) => None,
-                    Some(Pending::Update(_)) | None => self
-                        .updates
-                        .as_ref()
-                        .map(|updates| updates.view(session.has_changes())),
+                    Some(Pending::Update) | None => {
+                        self.updates.as_ref().and_then(|updates| {
+                            updates.details(
+                                session.has_changes() || session.draft.editing_color(),
+                            )
+                        })
+                    }
                 },
             ),
             (Page::Support, Some(session)) => {

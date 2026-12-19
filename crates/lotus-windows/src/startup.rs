@@ -29,7 +29,7 @@ impl StartupMode {
     }
 
     pub const fn allows_update_operations(self) -> bool {
-        false
+        matches!(self, Self::StandaloneShell)
     }
 
     pub const fn restart_argument(self) -> &'static str {

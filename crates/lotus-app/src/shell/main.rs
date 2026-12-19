@@ -37,9 +37,12 @@ fn run() -> Result<()> {
         return Err("Expected a single shell command".into());
     }
     let rehearsal = match argument.as_deref().and_then(std::ffi::OsStr::to_str) {
-        Some("--choose-desktop") => return host::setup::choose(&executable, arm, cancel),
+        Some("--choose-desktop") => {
+            return host::setup::choose(&executable, permission::arm_full, cancel);
+        }
         Some("--select-lotus") => return host::setup::apply(&executable, true),
         Some("--restore-windows") => return host::setup::apply(&executable, false),
+        Some("--verify-desktop") => return host::setup::verify_desktop(),
         Some("--material-helper") => return host::run_material_helper(),
         Some("--try-acrylic" | "--stop-acrylic")
             if host::selected_by_policy(&executable) =>
@@ -69,7 +72,26 @@ fn run() -> Result<()> {
         Some("--cancel-native") => return permission::cancel_native(),
         Some("--arm-once") => return arm(&executable, false),
         Some("--enable-sign-in") => return arm(&executable, true),
-        None if argument.is_none() && host::selected_by_policy(&executable) => false,
+        None if argument.is_none() => {
+            let root = lotus_windows::update::installed_root(&executable);
+            let launcher =
+                root.map_or_else(|| executable.clone(), |dir| dir.join("lotus-shell.exe"));
+            if !host::selected_by_policy(&launcher) {
+                return Err("No matching desktop choice".into());
+            }
+            match lotus_windows::update::boot_payload(&launcher) {
+                Ok(Some(payload)) if executable == launcher => {
+                    return match Command::new(payload).status() {
+                        Ok(status) if status.success() => Ok(()),
+                        _ => return_to_windows(),
+                    };
+                }
+                Ok(Some(payload)) if payload == executable => (),
+                Ok(None) if launcher == executable => (),
+                _ => return return_to_windows(),
+            }
+            return start(&executable, false);
+        }
         _ => return Err("No matching per-user custom shell policy".into()),
     };
     start(&executable, rehearsal)
@@ -116,14 +138,25 @@ fn start(executable: &Path, rehearsal: bool) -> Result<()> {
     let (mode, _profile) = if rehearsal {
         (Mode::Rehearsal, None)
     } else {
-        let claim = permission::claim_profile()
-            .and_then(|lease| Ok((permission::begin(executable)?, Some(lease))));
+        let identity = lotus_windows::update::installed_root(executable)
+            .map(|root| root.join("lotus-shell.exe"));
+        let claim = permission::claim_profile().and_then(|lease| {
+            Ok((
+                permission::begin(identity.as_deref().unwrap_or(executable))?,
+                Some(lease),
+            ))
+        });
         match claim {
             Ok((Some(mode), lease)) => (mode, lease),
             Ok((None, _)) => return return_to_windows(),
             Err(error) => {
                 record_message("shell.permission", &error.to_string());
-                return return_to_windows();
+                return_to_windows()?;
+                lotus_windows::dialog::show_unowned_error(
+                    "Lotus sign-in",
+                    &error.to_string(),
+                );
+                return Ok(());
             }
         }
     };

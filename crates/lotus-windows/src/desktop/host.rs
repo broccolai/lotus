@@ -371,6 +371,19 @@ pub fn request_return() -> Result<(), NativeError> {
 
 /// Only the Windows policy itself can select sign-in mode. Never modify it here.
 pub fn selected_by_policy(executable: &Path) -> bool {
+    // Versioned service children inherit the policy identity of the fixed launcher.
+    let launcher =
+        crate::update::installed_root(executable).map(|r| r.join("lotus-shell.exe"));
+    let executable = match launcher.as_deref() {
+        Some(path) if path != executable => {
+            if !matches!(crate::update::boot_payload(path),Ok(Some(ref active)) if active==executable)
+            {
+                return false;
+            }
+            path
+        }
+        _ => executable,
+    };
     let Ok(key) = windows_registry::CURRENT_USER
         .open(r"Software\Microsoft\Windows\CurrentVersion\Policies\System")
     else {

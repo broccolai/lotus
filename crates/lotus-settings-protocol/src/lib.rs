@@ -218,15 +218,31 @@ pub enum SupportOutcome {
 pub enum UpdateAction {
     Check,
     Download,
-    Install,
+    RestartDock,
+    NextSignIn,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum UpdateState {
+    Disabled,
+    Enabled,
+    Preparing,
+    Scheduled(UpdateSchedule),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum UpdateSchedule {
+    RestartRequested,
+    NextSignIn,
+    RestartFailed,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum UpdateOutcome {
     Current,
     Available { version: String, notes: String },
-    Ready { version: String, installed: bool },
-    Installing,
+    Ready { version: String, can_restart: bool },
+    Scheduled(UpdateSchedule),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -252,7 +268,7 @@ pub enum Reply {
     Opened {
         settings: SettingsSnapshot,
         version: String,
-        updates_allowed: bool,
+        updates: UpdateState,
         desktop_mode: DesktopMode,
         setup: Option<SetupOptions>,
     },
