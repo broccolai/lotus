@@ -90,7 +90,9 @@ function Wait-HealthyDock([int] $Previous) {
             $stable++
             if ($stable -ge 3) { return $last }
         } else { $stable = 0 }
-    } while ($timer.Elapsed.TotalSeconds -lt 16)
+    # Allow the supervisor's 30 startup probes and one replacement to finish
+    # before rolling the installation back under the recovering supervisor.
+    } while ($timer.Elapsed.TotalSeconds -lt 45)
     throw 'No stable, responsive dock under the original supervisor.'
 }
 

@@ -95,6 +95,11 @@ pub struct Display {
 }
 
 impl Display {
+    pub(crate) fn has_work_area(self, area: ScreenArea) -> bool {
+        display_info(self.handle)
+            .is_ok_and(|current| current.bounds == self.bounds && current.work_area == area)
+    }
+
     pub(crate) const fn monitor(self) -> HMONITOR {
         self.handle
     }

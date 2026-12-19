@@ -16,6 +16,26 @@ the actual sign-in path. A disposable guest recovered to Explorer in about six
 seconds with missing grants. This covered deliberate fallback only. Verify
 the signal and the visible transition separately after any approved change.
 
+## Work-area startup update, 19 December 2026, 15:50 GMT
+
+The supervised diagnostic refresh reached SPI_SETWORKAREA but never logged a
+return before replacement at 30 seconds. Its replacement reused the reservation.
+The revised dock observed the target rectangle on the same display in 16 ms,
+drew its first frame at 286 ms from startup and completed the Windows call
+after 877 ms from call entry. No retry. This confirms early progress during a
+real broadcast. The original 30-second delay did not recur in the fixed run.
+The previous input health warning also appeared after display refresh.
+
+All three installed hashes matched. Recurring native and Welcome delegation
+remain selected. The dock is live. The supervisor and first Welcome reveal
+still need a physical sign-in check.
+
+~~~text
+lotus-shell.exe     9706E5D9674462B6DE5C095B51516A5236C5B5411FE4EEC66FCE8A2060F426CF
+lotus.exe           635AC4E909B944B6139643024B878B95C4B1BD8CB53AE12D11D0BCBA6A69538E
+lotus-settings.exe  0FAD45E1FDC099ACC0261849C380EEB60EDC399052413CFBA65E68A75CEE145C
+~~~
+
 ## Welcome handoff update, 19 December 2026
 
 After the audit below, the owner opted in. The installed launcher matched

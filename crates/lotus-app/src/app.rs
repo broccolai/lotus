@@ -312,6 +312,10 @@ pub fn run() -> Result<(), AppError> {
         startup_mode.allows_update_operations(),
     )?;
     startup_phases.auxiliary_windows = startup_phases.complete();
+    lotus_windows::diagnostics::record_diagnostic(
+        "startup.integration",
+        "acquiring work area",
+    );
     let work_areas = if session == Session::Standalone {
         lotus_windows::desktop::WorkAreas::acquire(
             dock_model.settings(),
@@ -321,6 +325,10 @@ pub fn run() -> Result<(), AppError> {
         None
     };
     startup_phases.work_area = startup_phases.complete();
+    lotus_windows::diagnostics::record_diagnostic(
+        "startup.integration",
+        "registering lifecycle",
+    );
     let mut integration =
         integration::IntegrationRecovery::new(work_areas, primary_dock.window(), session);
     startup_phases.lifecycle_registration = startup_phases.complete();

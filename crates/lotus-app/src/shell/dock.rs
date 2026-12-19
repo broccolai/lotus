@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use lotus_windows::desktop::{dock_blocked, host};
-use lotus_windows::diagnostics::{record_error, record_message};
+use lotus_windows::diagnostics::{record_diagnostic, record_error, record_message};
 
 use super::Result;
 
@@ -135,6 +135,7 @@ impl Dock {
             });
         }
         if let Some(status) = exited {
+            record_diagnostic("shell.dock", &format!("pid={} {status}", self.id()));
             return Ok(if status.success() {
                 Poll::Stopped {
                     next: Next::Quit,
@@ -158,6 +159,15 @@ impl Dock {
             if self.misses < limit {
                 return Ok(Poll::Waiting);
             }
+            let phase = if matches!(self.phase, Phase::Starting) {
+                "startup"
+            } else {
+                "running"
+            };
+            record_message(
+                "shell.dock",
+                &format!("pid={} phase={phase} missed_probes={limit}", self.id()),
+            );
             self.terminate()?;
             return Ok(Poll::Failed);
         }
