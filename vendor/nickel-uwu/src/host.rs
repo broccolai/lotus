@@ -557,7 +557,7 @@ fn run_host_with_parent(
                 && message.message == lifecycle
             {
                 let code = message.wParam.0;
-                if matches!(code, 0x11..=0x18 | 0x23)
+                if is_view_event(code)
                     && let Ok(service) = events.as_ref()
                 {
                     let result = post_lifecycle(service, code, message.lParam.0);
@@ -967,6 +967,12 @@ fn switch_settings_view_in_host() -> windows::core::Result<()> {
         std::mem::transmute(vtable.add(3).read())
     };
     unsafe { switch_to(switcher.as_raw(), view.as_raw()) }.ok()
+}
+
+/// Scalar shell hooks accepted at both ends of the dock-to-controller route.
+pub const fn is_view_event(code: usize) -> bool {
+    // The last two carry the client HWND that finished unfreezing or layout.
+    matches!(code, 0x11..=0x18 | 0x23 | 0x24 | 0x26)
 }
 
 // Progman can own the desktop while this STA owns the controller. Publish only

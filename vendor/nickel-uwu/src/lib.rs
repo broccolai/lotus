@@ -22,4 +22,6 @@ mod view_event_trace;
 mod wrapper_inspect;
 
 #[cfg(target_os = "windows")]
-pub use host::{VIEW_EVENT_RECEIVER, run_embedded_host, run_host, run_managed_host};
+pub use host::{
+    VIEW_EVENT_RECEIVER, is_view_event, run_embedded_host, run_host, run_managed_host,
+};
