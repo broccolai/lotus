@@ -315,7 +315,7 @@ pub(super) fn execute_dock_action(
             }
             DockHitTarget::ShowDesktop => {
                 auxiliary.hide_launcher();
-                auxiliary.toggle_desktop(owner);
+                auxiliary.toggle_desktop();
             }
         },
         DockAction::Context {

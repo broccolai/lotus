@@ -7,10 +7,16 @@ use crate::messages::DESKTOP_SHORTCUT;
 
 const DESKTOP: u16 = 0x44;
 const FILES: u16 = 0x45;
+const ZERO: u16 = 0x30;
+const ONE: u16 = 0x31;
+const NINE: u16 = 0x39;
 pub(crate) const SNIP: u16 = 0x53;
 
 pub(crate) fn post_shortcut(thread: u32, key: u16, shift: bool) -> bool {
-    if !matches!((key, shift), (DESKTOP | FILES, false) | (SNIP, true)) {
+    if !matches!(
+        (key, shift),
+        (DESKTOP | FILES | ZERO..=NINE, false) | (SNIP, true)
+    ) {
         return false;
     }
     // SAFETY: The dock receives a scalar key code on its existing message queue.
@@ -27,6 +33,7 @@ pub(crate) fn post_shortcut(thread: u32, key: u16, shift: bool) -> bool {
 
 pub enum DesktopAction {
     Snip,
+    DockItem(usize),
     ShowDesktop,
     Files,
 }
@@ -39,6 +46,8 @@ pub fn desktop_action(message: &NativeMessage) -> Option<DesktopAction> {
         DESKTOP => Some(DesktopAction::ShowDesktop),
         FILES => Some(DesktopAction::Files),
         SNIP => Some(DesktopAction::Snip),
+        ZERO => Some(DesktopAction::DockItem(9)),
+        key @ ONE..=NINE => Some(DesktopAction::DockItem(usize::from(key - ONE))),
         _ => None,
     }
 }

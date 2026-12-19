@@ -115,17 +115,30 @@ impl Targets {
         dock: WindowHandle,
         revision: u64,
         slots: impl FnOnce() -> Vec<(TrackedWindowKey, PixelRect)>,
-    ) {
+    ) -> bool {
         if self.revision != Some(revision) || self.dock != dock.raw() {
             self.slots = slots();
             self.dock = dock.raw();
             self.revision = Some(revision);
+            return true;
         }
+        false
     }
 
     pub(super) fn lifecycle(message: u32, w: WPARAM) -> bool {
         // Window lifecycle and display configuration changed, both scalar.
         matches!(w.0, 0x11..=0x18 | 0x23) && message != 0 && MESSAGE.get() == Some(&message)
+    }
+
+    pub(super) fn attention(message: u32, w: WPARAM) -> Option<bool> {
+        if message == 0 || MESSAGE.get() != Some(&message) {
+            return None;
+        }
+        match w.0 {
+            0x8006 => Some(true),      // HSHELL_FLASH
+            4 | 0x8004 => Some(false), // WINDOWACTIVATED or RUDEAPPACTIVATED
+            _ => None,
+        }
     }
 
     pub(super) fn requested(message: u32, w: WPARAM) -> bool {

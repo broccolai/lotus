@@ -1,6 +1,7 @@
 //! Desktop-local compatibility endpoint for applications using `Shell_NotifyIcon`.
 mod minimize;
 mod registry;
+mod taskbar;
 mod wire;
 
 use std::cell::{Cell, RefCell};
@@ -32,7 +33,7 @@ use crate::window::SignedPoint;
 
 pub struct NotificationArea {
     // Drop in order: task-list ownership, receiver HWND, then its window class.
-    minimize: Option<minimize::Lease>,
+    _minimize: Option<minimize::Lease>,
     window: NativeWindow<Receiver>,
     _class: ReceiverClass,
 }
@@ -63,8 +64,10 @@ fn publish_monitor(receiver: HWND, dock: HWND) {
 #[derive(Default)]
 struct Receiver {
     announced: Cell<bool>,
+    run_registered: Cell<bool>,
     registry: RefCell<Registry>,
     buttons: RefCell<minimize::Targets>,
+    tasks: RefCell<taskbar::Buttons>,
 }
 
 pub struct Item {
@@ -97,7 +100,7 @@ impl NotificationArea {
             owner: None,
         };
         // SAFETY: receive installs this state at creation and clears it on destruction.
-        let window = unsafe {
+        let window: NativeWindow<Receiver> = unsafe {
             NativeWindow::create(
                 instance,
                 class.lpszClassName,
@@ -105,11 +108,17 @@ impl NotificationArea {
                 Box::default(),
             )
         }?;
+        if super::host::Supervisor::inherited().is_some_and(|host| host.active_sign_in()) {
+            window
+                .state()
+                .run_registered
+                .set(super::run::register(window.hwnd()));
+        }
         // Clients can synchronously re-add icons from TaskbarCreated. Wait for
         // the message pump instead of making them wait on dock initialization.
         unsafe { PostMessageW(Some(window.hwnd()), ANNOUNCE, WPARAM(0), LPARAM(0)) }?;
         Ok(Self {
-            minimize: minimize::Lease::acquire(window.hwnd()),
+            _minimize: minimize::Lease::acquire(window.hwnd()),
             window,
             _class: registered,
         })
@@ -119,19 +128,29 @@ impl NotificationArea {
         &self,
         dock: crate::WindowHandle,
         revision: u64,
+        windows: impl Iterator<Item = lotus_core::window::TrackedWindowKey>,
         slots: impl FnOnce() -> Vec<(
             lotus_core::window::TrackedWindowKey,
             lotus_dock::scene::PixelRect,
         )>,
     ) {
         publish_monitor(self.window.hwnd(), dock.raw());
-        if self.minimize.is_some() {
-            self.window
-                .state()
-                .buttons
-                .borrow_mut()
-                .update(dock, revision, slots);
+        let state = self.window.state();
+        let mut targets = state.buttons.borrow_mut();
+        if targets.update(dock, revision, slots) {
+            state.tasks.borrow_mut().sync(self.window.hwnd(), windows);
         }
+    }
+
+    pub fn take_activity(
+        &self,
+    ) -> Option<
+        std::collections::HashMap<
+            lotus_core::window::TrackedWindowKey,
+            lotus_dock::activity::Activity,
+        >,
+    > {
+        self.window.state().tasks.borrow_mut().take_changes()
     }
 
     pub fn items(&self) -> Vec<Item> {
@@ -270,7 +289,18 @@ unsafe extern "system" fn receive(
                 )
             };
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY
+            if w.0 == super::run::HOTKEY as usize
+                && receiver().is_some_and(|state| state.run_registered.get()) =>
+        {
+            super::run::show_run_dialog();
+            return LRESULT(0);
+        }
         WM_NCDESTROY => {
+            if receiver().is_some_and(|state| state.run_registered.replace(false)) {
+                super::run::unregister(hwnd);
+            }
+            let _ = unsafe { RemovePropW(hwnd, w!("TaskbandHWND")) };
             let _ = unsafe { RemovePropW(hwnd, w!("TaskbarMonitor")) };
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         }
@@ -283,11 +313,17 @@ unsafe extern "system" fn receive(
             }
             return LRESULT(0);
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE
-            if message != WM_SETTINGCHANGE
-                || w.0 == SPI_SETWORKAREA.0 as usize
-                || w.0 == SPI_SETLOGICALDPIOVERRIDE.0 as usize =>
+        WM_SETTINGCHANGE
+            if w.0 != SPI_SETWORKAREA.0 as usize
+                && w.0 != SPI_SETLOGICALDPIOVERRIDE.0 as usize =>
         {
+            if let Some(mut tasks) =
+                receiver().and_then(|state| state.tasks.try_borrow_mut().ok())
+            {
+                tasks.preferences(hwnd);
+            }
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
             if let Some(registry) =
                 receiver().and_then(|state| state.registry.try_borrow().ok())
             {
@@ -324,7 +360,13 @@ unsafe extern "system" fn receive(
             });
             return LRESULT(isize::from(accepted));
         }
-        _ => {}
+        _ => {
+            if let Some(mut tasks) =
+                receiver().and_then(|state| state.tasks.try_borrow_mut().ok())
+            {
+                tasks.receive(hwnd, message, w, l);
+            }
+        }
     }
     unsafe { DefWindowProcW(hwnd, message, w, l) }
 }

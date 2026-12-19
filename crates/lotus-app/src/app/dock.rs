@@ -48,6 +48,7 @@ pub(super) struct DockRuntime {
     assets: DockAssets,
     interaction: DockInteraction,
     media: Option<MediaItem>,
+    activity: HashMap<TrackedWindowKey, lotus_dock::activity::Activity>,
     recent_windows: HashMap<String, Vec<TrackedWindowKey>>,
     revision: u64,
     interaction_revision: u64,
@@ -85,6 +86,7 @@ impl DockRuntime {
             assets: DockAssets::default(),
             interaction: DockInteraction::new(drag_threshold),
             media: None,
+            activity: HashMap::new(),
             recent_windows: HashMap::new(),
             revision: 0,
             interaction_revision: 0,
@@ -187,6 +189,28 @@ impl DockRuntime {
         self.interaction.set_drag_threshold(threshold);
     }
 
+    // A task update changes pixels only. Keep it off the icon hydration,
+    // geometry, replica reconstruction and input revision paths.
+    pub(super) fn update_activity(
+        &mut self,
+        activity: HashMap<TrackedWindowKey, lotus_dock::activity::Activity>,
+        monitors: &mut crate::app::monitors::MonitorDocks,
+    ) -> bool {
+        if activity == self.activity {
+            return false;
+        }
+        self.activity = activity;
+        let items = self.model.items();
+        let group = |index: usize| {
+            items.get(index).map_or_else(Default::default, |item| {
+                projection::group_activity(item, &self.activity)
+            })
+        };
+        self.scene.update_activity(group);
+        monitors.update_activity(self.revision, &group);
+        true
+    }
+
     pub(super) fn refresh_scene_items(&mut self) {
         self.retain_current_window_icons();
         let scene_items = self.scene_items();
@@ -219,7 +243,12 @@ impl DockRuntime {
             self.model.settings(),
             pixel_size,
         );
-        projection::scene_items(self.model.items(), &icons, self.model.settings())
+        projection::scene_items(
+            self.model.items(),
+            &icons,
+            self.model.settings(),
+            &self.activity,
+        )
     }
 
     pub(super) fn advance_departure(&mut self, now: Instant) -> bool {
@@ -228,6 +257,36 @@ impl DockRuntime {
         }
         self.mark_changed();
         true
+    }
+
+    pub(super) fn button_slots(
+        &self,
+        scene: &DockScene,
+    ) -> Vec<(TrackedWindowKey, lotus_dock::scene::PixelRect)> {
+        let size = scene.desired_size();
+        let mut slots = Vec::new();
+        for item in scene.layout(size.width(), size.height()).items {
+            if item.exiting {
+                continue;
+            }
+            let Some(app) = self.items().get(item.source_index) else {
+                continue;
+            };
+            let recent = self
+                .recent_windows
+                .get(&app.id)
+                .and_then(|windows| windows.first());
+            let start = slots.len();
+            for window in &app.windows {
+                let key = window.key();
+                slots.push((key, item.bounds));
+                if Some(&key) == recent {
+                    let last = slots.len() - 1;
+                    slots.swap(start, last);
+                }
+            }
+        }
+        slots
     }
 
     pub(super) fn prepare_monitor_presentation(
@@ -271,6 +330,7 @@ impl DockRuntime {
             .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
         scene.transition_items(self.scene_items_at_size(icon_size), Instant::now());
         Ok(MonitorReplicaInput {
+            slots: self.button_slots(&scene),
             owner: target.owner,
             scene,
             interaction_revision: self.interaction_revision,

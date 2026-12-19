@@ -206,7 +206,24 @@ impl MessageLoop<'_, '_> {
             use lotus_windows::desktop::DesktopAction;
             let owner = self.primary_dock.window().handle();
             match action {
-                DesktopAction::ShowDesktop => self.auxiliary.toggle_desktop(owner),
+                DesktopAction::DockItem(position) => {
+                    let scene = self.dock_model.scene();
+                    let size = scene.desired_size();
+                    if let Some(item) = scene
+                        .layout(size.width(), size.height())
+                        .items
+                        .into_iter()
+                        .filter(|item| !item.exiting)
+                        .nth(position)
+                    {
+                        self.auxiliary.hide_launcher();
+                        self.dock_model.activate(
+                            crate::app::visuals::DockHitTarget::Item(item.source_index),
+                            owner,
+                        );
+                    }
+                }
+                DesktopAction::ShowDesktop => self.auxiliary.toggle_desktop(),
                 DesktopAction::Files | DesktopAction::Snip => {
                     use crate::app::system_actions::{SystemAction, execute_system_action};
                     let action = if matches!(action, DesktopAction::Snip) {
@@ -313,6 +330,10 @@ impl MessageLoop<'_, '_> {
         }
         if let Some(source) = integration_recovery {
             self.recover_integration(source, &mut work, timing);
+        }
+        if self.auxiliary.sync_task_activity(self.dock_model) {
+            self.primary_dock.invalidate();
+            work.insert(RuntimeWork::FRAME);
         }
         let monitor_sync = self.sync_monitor_presentation(work, timing)?;
         if work.contains(RuntimeWork::MONITOR_SYNC)
@@ -422,6 +443,10 @@ impl MessageLoop<'_, '_> {
         } else {
             RuntimeWork::default()
         };
+        if self.auxiliary.sync_task_activity(self.dock_model) {
+            self.primary_dock.invalidate();
+            self.pending_frame = true;
+        }
         let monitor_sync = self.sync_monitor_presentation(work, timing)?;
         if self.graphics.health() == GraphicsDeviceHealth::Healthy {
             self.pending_monitor_sync = false;

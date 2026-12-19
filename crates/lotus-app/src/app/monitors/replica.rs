@@ -18,6 +18,7 @@ use crate::app::surface_render::frame_outcome;
 use crate::app::visuals::{DockAnchor, DockHitTarget, DockScene, surface_size};
 
 pub(super) struct MonitorDock {
+    hover: Option<lotus_windows::desktop::DragHover>,
     window: DockReplicaWindow,
     surface: ScheduledSurface<CompositionSurfaceState>,
     scene: DockScene,
@@ -41,11 +42,20 @@ impl MonitorDock {
     pub(super) fn create(
         dock: &DockWindow,
         window: DockReplicaWindow,
-        scene: DockScene,
-        interaction_revision: u64,
+        input: super::MonitorReplicaInput,
         settings: &DockSettings,
         graphics: &mut DeviceState,
     ) -> Result<Self, AppError> {
+        let super::MonitorReplicaInput {
+            scene,
+            interaction_revision,
+            slots,
+            ..
+        } = input;
+        let hover = lotus_windows::desktop::DragHover::register(window.handle());
+        if let Some(target) = &hover {
+            target.update(slots);
+        }
         let size = scene.desired_size();
         let physical = NonZeroPhysicalSize::new(size.width(), size.height())
             .ok_or(AppError::ZeroSizedSurface)?;
@@ -55,6 +65,7 @@ impl MonitorDock {
         let surface =
             CompositionSurfaceState::create(device, window.handle(), surface_size(size))?;
         Ok(Self {
+            hover,
             window,
             surface: ScheduledSurface::new(surface),
             scene,
@@ -212,11 +223,16 @@ impl MonitorDock {
     pub(super) fn refresh(
         &mut self,
         dock: &DockWindow,
-        mut scene: DockScene,
-        interaction_revision: u64,
+        input: super::MonitorReplicaInput,
         settings: &DockSettings,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        let super::MonitorReplicaInput {
+            mut scene,
+            interaction_revision,
+            slots,
+            ..
+        } = input;
         let interaction_changed = self.interaction_revision != interaction_revision;
         if !interaction_changed {
             scene.retain_interaction_from(&self.scene);
@@ -234,10 +250,21 @@ impl MonitorDock {
         if interaction_changed {
             lotus_windows::backdrop::apply_dock_settings(self.window.handle(), settings);
         }
+        if let Some(target) = &self.hover {
+            target.update(slots);
+        }
         self.scene = scene;
         self.interaction_revision = interaction_revision;
         self.surface.invalidate();
         Ok(())
+    }
+
+    pub(super) fn update_activity(
+        &mut self,
+        group: &impl Fn(usize) -> lotus_dock::activity::Activity,
+    ) {
+        self.scene.update_activity(group);
+        self.invalidate();
     }
 
     pub(super) fn invalidate(&mut self) {

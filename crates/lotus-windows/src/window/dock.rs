@@ -35,6 +35,7 @@ use crate::window::status::{DockReplicaWindow, StatusWindow};
 const PREVIEW_WIDTH: u32 = 118;
 
 pub struct DockWindow {
+    hover: Option<crate::desktop::DragHover>,
     window: NativeWindow<WindowState>,
     class: Rc<WindowClass>,
     reservation: Cell<Option<ScreenArea>>,
@@ -73,6 +74,7 @@ impl DockWindow {
 
         backdrop::apply(window.hwnd());
         Ok(Self {
+            hover: crate::desktop::DragHover::register(window.handle()),
             window,
             class,
             reservation: Cell::new(None),
@@ -96,6 +98,10 @@ impl DockWindow {
     pub fn refresh_placement(&self, settings: &DockSettings) -> Result<()> {
         let (width, height) = self.client_size()?;
         self.resize_content(width, height, settings)
+    }
+
+    pub fn drag_hover(&self) -> Option<&crate::desktop::DragHover> {
+        self.hover.as_ref()
     }
 
     pub fn clear_appbar_ownership(&self) {

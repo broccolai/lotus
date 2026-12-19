@@ -48,10 +48,10 @@ The following RVAs are lookup aids for this build only.
   points to ExplorerFrame.dll. On this build TaskbarList::_HwndGetTaskbarList
   (0x8974c) finds Shell_TrayWnd and reads its TaskbandHWND property.
   SetOverlayIcon and MarkFullscreenWindow use that helper. SetProgressValue
-  has an inline lookup. Lotus publishes TaskbarMonitor for wallpaper but has
-  no TaskbandHWND receiver. This is a concrete missing route for app progress
-  and badges. Geometry-based fullscreen detection is separate. Do not
-  advertise support until the receiving window handles the relevant requests.
+  has an inline lookup. Lotus publishes TaskbarMonitor for wallpaper and
+  TaskbandHWND for progress and overlay artwork. Explicit fullscreen hints,
+  thumbnail toolbar buttons and overlay descriptions remain unhandled.
+  Geometry-based fullscreen detection is separate.
   Check one inert window with a changing progress value, overlay removal,
   close and reopen, then dock restart. Do not infer toast delivery from this.
 * **Desktop switch.** Explorer's _FireDesktopSwitchIfReady (0x85598) signals
@@ -101,11 +101,10 @@ The following RVAs are lookup aids for this build only.
 
 ## Dock and input comparison, 18 December
 
-Static observations on the installed Windows build, using Explorer,
+Initial static observations on the installed Windows build, using Explorer,
 ExplorerFrame and Taskbar.dll with matching public symbols. Taskbar.pdb
-identity E6BFF37F792CE007D4416BBD8DDEAFDA1. No gesture or delivery tests
-in this pass. None of these routes establishes an Application Manager
-dependency. Record that separately if a comparison demonstrates one.
+identity E6BFF37F792CE007D4416BBD8DDEAFDA1. See the follow-up below for guest results.
+None of these routes establishes an Application Manager dependency. Record that separately if a comparison demonstrates one.
 
 1. **Application attention.** The [existing shell hook](../crates/lotus-windows/src/desktop/notification_area/minimize.rs)
    handles minimize targets. [HSHELL_FLASH](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registershellhookwindow)
@@ -118,8 +117,7 @@ dependency. Record that separately if a comparison demonstrates one.
 2. **Application progress.** The tray broadcast TaskbarCreated tells clients
    to restore tray icons. [TaskbarButtonCreated](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-itaskbarlist3)
    goes to each eligible application window once its button is available.
-   Lotus has the former. Providing the latter requires a working receiver
-   first. ExplorerFrame SetProgressValue (0xd1cd0) and SetProgressState
+   Publish the receiver before sending the latter. ExplorerFrame SetProgressValue (0xd1cd0) and SetProgressState
    (0xe5cd0) both look up TaskbandHWND. Taskbar.dll matches the window,
    updates CTaskItem and refreshes presentation (0x185b8 and 0x18254).
    Group at presentation time using [Windows priority and tie rules](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-itaskbarlist3-setprogressstate).
@@ -145,6 +143,46 @@ dependency. Record that separately if a comparison demonstrates one.
    It does not implement a broker for [other edge bars](https://learn.microsoft.com/en-us/windows/win32/shell/application-desktop-toolbars).
    Only pursue with a concrete client. Test a second bar attaching and
    leaving, then maximize and check work-area restoration on both displays.
+
+## Taskbar activity, 19 December
+
+The notification window publishes the taskband property on the first dock
+sync. It posts button readiness once per tracked window, even if an app
+temporarily loses its artwork during regrouping. Only tracked window keys
+may update [task activity](../crates/lotus-windows/src/desktop/notification_area/taskbar.rs).
+The native adapter copies overlay pixels during the synchronous call.
+No shared description memory is accessed. Activity changes invalidate the
+primary scene and matching replicas without rebuilding icon assets or slots.
+
+A disposable client in the offline guest waited for TaskbarButtonCreated
+and used ITaskbarList3. The first pass revealed a second readiness message
+during grouping and a third on close. Separating membership from rendered
+icon geometry fixed this. The second pass retained one message, showed the
+error on a grouped button and revealed the other window's partial progress
+when the error window closed. FlashWindow widened the indicator until focus.
+Win+1 minimized the active first item. These runs used the embedded services
+and one display. They do not isolate Application Manager or test a dock restart.
+
+The [external drag target](../crates/lotus-windows/src/desktop/hover.rs)
+only observes pointer positions. It requests focus after 450 ms over a
+running app and always returns no drop effect. Releasing over the dock
+does not open a file. Internal rearrangement remains a separate gesture.
+
+Explorer's _RunDlgThreadProc (0x60250) creates a temporary owner. Its
+_RunFileDlg wrapper (0x60684) calls Shell32 ordinal 61 at 0x60716.
+CShellDispatch::FileRun (Shell32 0x538ff0) merely sends command 401 back
+to the taskbar. Lotus registers Win+R through Windows and calls the Windows
+dialog on its own UI thread after checking the Run restriction. This is a
+build-specific private entry point.
+
+The final guest run (002212178479Z) confirmed one ready message throughout,
+a foreground and restored drag target before mouse release, and Win+1
+minimizing the selected app. The first Run attempt without an owner appeared
+behind the fixture. With the temporary owner and registered hotkey the dialog
+appeared at the lower left, with the edit selection visible in front. It was
+gone after Escape. A single foreground title check 900 ms after the guest
+requested the gesture returned false. It was not synchronized to delivery.
+Immediate keyboard focus remains unconfirmed. No command was executed.
 
 ## Notification comparison, 18 December
 

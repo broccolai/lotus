@@ -10,15 +10,15 @@ use windows::Win32::UI::Shell::{
     SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyMenu,
-    DestroyWindow, GetWindowThreadProcessId, HMENU, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    PostMessageW, SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WM_APP, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, DestroyMenu,
+    GetWindowThreadProcessId, HMENU, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
+    SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    WM_APP, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
 };
 use windows::core::{Interface, PCSTR, w};
 
 use super::Action;
+use crate::desktop::owner::Owner;
 
 pub(super) const SELECT: u32 = WM_APP + 56;
 pub(super) const FALLBACK: u32 = WM_APP + 57;
@@ -121,33 +121,6 @@ pub fn show_desktop_menu() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-struct Owner(HWND);
-impl Owner {
-    fn new(x: i32, y: i32) -> windows::core::Result<Self> {
-        unsafe {
-            CreateWindowExW(
-                WS_EX_TOOLWINDOW,
-                w!("STATIC"),
-                w!("Lotus desktop menu"),
-                WS_POPUP,
-                x,
-                y,
-                1,
-                1,
-                None,
-                None,
-                None,
-                None,
-            )
-            .map(Self)
-        }
-    }
-}
-impl Drop for Owner {
-    fn drop(&mut self) {
-        let _ = unsafe { DestroyWindow(self.0) };
-    }
-}
 struct Popup(HMENU);
 impl Drop for Popup {
     fn drop(&mut self) {

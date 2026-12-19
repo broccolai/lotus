@@ -24,10 +24,28 @@ pub(in crate::app) struct StatusSnapshot {
     pub(super) time: String,
 }
 
+type Activities = std::collections::HashMap<
+    lotus_core::window::TrackedWindowKey,
+    lotus_dock::activity::Activity,
+>;
+
+pub(super) fn group_activity(
+    source: &DockItem,
+    activity: &Activities,
+) -> lotus_dock::activity::Activity {
+    lotus_dock::activity::Activity::group(
+        source
+            .windows
+            .iter()
+            .filter_map(|window| activity.get(&window.key())),
+    )
+}
+
 pub(in crate::app) fn scene_items(
     items: &[DockItem],
     icons: &[Option<RasterIcon>],
     settings: &DockSettings,
+    activity: &Activities,
 ) -> Vec<SceneDockItem> {
     if !settings.show_app_dock {
         return Vec::new();
@@ -42,6 +60,7 @@ pub(in crate::app) fn scene_items(
                 DockIcon::Raster(icon.clone()?),
             );
             item.set_identity(source.id.as_str());
+            item.activity = group_activity(source, activity);
             item.set_running(source.is_running() && settings.show_running_indicators);
             Some(item)
         })

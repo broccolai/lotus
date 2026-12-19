@@ -177,7 +177,7 @@ impl ModuleHost {
                 return Ok(());
             }
             CommandId::ShowDesktop => {
-                self.toggle_desktop(dock.handle());
+                self.toggle_desktop();
                 return Ok(());
             }
             CommandId::SignOut => SystemAction::SignOut,

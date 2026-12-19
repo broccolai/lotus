@@ -67,12 +67,24 @@ impl DesktopServices {
 }
 
 impl ModuleHost {
-    pub(in crate::app) fn toggle_desktop(&mut self, owner: WindowHandle) {
+    pub(in crate::app) fn sync_task_activity(
+        &mut self,
+        dock: &mut crate::app::dock::DockRuntime,
+    ) -> bool {
+        let Some(activity) = self
+            .desktop
+            .tray()
+            .and_then(NotificationArea::take_activity)
+        else {
+            return false;
+        };
+        dock.update_activity(activity, &mut self.monitors)
+    }
+
+    pub(in crate::app) fn toggle_desktop(&mut self) {
         if let DesktopServices::Standalone { desktop, .. } = &mut self.desktop {
             let view = self.applications.view();
             desktop.toggle(view.assignments().by_window.keys().copied());
-        } else {
-            execute_system_action(SystemAction::ShowDesktop, owner);
         }
     }
 

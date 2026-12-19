@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod activity;
 pub mod appbar;
 pub mod interaction;
 pub mod model;

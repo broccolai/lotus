@@ -172,12 +172,64 @@ fn present_items<Asset: Clone>(
         });
     }
     for (item, visual, bounds, _) in &draws {
-        if item.running {
+        let opacity = visual.opacity;
+        let dpi = scene.dpi();
+        let accent = scene.theme().accent;
+        if let Some((_, icon)) = &item.activity.overlay {
+            let size = (bounds.width() * 0.48).round();
+            output.push(PresentationPrimitive::Icon {
+                icon: Icon::Raster(icon.clone()),
+                bounds: PresentationRect::new(
+                    bounds.right - size,
+                    bounds.bottom - size,
+                    bounds.right,
+                    bounds.bottom,
+                ),
+                tint: scene.theme().text,
+                opacity,
+                sampling: ImageSampling::Smooth,
+                radius: 0.0,
+            });
+        }
+
+        // Share one baseline with the running mark. Progress never changes
+        // layout or the hit target, even while the icon is being dragged.
+        let mut line = running_indicator(*bounds, height, dpi);
+        let radius = line.height() * 0.5;
+        if let Some(progress) = item.activity.progress {
+            use crate::activity::State;
+            let color = match progress.state {
+                State::Error => Color::rgb(246, 123, 128),
+                State::Paused => Color::rgb(241, 190, 112),
+                State::Indeterminate | State::Normal => accent,
+            };
+            line.left = bounds.left;
+            line.right = bounds.right;
             output.push(fill(
-                running_indicator(*bounds, height, scene.dpi()),
-                scaled(1.0, scene.dpi()),
-                scene.theme().accent.with_alpha(visual.opacity * 0.72),
+                line,
+                radius,
+                scene.theme().text.with_alpha(opacity * 0.22),
             ));
+            if progress.state == State::Indeterminate {
+                let inset = line.width() / 3.0;
+                line.left += inset;
+                line.right -= inset;
+            } else {
+                let fraction = f32::from(progress.fraction) / f32::from(u16::MAX);
+                line.right = line.left + (line.width() * fraction).max(line.height());
+            }
+            output.push(fill(line, radius, color.with_alpha(opacity)));
+        } else if item.activity.attention || item.running {
+            if item.activity.attention {
+                line.left -= scaled(4.0, dpi);
+                line.right += scaled(4.0, dpi);
+            }
+            let strength = if item.activity.attention {
+                1.0
+            } else {
+                0.72
+            };
+            output.push(fill(line, radius, accent.with_alpha(opacity * strength)));
         }
     }
 }

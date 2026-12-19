@@ -34,6 +34,7 @@ pub struct DockItem<Asset> {
     source_index: usize,
     identity: DockItemIdentity,
     pub icon: DockIcon<Asset>,
+    pub activity: crate::activity::Activity,
     running: bool,
     exit_started: Option<Instant>,
 }
@@ -128,6 +129,7 @@ impl<Asset> DockItem<Asset> {
             source_index: 0,
             identity: DockItemIdentity::Source(0),
             icon: DockIcon::Embedded(icon),
+            activity: crate::activity::Activity::EMPTY,
             running: false,
             exit_started: None,
         }
@@ -138,6 +140,7 @@ impl<Asset> DockItem<Asset> {
             source_index,
             identity: DockItemIdentity::Source(source_index),
             icon,
+            activity: crate::activity::Activity::EMPTY,
             running: false,
             exit_started: None,
         }
@@ -309,6 +312,18 @@ impl<Asset: Clone> DockScene<Asset> {
         self.interaction = DockInteractionState::default();
         self.drag = None;
         true
+    }
+
+    pub fn update_activity(&mut self, group: impl Fn(usize) -> crate::activity::Activity) {
+        for item in self
+            .items
+            .iter_mut()
+            .chain(self.departure_targets.iter_mut().flatten())
+        {
+            if item.exit_started.is_none() {
+                item.activity = group(item.source_index);
+            }
+        }
     }
 
     pub fn replace_items(&mut self, items: Vec<DockItem<Asset>>) {
@@ -483,7 +498,7 @@ impl PixelRect {
         }
     }
 
-    const fn contains(self, x: u32, y: u32) -> bool {
+    pub const fn contains(self, x: u32, y: u32) -> bool {
         x >= self.left
             && x < self.left.saturating_add(self.width)
             && y >= self.top
@@ -496,6 +511,7 @@ pub struct LaidOutItem<Asset> {
     pub source_index: usize,
     pub identity: DockItemIdentity,
     pub icon: DockIcon<Asset>,
+    pub activity: crate::activity::Activity,
     pub running: bool,
     pub exiting: bool,
     pub exit_started: Option<Instant>,

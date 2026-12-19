@@ -122,6 +122,7 @@ impl<Asset: Clone> DockScene<Asset> {
                     source_index: item.source_index,
                     identity: item.identity.clone(),
                     icon: item.icon.clone(),
+                    activity: item.activity.clone(),
                     running: item.running,
                     exiting: item.is_exiting(),
                     exit_started: item.exit_started,

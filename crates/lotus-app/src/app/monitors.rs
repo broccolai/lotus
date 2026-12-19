@@ -56,6 +56,10 @@ pub(super) struct MonitorPresentationInput {
 }
 
 pub(super) struct MonitorReplicaInput {
+    pub(super) slots: Vec<(
+        lotus_core::window::TrackedWindowKey,
+        lotus_dock::scene::PixelRect,
+    )>,
     pub(super) owner: WindowHandle,
     pub(super) scene: DockScene,
     pub(super) interaction_revision: u64,
@@ -291,6 +295,18 @@ impl MonitorDocks {
         Ok(())
     }
 
+    pub(super) fn update_activity(
+        &mut self,
+        revision: u64,
+        group: &impl Fn(usize) -> lotus_dock::activity::Activity,
+    ) {
+        if self.rendered_revision == revision {
+            for dock in &mut self.docks {
+                dock.update_activity(group);
+            }
+        }
+    }
+
     pub(super) fn invalidate(&mut self) {
         for replica in &mut self.docks {
             replica.invalidate();
@@ -381,12 +397,10 @@ impl MonitorDocks {
         );
         let mut docks = Vec::new();
         for (window, replica_input) in windows.into_iter().zip(inputs) {
-            let scene = replica_input.scene;
             docks.push(MonitorDock::create(
                 dock,
                 window,
-                scene,
-                replica_input.interaction_revision,
+                replica_input,
                 settings,
                 graphics,
             )?);
@@ -417,13 +431,7 @@ impl MonitorDocks {
         }
 
         for (replica, replica_input) in self.docks.iter_mut().zip(inputs) {
-            replica.refresh(
-                dock,
-                replica_input.scene,
-                replica_input.interaction_revision,
-                settings,
-                graphics,
-            )?;
+            replica.refresh(dock, replica_input, settings, graphics)?;
         }
         Ok(())
     }

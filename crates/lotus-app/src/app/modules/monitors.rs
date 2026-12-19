@@ -43,18 +43,19 @@ impl ModuleHost {
         window_tracker: &WindowTracker,
     ) -> Result<(), AppError> {
         if let Some(tray) = self.desktop.tray() {
-            tray.sync_buttons(dock.handle(), dock_model.revision(), || {
-                let scene = dock_model.scene();
-                let size = scene.desired_size();
-                let mut slots = Vec::new();
-                for item in scene.layout(size.width(), size.height()).items {
-                    if !item.exiting
-                        && let Some(app) = dock_model.items().get(item.source_index)
-                    {
-                        slots.extend(
-                            app.windows.iter().map(|window| (window.key(), item.bounds)),
-                        );
-                    }
+            // Button lifetime follows tracked windows. Artwork can temporarily
+            // disappear while regrouping, changing DPI or hydrating a new icon.
+            let windows = dock_model
+                .items()
+                .iter()
+                .filter(|_| dock_model.settings().show_app_dock)
+                .flat_map(|app| {
+                    app.windows.iter().map(lotus_core::window::WindowInfo::key)
+                });
+            tray.sync_buttons(dock.handle(), dock_model.revision(), windows, || {
+                let slots = dock_model.button_slots(dock_model.scene());
+                if let Some(hover) = dock.drag_hover() {
+                    hover.update(slots.clone());
                 }
                 slots
             });

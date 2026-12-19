@@ -10,7 +10,6 @@ pub(super) enum SystemAction {
     OpenQuickSettings,
     OpenAvailableNetworks,
     OpenVolumeMixer,
-    ShowDesktop,
     Snip,
     LockComputer,
     SignOut,
@@ -68,9 +67,6 @@ pub(super) fn execute_system_action(
             r"%SystemRoot%\System32\sndvol.exe",
             None,
         ),
-        SystemAction::ShowDesktop => {
-            show_result(owner, lotus_windows::desktop::toggle(), "show the desktop")
-        }
         SystemAction::SignOut => {
             lotus_windows::desktop::confirm_sign_out(owner);
             SystemActionOutcome::default()

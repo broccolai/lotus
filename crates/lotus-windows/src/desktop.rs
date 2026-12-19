@@ -1,6 +1,7 @@
-use thiserror::Error;
 use windows::Win32::System::Shutdown::LockWorkStation;
 
+mod hover;
+pub use hover::DragHover;
 pub mod host;
 mod notification_area;
 mod standalone;
@@ -8,8 +9,9 @@ pub use notification_area::NotificationArea;
 mod shortcuts;
 pub use shortcuts::{DesktopAction, desktop_action};
 pub(crate) use shortcuts::{SNIP, post_shortcut};
+mod owner;
+mod run;
 mod work_area;
-mod worker;
 pub use standalone::StandaloneDesktop;
 pub use work_area::WorkAreas;
 
@@ -23,19 +25,6 @@ pub fn dock_blocked() -> bool {
 pub fn shell_present() -> bool {
     host::desktop_present()
         || !crate::platform::windows::taskbar::taskbar_windows().is_empty()
-}
-
-#[derive(Debug, Error)]
-pub enum ShowDesktopError {
-    #[error("The Show Desktop worker is unavailable")]
-    WorkerUnavailable,
-    #[error("Lotus could not create its Show Desktop worker: {0}")]
-    Thread(#[from] std::io::Error),
-}
-
-/// Queue the shell's desktop toggle without injecting or releasing physical keys.
-pub fn toggle() -> Result<(), ShowDesktopError> {
-    worker::request_toggle()
 }
 
 pub fn confirm_sign_out(owner: crate::WindowHandle) {
