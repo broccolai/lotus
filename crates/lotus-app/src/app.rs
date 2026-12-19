@@ -69,7 +69,7 @@ pub enum AppError {
     )]
     LegacyUpdateHandoff,
     #[error(
-        "The standalone experiment requires a test session without a desktop shell. The current desktop was left untouched."
+        "Lotus cannot start while another desktop shell is running. The current desktop was left untouched."
     )]
     DesktopAlreadyRunning,
     #[error(transparent)]
@@ -146,27 +146,23 @@ enum RestartError {
     Start(#[from] std::io::Error),
 }
 
-/// Fixed for this process. Completing initial setup starts a fresh desktop session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Session {
-    Setup,
     Preview,
-    Standalone,
+    Shell,
 }
 
 impl Session {
-    const fn new(mode: StartupMode, onboarding_required: bool) -> Self {
+    const fn new(mode: StartupMode) -> Self {
         if matches!(mode, StartupMode::StandaloneShell) {
-            Self::Standalone
-        } else if onboarding_required {
-            Self::Setup
+            Self::Shell
         } else {
             Self::Preview
         }
     }
 
     const fn integrates_shell(self) -> bool {
-        matches!(self, Self::Standalone)
+        matches!(self, Self::Shell)
     }
 
     fn auto_hide(self, settings: &DockSettings) -> bool {
@@ -175,6 +171,7 @@ impl Session {
 }
 
 struct RuntimeServices<'a> {
+    open_onboarding: bool,
     settings_persistence: SettingsPersistence,
     post_install_health: Option<lotus_windows::update::PostInstallHealthCheck>,
     session: Session,
@@ -261,6 +258,7 @@ pub fn run() -> Result<(), AppError> {
         mode: startup_mode,
         session,
         open_settings,
+        open_onboarding,
         diagnostic_lease: _diagnostic_lease,
         settings,
         store: settings_store,
@@ -316,7 +314,7 @@ pub fn run() -> Result<(), AppError> {
         "startup.integration",
         "acquiring work area",
     );
-    let work_areas = if session == Session::Standalone {
+    let work_areas = if session.integrates_shell() {
         lotus_windows::desktop::WorkAreas::acquire(
             dock_model.settings(),
             primary_dock.window(),
@@ -361,6 +359,7 @@ pub fn run() -> Result<(), AppError> {
     )?;
     startup_phases.record_after_first_frame(first_frame_started.elapsed());
     let mut runtime = RuntimeServices {
+        open_onboarding,
         settings_persistence,
         post_install_health,
         session,
@@ -384,14 +383,6 @@ fn prepare_initial_windows(
     session: Session,
     windows: &mut InitialWindows<'_>,
 ) -> Result<(), AppError> {
-    if session == Session::Setup {
-        let _changed = windows.primary_dock.window().set_visible(false);
-        windows.auxiliary.set_status_visible(false);
-        return windows
-            .auxiliary
-            .open_onboarding(windows.dock_model.settings());
-    }
-
     windows.auxiliary.sync_status(
         windows.primary_dock.window(),
         windows.dock_model,

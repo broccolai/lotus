@@ -178,20 +178,10 @@ impl ModuleLifecycle {
     }
 
     fn transition(&self, settings: &DockSettings) -> LifecycleTransition {
-        let next = if self.is_setup() {
-            ModuleSet::default()
-        } else {
-            ModuleSet::from_settings(settings)
-        };
-
         LifecycleTransition {
             previous: self.enabled,
-            next,
+            next: ModuleSet::from_settings(settings),
         }
-    }
-
-    pub(super) const fn is_setup(&self) -> bool {
-        matches!(self.session, Session::Setup)
     }
 
     pub(super) const fn is_enabled(&self, module: ModuleId) -> bool {

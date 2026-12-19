@@ -28,7 +28,7 @@ impl ModuleHost {
         model: &mut DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<PresentationChange, AppError> {
-        if !self.media.drain(model) || self.lifecycle.is_setup() {
+        if !self.media.drain(model) {
             return Ok(PresentationChange::None);
         }
         let settings = model.settings();
@@ -38,10 +38,6 @@ impl ModuleHost {
         self.status
             .sync_media(dock, settings, model.media(), graphics)?;
         Ok(PresentationChange::Frame)
-    }
-
-    pub(in crate::app) fn set_status_visible(&mut self, visible: bool) {
-        self.status.set_visible(visible);
     }
 
     pub(in crate::app) fn apply_status_reveal(

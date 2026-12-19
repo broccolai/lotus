@@ -34,12 +34,6 @@ pub(super) fn sync_monitor_presentation(
     dock_model: &mut DockRuntime,
     auxiliary: &mut ModuleHost,
 ) -> Result<(), AppError> {
-    if session == Session::Setup {
-        primary_dock
-            .window()
-            .set_mascot_animation_deadline(dock_model.mascot_animation_deadline(false))?;
-        return Ok(());
-    }
     auxiliary.sync_monitor_docks(
         primary_dock.window(),
         dock_model,
