@@ -53,8 +53,11 @@ fn publish_monitor(receiver: HWND, dock: HWND) {
     // The property borrows a system monitor handle until the next layout.
     unsafe {
         let monitor = HANDLE(MonitorFromWindow(dock, MONITOR_DEFAULTTOPRIMARY).0);
-        if !monitor.is_invalid() && GetPropW(receiver, key) != monitor {
-            let _ = SetPropW(receiver, key, Some(monitor));
+        if !monitor.is_invalid()
+            && GetPropW(receiver, key) != monitor
+            && SetPropW(receiver, key, Some(monitor)).is_ok()
+        {
+            super::host::dock_monitor_changed();
         }
     }
 }

@@ -47,6 +47,15 @@ pub fn profile_directory() -> Option<std::path::PathBuf> {
     )
 }
 
+pub(super) fn dock_monitor_changed() {
+    if let Some(window) = host()
+        && unsafe { GetPropW(window, RESPONSIVE_DOCK) }.0.addr()
+            == std::process::id() as usize
+    {
+        desktop_view::dock_changed(window);
+    }
+}
+
 fn host() -> Option<HWND> {
     unsafe { FindWindowW(CLASS, PCWSTR::null()) }.ok()
 }
@@ -497,6 +506,7 @@ pub fn confirm_dock_ready(pid: u32) -> Result<(), NativeError> {
     }
     let marker = HANDLE(std::ptr::without_provenance_mut(pid as usize));
     unsafe { SetPropW(window, RESPONSIVE_DOCK, Some(marker))? };
+    desktop_view::dock_changed(window);
     Ok(())
 }
 

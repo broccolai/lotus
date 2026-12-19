@@ -2,6 +2,8 @@
 
 19 December 2026 · Lotus `e0ae3e40b6ee78b21a4e4dfb0eccfeccd6103bbe` · x64 Windows 10.0.26100.8875
 
+Follow-up implementation and guest results are in the [Explorer sign-in inventory](explorer-logon.md). This report describes the earlier revision.
+
 ## What to do first
 
 Keep the responsive-frame gate and independent packaged worker. The two available

@@ -14,6 +14,7 @@ use crate::launch::expand_environment_variables;
 use crate::search_catalog::known_folder;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const POLICY_RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run";
 const APPROVED: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
@@ -72,15 +73,32 @@ impl Selection {
 pub(super) fn collect(policy: &super::logon::RunPolicy) -> Vec<Command> {
     let started = std::time::Instant::now();
     let mut selection = Selection::default();
+    // Explorer enumerates policy before ordinary Run within each hive.
+    // Policy rows have no StartupApproved namespace. Never borrow a veto or
+    // an approval from a same-named ordinary app. Keep Lotus's Run vetoes.
+    let mut policy_selected = 0;
     for (allowed, root, view, group) in [
-        (policy.machine, LOCAL_MACHINE, KEY_WOW64_64KEY, "Run"),
-        (policy.machine, LOCAL_MACHINE, KEY_WOW64_32KEY, "Run32"),
-        (policy.user, CURRENT_USER, KEY_WOW64_64KEY, "Run"),
+        (policy.machine, LOCAL_MACHINE, KEY_WOW64_64KEY, None),
+        (policy.machine, LOCAL_MACHINE, KEY_WOW64_64KEY, Some("Run")),
+        (policy.user, CURRENT_USER, KEY_WOW64_64KEY, None),
+        (policy.user, CURRENT_USER, KEY_WOW64_64KEY, Some("Run")),
+        (
+            policy.machine,
+            LOCAL_MACHINE,
+            KEY_WOW64_32KEY,
+            Some("Run32"),
+        ),
     ] {
         if !allowed {
             continue;
         }
-        let key = match root.options().read().access(view.0).open(RUN) {
+        let before = selection.items.len();
+        let path = if group.is_some() {
+            RUN
+        } else {
+            POLICY_RUN
+        };
+        let key = match root.options().read().access(view.0).open(path) {
             Ok(key) => key,
             Err(error) => {
                 selection.unavailable += usize::from(!missing(error.code()));
@@ -98,7 +116,9 @@ pub(super) fn collect(policy: &super::logon::RunPolicy) -> Vec<Command> {
             if name.eq_ignore_ascii_case("Lotus") {
                 continue;
             }
-            selection.consider(approval(root, group, &name), || {
+            let state =
+                group.map_or(Approval::Allowed, |group| approval(root, group, &name));
+            selection.consider(state, || {
                 if !value.len().is_multiple_of(2) {
                     return None;
                 }
@@ -107,13 +127,16 @@ pub(super) fn collect(policy: &super::logon::RunPolicy) -> Vec<Command> {
                 parse(&expanded, Path::is_file)
             });
         }
+        if group.is_none() {
+            policy_selected += selection.items.len() - before;
+        }
     }
 
     let run = selection.items.len();
     let invalid_command = selection.excluded;
     for (root, folder) in [
-        (CURRENT_USER, FOLDERID_Startup),
         (LOCAL_MACHINE, FOLDERID_CommonStartup),
+        (CURRENT_USER, FOLDERID_Startup),
     ] {
         let Some(entries) =
             known_folder(&folder).and_then(|dir| std::fs::read_dir(dir).ok())
@@ -144,7 +167,7 @@ pub(super) fn collect(policy: &super::logon::RunPolicy) -> Vec<Command> {
     record_diagnostic(
         "desktop.startup.selection",
         &format!(
-            "selected={} disabled={} unknown={} excluded={} duplicates={} unavailable={} run={run} folder={folder} invalid_command={invalid_command} skipped_folder_item={skipped_folder_item} discovery_ms={}",
+            "selected={} disabled={} unknown={} excluded={} duplicates={} unavailable={} run={run} policy={policy_selected} folder={folder} invalid_command={invalid_command} skipped_folder_item={skipped_folder_item} discovery_ms={}",
             selection.items.len(),
             selection.disabled,
             selection.unknown,
@@ -217,7 +240,7 @@ fn decode(value: windows_registry::Result<Value>) -> Approval {
     }
 }
 
-fn parse(expanded: &str, is_file: impl Fn(&Path) -> bool) -> Option<Command> {
+pub(super) fn parse(expanded: &str, is_file: impl Fn(&Path) -> bool) -> Option<Command> {
     const SEPARATOR: [char; 2] = [' ', '\t'];
     let text = expanded.trim_start_matches(SEPARATOR);
     let quoted = text.starts_with('"');

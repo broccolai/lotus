@@ -130,6 +130,32 @@ impl Drop for DesktopAnchor {
     }
 }
 
+fn monitor_message() -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| unsafe {
+        RegisterWindowMessageW(w!("Lotus.Desktop.RefreshMonitor"))
+    })
+}
+
+// Only the browser STA updates the cached tray site. The message carries no
+// handles. A delayed notification always resolves the current confirmed dock.
+pub(super) fn dock_changed(host: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::GetShellWindow;
+    let message = monitor_message();
+    let mut pid = 0;
+    unsafe {
+        let shell = GetShellWindow();
+        if message != 0
+            && !shell.is_invalid()
+            && GetWindowThreadProcessId(shell, Some(&raw mut pid)) != 0
+            && super::view_process::owns(host, pid)
+        {
+            let _ = PostMessageW(Some(shell), message, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn refresh_monitor(anchor: HWND) -> windows::core::Result<()> {
     // During a dock restart the primary display is still a valid paint target.
     let pid = super::host().map_or(0, |host| unsafe {
@@ -207,6 +233,13 @@ unsafe extern "system" fn display_change(
     id: usize,
     anchor: usize,
 ) -> LRESULT {
+    if message >= 0xc000 && message == monitor_message() {
+        let anchor = HWND(std::ptr::with_exposed_provenance_mut(anchor));
+        if let Err(error) = refresh_monitor(anchor) {
+            crate::diagnostics::record_message("shell.desktop_monitor", &error.to_string());
+        }
+        return LRESULT(0);
+    }
     if matches!(message, WM_DISPLAYCHANGE | WM_SETTINGCHANGE) {
         let _ = refresh_monitor(HWND(std::ptr::with_exposed_provenance_mut(anchor)));
     }

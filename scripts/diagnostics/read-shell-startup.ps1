@@ -49,6 +49,33 @@ function Get-StartupSelection {
     } catch { return 'Unavailable' }
 }
 
+function Get-LastNativeOutcome {
+    $messages = @{
+        pending = 'Started, no final result recorded'
+        interrupted = 'Previous startup was interrupted'
+        verification = 'Build or service verification failed'
+        confirmed = 'Confirmed during a healthy session'
+        'ordinary-requested' = 'Ordinary setup replaced the native selection'
+        cancelled = 'Cancelled'
+        replacement = 'Desktop replaced before confirmation'
+        controller = 'Native desktop or controller stopped'
+        'ownership-or-dock' = 'Lost shell ownership or dock readiness'
+        'service-check' = 'Native service check failed'
+        shutdown = 'Clean controller shutdown unconfirmed'
+        'incomplete-check' = 'Service check incomplete at shutdown'
+    }
+    try {
+        $path = Join-Path $env:LOCALAPPDATA 'Lotus\standalone-lab\native-outcome'
+        if (!(Test-Path -LiteralPath $path)) { return 'No record' }
+        $file = Get-Item -LiteralPath $path -Force
+        if (!$file.PSIsContainer -and !($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $file.Length -le 64) {
+            $reason = [IO.File]::ReadAllText($path)
+            if ($messages.ContainsKey($reason)) { return $messages[$reason] }
+        }
+    } catch { return 'Unavailable' }
+    return 'Unknown record'
+}
+
 $now = Get-Date
 function Read-LatestShellEvent($log, $provider, $id) {
     # Classic Winlogon events can be in Application despite provider metadata.
@@ -87,6 +114,7 @@ try {
     "Current desktop owner = $($observation.DesktopOwner) (PID $($observation.ShellProcessId))"
 } catch { 'Current desktop owner = unavailable' }
 "Next sign-in selection = $(Get-StartupSelection)"
+"Last recurring native outcome = $(Get-LastNativeOutcome)"
 
 'Latest events naming lotus-shell.exe (last 24 hours)'
 "Winlogon 1002 = $(Read-LatestShellEvent @('Application', 'System') 'Microsoft-Windows-Winlogon' 1002)"

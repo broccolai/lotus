@@ -99,6 +99,26 @@ fn claim() -> Result<bool> {
     Ok(disposition == REG_CREATED_NEW_KEY)
 }
 
+pub(super) fn elevated() -> Result<bool> {
+    use windows::Win32::Security::{TOKEN_ELEVATION, TokenElevation};
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut written = 0;
+    let mut token = HANDLE::default();
+    // SAFETY: Query our own process token and close it on every exit.
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token)?;
+        let _owner = OwnedHandle::from_raw_handle(token.0);
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            u32::try_from(size_of::<TOKEN_ELEVATION>()).expect("fixed size"),
+            &raw mut written,
+        )?;
+    }
+    Ok(elevation.TokenIsElevated != 0)
+}
+
 fn logon_id() -> Result<LUID> {
     let mut token = HANDLE::default();
     let mut stats = TOKEN_STATISTICS::default();

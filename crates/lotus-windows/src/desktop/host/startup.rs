@@ -3,13 +3,14 @@
 //! interactive launch when the packaged startup contract is unavailable.
 mod classic;
 mod logon;
+mod once;
 mod packaged;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use self::classic::Command;
 use crate::activation::launch_startup;
@@ -18,10 +19,10 @@ use crate::diagnostics::record_diagnostic;
 
 const LOG: &str = "desktop.startup";
 
-pub fn launch_startup_apps() {
+pub fn launch_startup_apps(daily: bool) {
     if thread::Builder::new()
         .name("lotus-startup".into())
-        .spawn(run_batch)
+        .spawn(move || run_batch(daily))
         .is_err()
     {
         record_diagnostic(LOG, "worker unavailable");
@@ -32,17 +33,28 @@ fn active() -> bool {
     !super::ending_session() && !super::competing_desktop() && super::running()
 }
 
-fn run_batch() {
+fn run_batch(daily: bool) {
     if !active() || logon::safe_mode() {
         return;
     }
     let policy = logon::RunPolicy::read();
+    // Snapshot before dispatch. A program can schedule its own next-logon
+    // work while this batch is still running.
+    let once = if daily {
+        once::collect()
+    } else {
+        Vec::new()
+    };
     let items = classic::collect(&policy);
     // Do not consume this logon while inspecting registrations. A replacement
     // supervisor can still take over if discovery is interrupted.
     if !active() || !logon::claim_startup() {
         return;
     }
+
+    let (saved, deferred): (Vec<_>, _) =
+        once.into_iter().partition(once::Entry::is_restart);
+    once::deliver(saved, "restart");
 
     // Only a bare, family-specific alias can collide. Do not infer the owner
     // of a global WindowsApps alias from its filename, or discard arguments.
@@ -69,6 +81,7 @@ fn run_batch() {
     dispatch(&ordinary, aliases, receive, active, |command| {
         launch_startup(&command.target, command.arguments.as_deref()).is_ok()
     });
+    once::deliver(deferred, "once");
 }
 
 type Claims = HashSet<String>;
@@ -85,6 +98,7 @@ fn dispatch(
     active: impl Fn() -> bool + Sync,
     launch: impl Fn(&Command) -> bool + Sync,
 ) {
+    let started = Instant::now();
     let next = AtomicUsize::new(0);
     let accepted = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
@@ -144,7 +158,8 @@ fn dispatch(
     record_diagnostic(
         LOG,
         &format!(
-            "selected={selected} accepted={accepted} failed={failed} skipped={skipped} superseded={superseded}"
+            "selected={selected} accepted={accepted} failed={failed} skipped={skipped} superseded={superseded} dispatch_ms={}",
+            started.elapsed().as_millis()
         ),
     );
 }

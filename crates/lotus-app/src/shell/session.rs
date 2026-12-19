@@ -116,11 +116,14 @@ impl Session {
     }
 
     pub(super) fn first_frame(&mut self, pid: u32) -> Result<()> {
-        match std::mem::replace(&mut self.startup, Startup::Complete) {
+        let daily = match std::mem::replace(&mut self.startup, Startup::Complete) {
             Startup::Complete => return Ok(()),
-            Startup::Daily(grant) => grant.restore()?,
-            Startup::Once => {}
-        }
+            Startup::Daily(grant) => {
+                grant.restore()?;
+                true
+            }
+            Startup::Once => false,
+        };
         host::finish_desktop_switch();
         if matches!(self.services, Services::AwaitingTrial) {
             record_diagnostic(LOG, "Consumed one-sign-in request");
@@ -135,12 +138,13 @@ impl Session {
                 Err(error) => self.fallback(&error.to_string()),
             }
         }
-        host::launch_startup_apps();
+        host::launch_startup_apps(daily);
         Ok(())
     }
 
     fn fallback(&mut self, reason: &str) {
         record_message(LOG, reason);
+        self.decline("controller");
         self.services = Services::Material(Experiment::default());
         if self.probe.missing_policy() {
             self.material(true);
@@ -153,6 +157,7 @@ impl Session {
             host::DesktopChange::Replacing => {
                 // Drop the old probe and its pending grant together. A replacement
                 // cannot inherit a check or renew permission for its predecessor.
+                self.decline("replacement");
                 self.services = Services::ReplacingDesktop;
             }
             host::DesktopChange::Recovered => {
@@ -167,13 +172,15 @@ impl Session {
     }
 
     pub(super) fn disqualify_native(&mut self) {
+        self.decline("ownership-or-dock");
+    }
+
+    fn decline(&mut self, reason: &'static str) {
         if let Services::Active { renewal, .. } = &mut self.services
-            && renewal.take().is_some()
+            && let Some(grant) = renewal.take()
         {
-            record_diagnostic(
-                "shell.native_daily",
-                "Startup lost ownership or dock readiness",
-            );
+            record_diagnostic("shell.native_daily", reason);
+            grant.decline(reason);
         }
     }
 
@@ -197,7 +204,9 @@ impl Session {
                 if started && let Err(error) = check.poll(controller) {
                     record_message(LOG, &error.to_string());
                     *check = ServiceCheck::Failed;
-                    *renewal = None;
+                    if let Some(grant) = renewal.take() {
+                        grant.decline("service-check");
+                    }
                 }
             }
         }
@@ -250,6 +259,11 @@ impl Session {
                     record_message("shell.native_daily", &error.to_string());
                 }
             } else {
+                grant.decline(if passed {
+                    "shutdown"
+                } else {
+                    "incomplete-check"
+                });
                 record_diagnostic(
                     "shell.native_daily",
                     &format!("Not confirmed before exit: check={passed} stopped={stopped}"),

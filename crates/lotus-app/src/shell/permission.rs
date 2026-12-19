@@ -94,19 +94,27 @@ impl Markers {
 
     fn publish(&self, executable: &Path, name: &str) -> Result<()> {
         let contents = executable.to_str().ok_or("Unsupported launcher path")?;
-        let pending = self
-            .root
-            .join(format!("permission-{}.tmp", std::process::id()));
+        self.write_record(name, contents, true)
+    }
+
+    fn write_record(&self, name: &str, contents: &str, durable: bool) -> Result<()> {
+        let pending = self.root.join(format!("{name}-{}.tmp", std::process::id()));
         let mut file = File::create_new(&pending)?;
-        let written = file
-            .write_all(contents.as_bytes())
-            .and_then(|()| file.sync_all());
+        let written = file.write_all(contents.as_bytes()).and_then(|()| {
+            if durable {
+                file.sync_all()
+            } else {
+                Ok(())
+            }
+        });
         drop(file);
-        let result = written.and_then(|()| fs::rename(&pending, self.root.join(name)));
-        if result.is_err() {
+        if let Err(error) =
+            written.and_then(|()| fs::rename(&pending, self.root.join(name)))
+        {
             let _ = remove(&pending);
+            return Err(error.into());
         }
-        Ok(result?)
+        Ok(())
     }
 
     fn claim(
@@ -124,9 +132,18 @@ impl Markers {
         })
     }
 
+    // Display-only, never a grant. Publish a complete file under the marker lock
+    // so a diagnostic failure cannot change the permission transaction.
+    fn outcome(&self, reason: &str) {
+        if let Err(error) = self.write_record("native-outcome", reason, false) {
+            record_message("shell.outcome", &error.to_string());
+        }
+    }
+
     fn native(self, executable: &Path) -> Result<Native> {
         let trial = self.matches(TRIAL, executable);
         if self.matches(RUNNING, executable) {
+            self.outcome("interrupted");
             record_diagnostic(
                 "shell.native_daily",
                 "Previous sign-in ended before confirmation",
@@ -144,8 +161,12 @@ impl Markers {
             return Ok(Native::Off);
         }
         let pending = self.claim(executable, NATIVE, RUNNING)?;
+        self.outcome("pending");
         drop(self);
-        verify_daily(executable)?;
+        if let Err(error) = verify_daily(executable) {
+            pending.decline("verification");
+            return Err(error);
+        }
         Ok(Native::Recurring(pending))
     }
 }
@@ -166,6 +187,15 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    pub(super) fn decline(self, reason: &'static str) {
+        if self.armed == NATIVE
+            && let Ok(markers) = Markers::open()
+            && markers.matches(RUNNING, &self.executable)
+        {
+            markers.outcome(reason);
+        }
+    }
+
     pub(super) fn restore(self) -> Result<()> {
         let markers = Markers::open()?;
         if !self.path.try_exists()? {
@@ -180,8 +210,9 @@ impl Pending {
             return Err("Sign-in permission changed during startup".into());
         }
         fs::rename(&self.path, target)?;
-        drop(markers);
         if self.armed == NATIVE {
+            markers.outcome("confirmed");
+            drop(markers);
             record_diagnostic("shell.native_daily", "Recurring native sign-in confirmed");
         }
         Ok(())
@@ -206,6 +237,9 @@ pub(super) fn arm(executable: &Path, daily: bool) -> Result<()> {
         }
     }
     let markers = Markers::open()?;
+    if markers.matches(NATIVE, executable) || markers.matches(RUNNING, executable) {
+        markers.outcome("ordinary-requested");
+    }
     markers.remove(ALL)?;
     let name = if daily {
         DAILY
@@ -246,11 +280,17 @@ fn verify_daily(executable: &Path) -> Result<()> {
 }
 
 pub(super) fn cancel() -> Result<()> {
-    Ok(Markers::open()?.remove(ALL)?)
+    let markers = Markers::open()?;
+    markers.remove(ALL)?;
+    markers.outcome("cancelled");
+    Ok(())
 }
 
 pub(super) fn cancel_native() -> Result<()> {
-    Ok(Markers::open()?.remove(NATIVE_MARKERS)?)
+    let markers = Markers::open()?;
+    markers.remove(NATIVE_MARKERS)?;
+    markers.outcome("cancelled");
+    Ok(())
 }
 
 pub(super) fn discard_one_use() -> Result<()> {
