@@ -1,23 +1,64 @@
 # Application Manager in Lotus
 
+**Keep the existing workaround for recurring native sign-in on Windows 11 Pro.**
+At `769bc91` there is no demonstrated, supported way for Lotus to retain Windows
+edge Snap and Snap Assist in a standalone session without it. The narrowest
+future exit is a Windows-owned host that supplies working views and arrangement
+without Lotus starting the private controller. No such Pro configuration was
+identified under the standalone constraint. This is a source and documentation
+review on 19 December 2026. No new session was run.
+
+## What starts today
+
+1. [Session::begin](../crates/lotus-app/src/shell/session.rs) distinguishes recurring
+   native sign-in from wallpaper mode and the one-use trial. Normally the
+   [Shell32 desktop child](../crates/lotus-windows/src/desktop/host/desktop_view.rs)
+   starts the [controller](../crates/lotus-windows/src/desktop/host/controller.rs)
+   on a dedicated STA while the browser pumps messages. The
+   [supervisor](../crates/lotus-windows/src/desktop/host/view_process.rs) allows 45
+   seconds for readiness. If the child cannot establish ownership, the supervisor
+   can host the same embedded stack locally with a 40-second startup wait.
+   Moving between these owners does not remove the dependency.
+2. Both routes verify the Windows build and call
+   [run_embedded_host](../vendor/nickel-uwu/src/host.rs). It reserves Win+Z,
+   enables automatic presentation and requires the [process-local band
+   adaptation](../vendor/nickel-uwu/src/fallback_band1.rs) before controller
+   startup. Installation failure aborts this startup. The guard stays with the
+   controller through the message loop. It changes band 12 requests through
+   the affected PC shell import to band 1. Its condition checks the band alone,
+   so the diagnosed IAM fallback window is not necessarily its only caller.
+3. The [builder and controller](../vendor/nickel-uwu/src/controller.rs) use
+   symbol-checked Create and Start. Windows selects components with one Lotus
+   exclusion for touch keyboard UI, restored in `0bebae2` after the
+   [unfiltered experiment](windows-shell-components.md#input-panel-investigation-19-december).
+   That exclusion and the IAM adaptation are separate. Neither the old
+   [trial list](../crates/lotus-windows/src/desktop/host/native_trial/selection.rs)
+   nor the static catalogue enumerates what actually started at sign-in.
+4. The [dock](../crates/lotus-windows/src/desktop/notification_area.rs)
+   [forwards window events](../crates/lotus-windows/src/desktop/host.rs) to
+   the controller receiver in the shell owner's process. The host can signal
+   readiness even when its lifecycle route is unavailable. The subsequent
+   [external check](../crates/lotus-windows/src/desktop/host/native_trial.rs)
+   compares monitor counts and validates capture item sizes. Neither signal
+   establishes working views, event delivery or Snap.
+
 ## Removal checklist
 
-Before replacing a Windows feature, record whether removing Application Manager (slot 4) actually breaks it. Keep the last working configuration and the evidence for each decision. Update this table when a feature changes or a comparison resolves a dependency.
+Slot numbers refer to the [Windows catalogue](windows-shell-components.md#reading-the-inventory).
+Slot 4 is Immersive Application Manager (IAM). Slot 6 is Application View
+Manager. Removing the adaptation while leaving IAM selected risks startup
+failure. Omitting IAM instead leaves consumers without its services.
 
-| Capability | Current assessment | Evidence or missing check |
+| Capability | Dependency and evidence | Remaining uncertainty |
 | --- | --- | --- |
-| Native Snap and Snap Assist | Current path depends on it | [Application View Manager requests slot 4 services](native-snap-tree.md). Native snapping works on the daily PC. A standalone alternative has not been demonstrated. |
-| Windows Settings and other hosted app windows | Removal risk | [Settings opened, restored and accepted input after dock replacement](windows-shell-components.md#window-events-and-hosted-apps-18-december) with the embedded host and presenter. Disabling the presenter alone left the splash screen up. Compare the same workload with only slot 4 removed before attributing this to Application Manager. |
-| Volume and network flyouts | Unknown | [Quick Settings works with the embedded host](windows-shell-components.md#embedded-desktop-checks). Lotus currently chooses that route based on shell ownership. That check does not prove a Windows dependency on slot 4. |
-| Snipping and image paste, acrylic, Lotus wallpaper and tray callbacks | Previously worked without slot 4 | The earlier shell supported these. Preserve the [clipboard broker](native-clipboard.md) and other necessary services when comparing configurations. |
-| [Windows desktop view and native wallpaper](windows-shell-components.md#desktop-view-and-wallpaper) | Works without slot 4 in the guest | With the entire immersive controller off and no Explorer, Shell32 displayed the icons, moved a file icon and changed wallpaper live. This required the desktop browser to receive shell messages. The supervised child also hosted the desktop and controller together in the recovery drill. |
-| Lotus dock, search and startup | Separate Lotus code paths | Check the launched app separately. Dispatch success does not establish that a window appeared or that background startup stayed quiet. |
-
-Replacing Snap alone would leave the hosted-window question open. Remove the compatibility change only after the remaining required workflows pass without it.
+| Windows edge Snap and Assist | **Required on the known path.** [Snap 44 uses 6](native-snap-tree.md). In the limited probe, 6 failed its IAM lookup even when 44 completed initialization. Classic Window Manager and immersive notifications also come from 4. Window Management Events (10) uses views for dispatch and Multitasking View (80) uses them for Assist. | The first drag event can carry an HWND. That does not supply live candidates or the Assist scheduler. No independent end-to-end route was demonstrated. |
+| Settings and hosted app windows | **Conditional view consumer.** [AutoPresent](../vendor/nickel-uwu/src/auto_present.rs) queries the Windows view collection by app identity to uncloak an unambiguous hidden frame or client. The explicit IAM frame-pool probe in the host is diagnostic. [Disabling the presenter](windows-shell-components.md#window-events-and-hosted-apps-18-december) left a splash screen. | The presenter comparison did not isolate slot 4. A process start or successful URI launch cannot prove visible, interactive content or restore. |
+| Dock, Lotus switcher, search and startup dispatch | [Lotus ApplicationView](../crates/lotus-app/src/app/applications.rs) is a local model over [tracked windows](../crates/lotus-windows/src/window_tracker/enumeration.rs). These operations have no identified direct IAM requirement. | A launched app can still need presentation. The tracker cannot supply the Windows view contract. |
+| Volume and network | [Routing](../crates/lotus-app/src/app/modules/desktop.rs) uses shell ownership. [Quick Settings opened](windows-shell-components.md#embedded-desktop-checks) with the full host. | The shell HWND says nothing about IAM availability. Panel dependence is unknown. Notification banners and input panels remain unproven. |
+| Desktop icons and native wallpaper | [Shell32 worked without the controller](windows-shell-components.md#desktop-view-and-wallpaper) in the guest when the browser received shell messages. | Preserve browser dispatch independently of controller ownership. |
+| Snipping, image paste, acrylic, Lotus wallpaper and tray callbacks | Earlier configurations supported these without IAM. [Delayed image delivery](native-clipboard.md) has its own broker. | Keep the broker and tray event path when comparing hosts. Clipboard history is a separate workflow. |
 
 ## What the embedded host adds
-
-On recurring native sign-in the Windows desktop child starts [the embedded controller](../crates/lotus-windows/src/desktop/host/controller.rs) on a dedicated thread. The browser keeps dispatching messages while the controller verifies the Windows build and starts. Its readiness callback publishes the desktop to the supervisor. The supervisor allows 45 seconds for the child to become ready. If the desktop child cannot start, the supervisor can host the controller locally with a 40-second startup wait. It runs a different controller configuration from the original component trials. The [host](../vendor/nickel-uwu/src/host.rs) includes a process-local compatibility change. Windows still enforces the constraint described below.
 
 The following observations came from disposable Windows 11 build 26100.8875 sessions. The host changed as a unit, so these comparisons cannot isolate slot 4 alone.
 
@@ -27,13 +68,16 @@ The following observations came from disposable Windows 11 build 26100.8875 sess
 | Window identity and focus | Windows returned matching views for two foreground windows as focus changed. The old view lookup stopped resolving after close. | Lotus still uses its own tracker for the dock and switcher. |
 | Window arrangement | Dragging to the top displayed Windows layouts. Snap Assist accepted a second window and both remained arranged. | [Win+Z stays disabled](native-snap.md). These results do not establish hover picker support. |
 
-The [clipboard broker](native-clipboard.md) already restored delayed image delivery in the earlier configuration. Startup task selection and search activation are separate operations. The [embedded desktop checks](windows-shell-components.md#embedded-desktop-checks) verified native Alt+Tab with the Lotus switcher disabled. Notification banners remain unconfirmed.
+These observations supersede the early probe's lack of UI evidence for the
+combined host. They do not establish the exact component set or verify every
+later revision. See the [edge drag and rotation results](windows-shell-components.md#embedded-desktop-checks)
+for the separate guest checks.
 
 ## Historical direct-start diagnosis, 16 December
 
-**Keep slot 4 out of the Lotus controller.** On the inspected Windows 11 Pro 25H2 build (26200.8875), Microsoft's Immersive Application Manager creates a window in Z-order band 12. Windows denies that request for an ordinary Lotus process, including one that owns the desktop shell window. The failing API on this path is `USER32!CreateWindowInBand`. Changing the order of the six [selected components](../crates/lotus-windows/src/desktop/host/native_trial/selection.rs), waiting for monitors or moving to the input desktop cannot supply the required process identity.
+**The advice to omit slot 4 applied to the unmodified direct-start trial.** The recurring host changes the window request before Windows evaluates it. On the inspected Windows 11 Pro 25H2 build (26200.8875), Microsoft's Immersive Application Manager creates a window in Z-order band 12. Windows denies that request for an ordinary Lotus process, including one that owns the desktop shell window. The failing API on this path is `USER32!CreateWindowInBand`. Changing the order of the [trial components](../crates/lotus-windows/src/desktop/host/native_trial/selection.rs), waiting for monitors or moving to the input desktop cannot supply the required process identity.
 
-This is a **static diagnosis** of the installed code and the reported `appmanager.cpp:4999`, `0x80070005` record. The record was shared and undated. There is no matching stack or timestamp tying it to the [earlier sign-in failure](standalone-shell.md#one-session-monitor-service-trial). The disposable probe's exit code alone cannot identify a component. No failing class was retried.
+This is a **static diagnosis** of the installed code and the reported `appmanager.cpp:4999`, `0x80070005` record. The record was shared and undated. There is no matching stack or timestamp tying it to the [earlier sign-in failure](standalone-shell.md#earlier-controller-trials). The disposable probe's exit code alone cannot identify a component. No failing class was retried.
 
 ## Where the denial originates
 
@@ -57,10 +101,32 @@ The SDK's `sherrors.h` calls `0x80270233` `IMSC_E_SHELL_COMPONENT_STARTUP_FAILUR
 
 ## Supported choices for actual Microsoft Snap
 
-- **On this Pro installation**, the known Windows host is the normal Explorer shell with Lotus as a companion. Leave Windows in charge of Snap gestures and shortcuts in that arrangement. Microsoft's [desktop Snap guidance](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu) covers how application windows participate in existing layouts, including maximize-button hit testing. It offers no initialization contract for a replacement shell. [Custom User Interface policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-winlogon#customshell) chooses the sign-in program. No supported way to start IAM inside that replacement program was found.
+- **Pro.** [Custom User Interface policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-winlogon#customshell)
+  selects the sign-in program. It documents no broker identity or shell service
+  startup contract. [Snap layout guidance](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu)
+  covers participation by an application window, including maximize-button hit
+  testing. It provides no session host for edge gestures or Assist. An Explorer
+  session falls outside the standalone requirement.
 - **A separate Microsoft host worth evaluating on an eligible edition** is [Shell Launcher v2](https://learn.microsoft.com/en-us/windows/configuration/shell-launcher/). Microsoft lists Enterprise, Education and IoT Enterprise families. Pro is excluded. In the installed `CustomShellHost.exe`, `ShellObject::RunShellToCompletion` (`0x16704`) has a path that creates desktop and taskman windows, calls `CreateImmersiveShell` (`0x14f48`), starts the resulting controller (`0x16b4a`) and conditionally creates a tray window. The [built-in table](windows-shell-components.md#evidence-and-refresh-procedure) gives slots 4, 6, 44 and 80 zero scenario exclusion masks and no per-entry predicates. Configuration and profile filtering can still change the set. This is evidence for a Microsoft-owned initialization path, **no proof of Snap UI in that mode**. Lotus would need to run as the managed application and avoid taking over the host's desktop, controller or input. File presence alone does not establish support.
 
-For a future authorized evaluation of a Microsoft-owned session, check hover and Win+Z on a standard resizable window, portrait top/bottom placement, landscape layouts, Snap Assist and group restore. The current six-class trial and successful monitor discovery establish none of these. No change to sign-in, input routing or the existing trial follows from this investigation.
+## When to revisit removal
+
+Keep future dock and switcher features on Lotus window identities where possible.
+Treat Windows Snap groups, workspace-aware filtering and hosted-app recovery as
+separate capabilities requiring evidence before adding new view dependencies.
+Do not infer their availability from controller readiness or add a second
+arrangement or switching implementation.
+
+If an eligible Microsoft host becomes a deployment option, first establish
+that it alone supplies the session services. With Lotus acting as the managed
+app, require an ordinary resizable window to arrange on a side drag, a top
+layout to commit, and Assist to offer and place a second window. Verify focus,
+both bounds and continued operation after dock replacement. Check Settings
+launch, input, minimize, restore and reopen, then desktop, tray, clipboard and
+flyouts. Keep Lotus switching and the [Win+Z reservation](native-snap.md)
+as explicit product considerations. Hover and group restore are separate
+claims. Until the required workflows pass without the adaptation, retain
+the build checks and existing behavior.
 
 ## Verification and limits
 

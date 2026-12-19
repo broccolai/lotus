@@ -4,23 +4,60 @@ Start with the Windows behavior someone misses. Find the owner, its caller,
 the signal it waits for and how it shuts down. Compare those with Lotus before
 adding a component. Record what would change on screen and what would prove it.
 
-This is a first pass over Explorer 10.0.26100.8875 on 18 December 2026.
-The task names and call sites below come from the installed binaries and
-matching public symbols. The registration table describes scheduled work.
-It does not prove every step executed, completed in table order or applies
-to every Windows edition. The [component inventory](windows-shell-components.md)
-and [Application Manager dependency ledger](application-manager-startup.md)
-cover different questions.
+The 18 December trace covers Explorer 10.0.26100.8875 and matching public
+symbols. Its [task descriptors](research/explorer-logon.md#tray-sequence)
+show scheduled work. They cannot establish execution order or completion.
+The comparison uses Lotus at `769bc91` on 19 December 2026. Check
+[which host ran](windows-shell-components.md#standalone-modes) before
+applying guest results to a particular sign-in.
 
 ## Work in priority order
 
-| Priority | Explorer behavior | Lotus today | Benefit and decisive check |
-| --- | --- | --- | --- |
-| 1 | The desktop browser registers the shell window. Explorer registers the desktop API early and requests visuals separately. | On a verified native sign-in, the supervised Windows desktop registers the shell window. The guest browser survives [dock replacement and repaint](windows-shell-components.md#dock-replacement-and-desktop-redraw-18-december) and [routes events to the controller](windows-shell-components.md#window-events-and-hosted-apps-18-december). | The [recovery drill](windows-shell-components.md#isolated-desktop-and-recovery) covered desktop replacement. Check Snap, saved layout across sign-in and three displays on the daily build. |
-| 2 | The taskbar publishes interfaces and announces readiness. Windows tray services start separately. | Lotus receives icon registrations, invokes callbacks and announces its receiver. The notification fixture has shown a working Explorer banner but no Lotus banner. | Trace an actual toast from acceptance through presentation and click. Separately trace a legacy balloon, tray registration and a keyboard shortcut. A working icon or successful activation does not establish a visible notification. |
-| 3 | Work-area changes and saved desktop state have explicit owners. | The dock reserves space. The lab desktop handles rotation. A fresh process restored a moved icon in one session. | Compare a monitor disconnect and reconnect with Explorer. Check desktop bounds, icon positions, maximized frames and which monitor owns the popup. Check after a clean sign-out separately from crash recovery. |
-| 4 | Windows can restart previously registered applications separately from ordinary startup apps. | Lotus dispatches classic registrations and enabled packaged tasks once after first frame. No equivalent saved-session pass was found. | Only pursue when the Windows preference calls for it. Compare one restartable app with one ordinary startup app across a sign-out. Require exactly one instance and no disabled app launches. |
-| 5 | Explorer also schedules Start, prelaunch, legacy bands and settings monitoring. | Lotus owns the dock and search. Windows already supplies some flyouts. | Leave these alone until a missing behavior maps to a specific call. In particular, do not start a second launcher or duplicate system icons to gain an unrelated service. |
+1. **Keep keyboard focus usable after Snap.** The [recovery run](research/explorer-logon.md#independent-process-recovery)
+   arranged a window with Win+Left after desktop replacement. In
+   [desk18ay](windows-shell-components.md#window-events-and-hosted-apps-18-december)
+   an edge drag placed the first window, but the staging window still held
+   focus 1.9 seconds after Escape. Compare selection and cancellation with
+   Explorer using two editors. Check which editor gets the next keystroke
+   after animations settle. Trace a repeatable loss to its owner before
+   adding any foreground override.
+2. **Keep the desktop usable when displays change.** The
+   [browser site](../crates/lotus-windows/src/desktop/host/desktop_view.rs)
+   survived dock replacement on one monitor. Compare primary-display changes
+   and unplug/reconnect at mixed scale. Check the site's monitor against the
+   replacement dock, repaint a selection, maximize a window and open a popup.
+   Repair stale monitor selection or work area where results diverge.
+   Check icon positions again after clean sign-in.
+3. **Add Minimize All if Windows leaves Win+M unhandled.** The
+   [guest check](windows-shell-components.md#embedded-desktop-checks) left
+   the fixtures visible. Lotus routes [Win+D](../crates/lotus-windows/src/desktop/shortcuts.rs)
+   to a [toggle](../crates/lotus-app/src/app/modules/desktop.rs). Compare
+   repeated Win+M and Win+Shift+M with Explorer, including an already
+   minimized window. Restore only windows minimized by that action.
+4. **Recover clipboard history and emoji safely.** Both panels were absent
+   in the [input experiment](windows-shell-components.md#input-panel-investigation-19-december).
+   Isolate one request at a time in a disposable guest. Require a surviving
+   desktop and insertion into the original editor before enabling a shortcut.
+
+### Already covered or deliberately deferred
+
+* **Classic restart works in the recorded case.** Daily sign-in
+  [separates restart entries](../crates/lotus-windows/src/desktop/host/startup.rs)
+  from ordinary current-user [RunOnce](../crates/lotus-windows/src/desktop/host/startup/once.rs).
+  Across [shutdown and power-on](research/explorer-logon.md#restart-registration-across-shutdown)
+  one registered classic app returned once under each shell with RestartApps
+  enabled and zero times under Lotus with it off. Fast startup was available.
+  Packaged SavedApps restoration remains unverified and separate from
+  enabled packaged startup tasks. Avoid keeping a second list of open apps.
+* **Run and dock actions already have owners.** The [19 December run](#taskbar-activity-19-december)
+  showed the Windows Run dialog, Win+1, drag activation and grouped progress.
+  Check immediate typing in Run and button readiness after dock replacement
+  before changing those routes. The [dock projection](../crates/lotus-app/src/app/dock/projection.rs)
+  respects the App icon badges setting when presenting overlays.
+* **Leave speculative work out.** Lotus owns search and dock presentation.
+  Skip duplicate Start, legacy bands and prelaunch. Leave machine RunOnce
+  and setup to Windows. Require an affected client before implementing
+  Explorer's remaining taskbar factories or a third-party AppBar broker.
 
 ## Trace notes
 
@@ -61,11 +98,11 @@ The following RVAs are lookup aids for this build only.
   The classic discovery log separates rejected Run commands from skipped
   folder items. Packaged enumeration and dispatch are timed independently.
   Dispatch acceptance does not establish when a window became visible.
-  On 19 December a synthetic Run entry ran once during supervised sign-in.
-  No second launch appeared during desktop replacement, wallpaper recovery
-  or the 32 seconds observed after Explorer took over. This covers one
-  executable in one guest configuration. It does not cover Startup folders,
-  packaged tasks, delayed launches or restartable apps.
+  The [paired cold boots](research/explorer-logon.md#paired-cold-boots-19-december-2026)
+  recorded one arrival each for current-user Run, Startup folder, Policy Run,
+  ordinary RunOnce and a synthetic restart command. Disabled Run stayed at
+  zero. Counts held through the observed 32 seconds after Explorer took over.
+  This does not cover machine policy, packaged activation or later launches.
 * **Application taskbar requests.** The local TaskbarList COM registration
   points to ExplorerFrame.dll. On this build TaskbarList::_HwndGetTaskbarList
   (0x8974c) finds Shell_TrayWnd and reads its TaskbandHWND property.
@@ -125,7 +162,7 @@ The following RVAs are lookup aids for this build only.
 
 Initial static observations on the installed Windows build, using Explorer,
 ExplorerFrame and Taskbar.dll with matching public symbols. Taskbar.pdb
-identity E6BFF37F792CE007D4416BBD8DDEAFDA1. See the follow-up below for guest results.
+identity E6BFF37F792CE007D4416BBD8DDEAFDA1. The checklist below predates the [implemented dock actions](#taskbar-activity-19-december).
 None of these routes establishes an Application Manager dependency. Record that separately if a comparison demonstrates one.
 
 1. **Application attention.** The [existing shell hook](../crates/lotus-windows/src/desktop/notification_area/minimize.rs)
@@ -155,7 +192,8 @@ None of these routes establishes an Application Manager dependency. Record that 
 4. **Windows input panels.** Explorer's _HandleGlobalHotkey calls separate
    handlers for Run (0x85aea), expressive input (0x85d21), dictation
    (0x85d3b) and clipboard history (0x85d48). The Lotus desktop shortcut
-   module routes Show Desktop, Files and Snip. Check existing Windows
+   module now routes Show Desktop, Files, Snip and numbered apps.
+   [Run](../crates/lotus-windows/src/desktop/run.rs) has its own hotkey. Check existing Windows
    ownership for each shortcut before adding any binding. Confirm visible UI
    and paste into the original focused editor. A working clipboard alone
    does not prove the history UI exists.

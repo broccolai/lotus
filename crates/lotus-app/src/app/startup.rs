@@ -4,6 +4,7 @@ use lotus_core::settings::{
     CURRENT_ONBOARDING_VERSION, DockSettings, SettingsLoadSource, SettingsStore,
     SettingsStoreError, decode_settings,
 };
+use lotus_windows::desktop::host::Supervisor;
 use lotus_windows::single_instance::SingleInstance;
 use lotus_windows::startup::{StartupMode, parse_startup_args, wait_for_restart_source};
 
@@ -36,8 +37,8 @@ pub(super) fn prepare() -> Result<Option<Launch>, AppError> {
     }
 
     wait_for_restart_source(startup.restart_after)?;
-    let supervisor = lotus_windows::desktop::host::Supervisor::inherited()
-        .filter(lotus_windows::desktop::host::Supervisor::is_attached);
+    let inherited = Supervisor::inherited();
+    let supervisor = inherited.as_ref().filter(|host| host.is_attached());
     let standalone = startup.mode == StartupMode::StandaloneShell;
     let Some(instance) = SingleInstance::acquire(startup.mode)? else {
         return Ok(None);
@@ -51,20 +52,17 @@ pub(super) fn prepare() -> Result<Option<Launch>, AppError> {
         return Err(AppError::DesktopAlreadyRunning);
     }
 
-    let (settings, store) = load_settings(startup.mode)?;
+    let (settings, store) = load_settings(startup.mode, inherited.as_ref())?;
     let session = Session::new(
         startup.mode,
         settings.onboarding_version < CURRENT_ONBOARDING_VERSION,
     );
-    let post_install_health = if standalone
-        && supervisor
-            .as_ref()
-            .is_some_and(lotus_windows::desktop::host::Supervisor::active_sign_in)
-    {
-        prepare_installed_health(&store)
-    } else {
-        None
-    };
+    let post_install_health =
+        if standalone && supervisor.is_some_and(Supervisor::active_sign_in) {
+            prepare_installed_health(&store)
+        } else {
+            None
+        };
     lotus_windows::diagnostics::record_diagnostic(
         "startup.session",
         &format!("session={session:?} supervised={}", supervisor.is_some()),
@@ -127,12 +125,14 @@ fn validate_post_install_files(store: &SettingsStore) -> Result<(), String> {
     Ok(())
 }
 
-fn load_settings(mode: StartupMode) -> Result<(DockSettings, SettingsStore), AppError> {
+fn load_settings(
+    mode: StartupMode,
+    supervisor: Option<&Supervisor>,
+) -> Result<(DockSettings, SettingsStore), AppError> {
     let live = lotus_windows::desktop::host::profile_directory()
         .ok_or(AppError::MissingLocalAppData)?;
     let settings_directory = if mode == StartupMode::StandaloneShell
-        && lotus_windows::desktop::host::Supervisor::inherited()
-            .is_some_and(|host| host.active_sign_in())
+        && supervisor.is_some_and(Supervisor::active_sign_in)
     {
         live
     } else {

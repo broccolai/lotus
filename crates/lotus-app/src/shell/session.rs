@@ -39,6 +39,16 @@ enum Services {
     },
 }
 
+impl Services {
+    fn active(controller: Controller, renewal: Option<Pending>) -> Self {
+        Self::Active {
+            check: ServiceCheck::Waiting,
+            controller,
+            renewal,
+        }
+    }
+}
+
 pub(super) struct Session {
     startup: Option<Startup>,
     services: Services,
@@ -54,8 +64,6 @@ impl Session {
             Mode::Once => (None, Native::Off),
             Mode::Daily(grant, native) => (Some(grant), native),
         };
-        // Shell32 gets first claim on the desktop. Only start the local
-        // controller if the child could not establish ownership.
         let mode = match native {
             Native::Recurring(_) => DesktopMode::Windows,
             Native::Off | Native::Trial => DesktopMode::Wallpaper,
@@ -64,31 +72,22 @@ impl Session {
         let desktop = DesktopHost::create(mode)?;
         let desktop_created = Instant::now();
         let probe = SessionProbe::begin();
-        let services = match native {
-            Native::Off => Services::Material(Experiment::default()),
-            Native::Trial => Services::AwaitingTrial,
-            Native::Recurring(grant) => Services::Active {
-                check: ServiceCheck::Waiting,
-                controller: if desktop.has_desktop_view() {
-                    Controller::DesktopChild
-                } else {
-                    Controller::Local(NativeController::begin_desktop()?)
-                },
-                renewal: Some(grant),
-            },
-        };
-        let mode_name = match &services {
-            Services::Material(_) => "Wallpaper",
-            Services::AwaitingTrial => "One-use native trial",
-            Services::Active {
-                controller: Controller::DesktopChild,
-                ..
-            } => "Recurring browser",
-            Services::Active {
-                controller: Controller::Local(_),
-                ..
-            } => "Recurring local controller",
-            Services::ReplacingDesktop => "Replacing desktop",
+        let (services, mode_name) = match native {
+            Native::Off => (Services::Material(Experiment::default()), "Wallpaper"),
+            Native::Trial => (Services::AwaitingTrial, "One-use native trial"),
+            // Shell32 gets first claim. Start a local controller only if the
+            // desktop child could not establish ownership.
+            Native::Recurring(grant) if desktop.has_desktop_view() => (
+                Services::active(Controller::DesktopChild, Some(grant)),
+                "Recurring browser",
+            ),
+            Native::Recurring(grant) => (
+                Services::active(
+                    Controller::Local(NativeController::begin_desktop()?),
+                    Some(grant),
+                ),
+                "Recurring local controller",
+            ),
         };
         record_diagnostic("shell.mode", mode_name);
         let mut session = Self {
@@ -147,11 +146,7 @@ impl Session {
             record_diagnostic(LOG, "Consumed one-sign-in request");
             match NativeController::begin_trial(pid) {
                 Ok(controller) => {
-                    self.services = Services::Active {
-                        check: ServiceCheck::Waiting,
-                        controller: Controller::Local(controller),
-                        renewal: None,
-                    };
+                    self.services = Services::active(Controller::Local(controller), None);
                 }
                 Err(error) => self.fallback(&error.to_string()),
             }
@@ -179,11 +174,7 @@ impl Session {
                 self.services = Services::ReplacingDesktop;
             }
             host::DesktopChange::Recovered => {
-                self.services = Services::Active {
-                    check: ServiceCheck::Waiting,
-                    controller: Controller::DesktopChild,
-                    renewal: None,
-                };
+                self.services = Services::active(Controller::DesktopChild, None);
             }
             host::DesktopChange::Lost => self.fallback("Desktop services unavailable"),
         }
@@ -250,10 +241,8 @@ impl Session {
             self.disqualify_native();
             return;
         }
-        if let Some(grant) = renewal.take()
-            && let Err(error) = grant.restore()
-        {
-            record_message("shell.native_daily", &error.to_string());
+        if let Some(grant) = renewal.take() {
+            restore_native(grant);
         }
     }
 
@@ -273,9 +262,7 @@ impl Session {
         };
         if let Some(grant) = renewal {
             if stopped && passed {
-                if let Err(error) = grant.restore() {
-                    record_message("shell.native_daily", &error.to_string());
-                }
+                restore_native(grant);
             } else {
                 grant.decline(if passed {
                     "shutdown"
@@ -288,5 +275,11 @@ impl Session {
                 );
             }
         }
+    }
+}
+
+fn restore_native(grant: Pending) {
+    if let Err(error) = grant.restore() {
+        record_message("shell.native_daily", &error.to_string());
     }
 }

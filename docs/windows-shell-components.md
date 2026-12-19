@@ -4,7 +4,27 @@ Start with the [Explorer lifecycle comparison](explorer-parity.md) when
 investigating a missing behavior. The component list alone omits work done
 by the desktop browser, taskbar and sign-in coordinator.
 
-For current behavior see [Application Manager](application-manager-startup.md) and [native Snap](native-snap.md). The inventory below records the early limited controller and isolated probes. In particular, the status of slots 4, 6 and 44 below predates the embedded host. The Lotus tiler has since been retired.
+## Standalone modes
+
+At `769bc91` (19 December 2026), [Session::begin and first_frame](../crates/lotus-app/src/shell/session.rs)
+distinguish these paths. Check the supervisor's `shell.mode` diagnostic for
+the initial choice and subsequent recovery records for changes. A permission
+file describes a future sign-in. The historical **Live**, **Failed** and
+**Hold** labels below cannot identify the components running today.
+
+| Selected path | Desktop and services |
+| --- | --- |
+| Ordinary standalone, native services off | Lotus wallpaper and optional material helper when policy is missing and the dock is unblocked. One-use shell permission also takes this path. |
+| Daily sign-in with a one-use native request | Wallpaper first. After the responsive dock frame the supervisor starts the [limited controller](../crates/lotus-windows/src/desktop/host/native_trial/selection.rs) with seven entries, including broker host 21. |
+| Recurring native sign-in | The [desktop child](../crates/lotus-windows/src/desktop/host/view_process.rs) gets first claim on the Shell32 browser and hosts the embedded controller. If the view is unavailable at startup, the supervisor tries a [local embedded controller](../crates/lotus-windows/src/desktop/host/controller.rs). A working local controller alone does not establish an icon view. |
+| Rehearsal | No sign-in batch or automatic material helper. Separate diagnostic selections establish only what that experiment exercised. |
+
+The [external check](../crates/lotus-windows/src/desktop/host/native_trial.rs)
+compares provider monitors with Win32 and checks capture items. It cannot
+prove usable input, Snap or paste. See [Application Manager](application-manager-startup.md)
+and [native Snap](native-snap.md) for embedded behavior. Windows handles
+placement on this path. The Lotus tiler was retired. Win+Z is deliberately
+suppressed after a guest crash and the maximize-hover picker remains unverified.
 
 ## Embedded desktop checks
 
@@ -20,7 +40,7 @@ These checks used Windows 11 Enterprise LTSC 26100.8875 on 18 December 2026. Eac
 | App switching | With the Lotus switcher disabled, holding Alt and tapping Tab displayed the Windows thumbnail switcher. Releasing Alt switched focus from B to A, then back to B on repeat. Ctrl+Alt+Tab and Enter selected A again. | A simultaneous synthetic key release left the picker visible. Win+Tab changed focus without showing Task View. Win+M did not visibly minimize the fixtures. |
 | Notifications | The initial control reported Enabled but showed no banner. A [later guest experiment](explorer-parity.md#notification-comparison-18-december) observed ShellExperienceHost startup and a timeout after session completion. | No visible banner or user callback in Lotus. Earlier Explorer controls displayed the same fixture and accepted a click and dismissal. Cleanup callbacks do not count. |
 | Input UI | A separate guest allowed the default controller list without excluding the touch keyboard experience. Startup succeeded, but neither Win+V nor Win+period showed a panel. | No evidence that a given component initialized successfully just because startup completed. The daily host again excludes the touch keyboard experience while investigating two desktop exits after sign-in. The cause remains unconfirmed. See the later input experiment below. |
-| Other shortcuts | Win+N, Win+Alt+D, Win+X and Win+R produced no visible panel. Shell.FileRun, the Run shortcut and the Run namespace item also returned without showing a dialog. | Keep clock settings available. Successful dispatch alone is insufficient. |
+| Other shortcuts | Win+N, Win+Alt+D, Win+X and Win+R produced no visible panel. Shell.FileRun, the Run shortcut and the Run namespace item also returned without showing a dialog. | Keep clock settings available. The [later Win+R run](explorer-parity.md#taskbar-activity-19-december) showed the dialog with a temporary owner. Immediate typing remains unchecked. |
 
 ### Input panel investigation, 19 December
 
@@ -32,11 +52,13 @@ identify the cause. Keep these bindings out of the sign-in build.
 Clipboard history, ordinary image transfer and screenshot activation
 require separate checks.
 
-The embedded host now uses the original builder's Create method and the
-controller's Start method, checking both addresses against matching symbols.
-Windows chooses components without a Lotus exclusion list. This removes
-the behavior-table replacement. The separate Application Manager adaptation
-remains. A real sign-in with this revision is pending.
+The unfiltered experiment was superseded in `0bebae2`. The
+[embedded entry](../vendor/nickel-uwu/src/host.rs) requests the
+[creation filter](../vendor/nickel-uwu/src/controller.rs) before Start.
+It keeps Windows' selection except for the touch keyboard experience
+(slot 94). The separate Application Manager adaptation remains. This
+exclusion is a precaution. The exits do not establish that slot 94 caused
+them or that excluding it resolves the failure.
 
 For future comparisons, measure dock targets from the current right edge after other windows have settled. Verify the window under the pointer belongs to the test dock. Compare the actual panel against a direct activation and confirm the same supervisor and dock survived the entire action.
 
@@ -56,7 +78,7 @@ On this build the renderer lives behind shell32's CDesktopBrowser and CDesktopWa
 
 The integrated Rust run on 18 December used the updated dock, a separate debug desktop helper and the existing guest supervisor. The monitor property came from the dock. With the Lotus wallpaper hidden, samples on opposite sides of the desktop matched the coral and midnight-blue bitmap. A drag selected multiple items. A right-click showed the classic menu and an outside click dismissed it. Dragging Apple.txt onto Basket showed a move cue, removed the desktop icon and created Basket\Apple.txt. The original supervisor and dock remained present, with no Explorer process at either checkpoint.
 
-The [debug-only probe](../crates/lotus-windows/src/desktop/host/desktop_view.rs) runs in its own STA process. It checks for the disposable guest, an inherited supervisor, a responsive Lotus dock and its sole tray, no existing Progman, and the inspected shell32 digest. The private callback layout, exports and visual request are specific to the inspected build. The helper does not change system binaries, the user's wallpaper setting or sign-in configuration.
+The retired debug probe used a separate STA process with a disposable guest and a matching Shell32 build. The [supervised browser](../crates/lotus-windows/src/desktop/host/desktop_view.rs) now owns the desktop site on the recurring browser path.
 
 Explorer's startup table on this build places `_StartDesktopApiSurface` before
 `_StartImmersiveShellAndTaskbar`, followed by `_StartWaitForDesktopVisuals`.
@@ -235,12 +257,12 @@ parallel desktop layout.
 
 1. **Keep the trial limited. The original six-class run is recorded below. Slot 21 was subsequently verified for synthetic clipboard delivery in the VM and added to the one-sign-in trial.** It restored monitor discovery for capture and enabled acrylic. Before making it the daily path, repeat cold sign-in, display changes, sleep, dock restart and return to Explorer. Keep the smaller material helper as fallback.
 2. **Prioritize a usable snip.** The Microsoft rectangle selector appeared across all three displays and snips saved. Paste failed in a separate user test. Investigate image transfer independently of capture, clipboard history and toasts.
-3. **Keep Lotus tiling.** Native Snap is off. An isolated subscription succeeded, but the view manager hit a missing dependency. The default controller already failed at sign-in. Do not enable the complete list to obtain one feature.
+3. **Superseded tiling decision.** Native Snap was off. An isolated subscription succeeded, but the view manager hit a missing dependency. The early default controller had failed at sign-in. See [standalone modes](#standalone-modes) for the later embedded path.
 4. **Test one missing action at a time.** Next candidates are notification delivery, input switching or accessibility UI where a real workflow fails. Defer virtual desktops until the dock can filter windows by workspace. Skip duplicate taskbar, launcher, switcher, edge and shortcut owners.
 
 This is a snapshot of the sign-in beginning **16 December 2026 at 00:54:53 UK time**, with isolated diagnostics through 01:08:54. It covers the built-in x64 immersive controller tables, Lotus replacements and adjacent services relevant to this session. It cannot enumerate every Windows extension, dynamically loaded client or policy override.
 
-## What actually runs
+## What ran on 16 December
 
 | Mode | Component ownership | User-visible result and limits |
 | --- | --- | --- |
@@ -250,9 +272,9 @@ This is a snapshot of the sign-in beginning **16 December 2026 at 00:54:53 UK ti
 | Rehearsal or isolated probe | A rehearsal skips sign-in startup and automatic material hosting. Disposable probes supply their own component sets. | A successful probe can establish service wiring without showing any UI. Later monitor messages from probe processes do not expand the sign-in list. |
 | Earlier default controller | Startup failed with an Unknown Hard Error and Winlogon restarted the shell. | No reliable per-entry success list. A separate failure during app-manager initialization and an undated access-denied record cannot identify the original fault conclusively. |
 
-The trial is consumed once. A later ordinary login does not inherit the six. If the trial thread finishes, the supervisor can fall back to the helper when policy is missing and no competing desktop is detected. The controller lives with the supervisor across dock restarts. Even a limited controller announces immersive startup, so clients may expect unavailable services.
+This six-entry trial was consumed once. A later ordinary login did not inherit it. If the trial thread finishes, the supervisor can fall back to the helper when policy is missing and no competing desktop is detected. The controller lives with the supervisor across dock restarts. Even a limited controller announces immersive startup, so clients may expect unavailable services.
 
-### Windows and Lotus outside the controller
+### Windows and Lotus outside the controller on 16 December
 
 | Surface | Observed owner or scope | Benefit and remaining gap |
 | --- | --- | --- |
@@ -271,14 +293,14 @@ The **Clipboard User Service** (`cbdhsvc`) was running. Microsoft describes [per
 
 The separate sign-in investigation reported saved images, enumerated **CF_DIB** and **CF_DIBV5**, absent **CF_BITMAP**, and false WPF and WinForms `ContainsImage` results. This inventory did not access the clipboard. Windows documents [on-demand bitmap conversion](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats) from DIB formats. Enumeration alone cannot establish successful rendering or explain the failure. Distinguish producer data, conversion and destination acceptance before attributing this to a missing shell class.
 
-## Dependency evidence
+## Early dependency evidence
 
 - **Capture.** The monitor wrapper publishes hooks to a private registry, supplies classic desktop mode and listener lifetimes, then publishes Microsoft monitor objects to the controller. It never subscribes hooks to Classic Window Manager. Edge UI and projection queries can return E_NOTIMPL on this build. The wrapper checks a nonzero count when native completion returns E_NOTIMPL. Three monitors therefore require no per-display UI list here.
 - **Material.** Acrylic subscribes to window messages and observes composition, power and transparency changes. Enabled is a policy reading. Earlier visual testing required an explicit acrylic accent on the dock. It does not prove every window blurs.
-- **Snap.** The component requests monitors, multitasking view, raw input, messages and hooks. In the isolated owner probe at 01:08:54 the monitor group completed, 137, 0 and 115 subscribed and completed, 44 subscribed but completion returned E_NOTIMPL, and 6 failed subscription with E_NOINTERFACE (0x80004002). The probe reported a dependency on 4 and shut down. Publishing 5, 10, 45, 80 and a separate hook instance did not prove their subscriptions. Earlier creation of 4 ended a probe with 0x80270233 and subscription of 80 ended another with 0xc0000409. Keep both out of sign-in.
+- **Snap.** The component requests monitors, multitasking view, raw input, messages and hooks. In the isolated owner probe at 01:08:54 the monitor group completed, 137, 0 and 115 subscribed and completed, 44 subscribed but completion returned E_NOTIMPL, and 6 failed subscription with E_NOINTERFACE (0x80004002). The probe reported a dependency on 4 and shut down. Publishing 5, 10, 45, 80 and a separate hook instance did not prove their subscriptions. Earlier creation of 4 ended a probe with 0x80270233 and subscription of 80 ended another with 0xc0000409. Those failures apply to the isolated setup. The later embedded host uses a different initialization path.
 - **Audio.** The native flyout requests shell hooks, virtual desktop notifications and multitasking visibility. The private monitor hook and acrylic pair cannot supply this chain. Preserve Lotus controls while that dependency remains unresolved.
 
-## Reading the inventory
+## Reading the historical inventory
 
 **148 global slots** include 145 identified classes and three unresolved IDs (12, 69, 139). **11 per-display slots** in two groups have ten distinct IDs because Layout Manager appears twice. Z and N denote the zero and nonzero argument branches, respectively. No primary/secondary interpretation is assumed. Slots are zero-based within each table. They are candidates subject to filters, not an Explorer runtime trace.
 
@@ -293,7 +315,7 @@ The separate sign-in investigation reported saved images, enumerated **CF_DIB** 
 | Skip | Intentionally leave out because of ownership overlap or irrelevant scope. |
 | Unknown | Class identity unresolved. Leave disabled. |
 
-Only **Live** and **Private** describe active trial objects. The regular standalone exception is the conditional pair described above. Names come from registrations or symbols. For untested classes the last column describes the likely role and potential benefit inferred from the name, not a verified contract. Each class ID is included to allow comparison after servicing.
+Only **Live** and **Private** describe active trial objects. The conditional pair describes wallpaper mode. **VM trial** marks later evidence for the seventh limited service. Names come from registrations or symbols. For untested classes the last column describes the likely role and potential benefit inferred from the name, not a verified contract. Each class ID is included to allow comparison after servicing.
 
 ### Session infrastructure and display services
 
@@ -313,7 +335,7 @@ Only **Live** and **Private** describe active trial objects. The regular standal
 | 14 | AssignedAccessControllerProxy <br>`1dec43b5-da90-42ad-8c2a-904640ed2091` | Skip | Relays assigned-access policy for managed kiosks. No kiosk requirement here. |
 | 15 | CustomShellManager <br>`e4f1b173-acb1-4170-959d-33030db41e92` | Hold | Coordinates custom shell behavior. No evidence it is needed to select Lotus at sign-in. |
 | 19 | ImmersiveShellStressTool <br>`fc97f3a6-096f-4649-84e5-df22a101258c` | Skip | Exercises the shell under stress. No desktop feature benefit. |
-| 21 | ImmersiveShellBrokerHost <br>`4075b76f-fcdc-43b6-b0b9-5a005b38b335` | VM trial | Restored delayed WinRT image delivery in the [paired guest trials](native-clipboard.md). Physical Snipping Tool confirmation pending. |
+| 21 | ImmersiveShellBrokerHost <br>`4075b76f-fcdc-43b6-b0b9-5a005b38b335` | VM trial | Restored delayed WinRT image delivery in the [paired guest trials](native-clipboard.md). The user confirmed a real paste on the trial shell. Repeat on the embedded host. |
 | 24 | Immersive Shell Notifier <br>`0f7650ee-9afa-47b4-9be7-f74d9d3c41d7` | Hold | Sends shell notifications to listeners. Does not establish toast delivery. |
 | 29 | Immersive Session Idle Detector <br>`4bb24bc2-abfd-433d-935f-5950b42a4b3f` | Hold | Detects inactivity for idle-sensitive features. No observed idle defect. |
 | 43 | Projection Manager <br>`3a66787a-8b15-4321-a09d-6e862d2dd2d4` | Hold | Coordinates display projection for presentation or external screens. Optional for the current monitor path. |
@@ -415,7 +437,7 @@ Only **Live** and **Private** describe active trial objects. The regular standal
 
 | Slot | Component and CLSID | State | Role, benefit or limitation |
 | --- | --- | --- | --- |
-| 25 | Audio Flyout Controller <br>`a1ebdbd0-e4ba-4db3-8df6-c91534061ef4` | Hold | Presents native audio controls. Dependencies include the failed multitasking path. Keep Lotus volume controls. |
+| 25 | Audio Flyout Controller <br>`a1ebdbd0-e4ba-4db3-8df6-c91534061ef4` | Hold | Presents native audio controls. The earlier isolated multitasking path failed. Later guest volume clicks opened Quick Settings without establishing which component presented it. |
 | 26 | Playback Manager <br>`e19ff627-4c38-406d-9b4a-7973e0f539ba` | Hold | Coordinates playback for media consumers. Verify missing transport controls independently. |
 | 27 | Notification Manager <br>`1add3454-9cd8-449b-8777-341dac8a3b0a` | Hold | Manages shell notifications for user alerts. Separate from tray icon callbacks. |
 | 28 | Running Share Manager <br>`7db875bd-1b88-4c5f-9e4c-ed23eaff24e1` | Hold | Tracks active sharing so an in-progress share can be coordinated. |

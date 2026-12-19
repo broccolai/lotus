@@ -17,15 +17,8 @@ pub(super) enum End {
 pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
     lotus_windows::dpi::enable_per_monitor_v2()?;
 
-    let (mut background, session) = Session::begin(mode)?;
-    supervise(executable, &mut background, session)
-}
-
-fn supervise(
-    executable: &Path,
-    background: &mut DesktopHost,
-    mut session: Option<Session>,
-) -> Result<End> {
+    // On errors, drop the dock and session before the desktop host.
+    let (mut background, mut session) = Session::begin(mode)?;
     let rehearsal = session.is_none();
     let mut dock = Dock::start(executable, false, rehearsal)?;
     let mut failures = 0;
@@ -65,7 +58,7 @@ fn supervise(
             }
             Action::Return => dock.stop(Next::Quit),
             Action::Tick => {
-                match tick(&mut dock, session.as_mut(), &mut failures, background)? {
+                match tick(&mut dock, session.as_mut(), &mut failures, &mut background)? {
                     None => {}
                     Some(Next::Quit) => break End::Return,
                     Some(Next::Restart { settings }) => {
@@ -80,7 +73,7 @@ fn supervise(
         if host::another_desktop(dock.id()) {
             session.disqualify_native();
         }
-        session.finish(background);
+        session.finish(&mut background);
     }
     Ok(end)
 }
@@ -103,9 +96,9 @@ fn tick(
         let change = desktop.maintain_desktop(dock.id());
         if !matches!(change, host::DesktopChange::Unchanged) {
             competing = host::another_desktop(dock.id());
-        }
-        if !competing && let Some(session) = &mut session {
-            session.desktop_changed(change);
+            if !competing && let Some(session) = &mut session {
+                session.desktop_changed(change);
+            }
         }
     }
     if competing {

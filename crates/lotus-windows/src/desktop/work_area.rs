@@ -25,7 +25,11 @@ impl WorkAreas {
             return None;
         }
         let mut result = Self::default();
-        result.sync(settings, dock);
+        // A new lease has nothing to restore. PrimaryDock already placed the
+        // unreserved window, but keep the owner for later settings changes.
+        if !settings.auto_hide_dock {
+            result.sync(settings, dock);
+        }
         Some(result)
     }
 

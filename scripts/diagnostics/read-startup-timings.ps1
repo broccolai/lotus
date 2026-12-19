@@ -24,7 +24,8 @@ function Convert-StartupEntry {
     $fields = switch -CaseSensitive ($context) {
         'startup.cold_boot' {
             @('settings_ms', 'graphics_window_ms', 'initial_window_tracking_ms', 'dock_model_ms',
-              'auxiliary_windows_ms', 'shell_integration_ms', 'placement_ms', 'input_surfaces_ms',
+              'auxiliary_windows_ms', 'shell_integration_ms', 'work_area_ms', 'lifecycle_registration_ms',
+              'placement_ms', 'input_surfaces_ms',
               'first_frame_ms', 'total_ms')
             if ($Details -cmatch '(?:^|\s)shell_integration_placement_ms=') { 'shell_integration_placement_ms' }
         }

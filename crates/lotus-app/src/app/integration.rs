@@ -52,14 +52,12 @@ pub(super) struct IntegrationRecoveryContext<'a> {
 
 impl IntegrationRecovery {
     pub(super) fn new(
-        settings: &lotus_core::settings::DockSettings,
+        work_areas: Option<lotus_windows::desktop::WorkAreas>,
         dock: &DockWindow,
         session: Session,
     ) -> Self {
         Self {
-            work_areas: (session == Session::Standalone)
-                .then(|| lotus_windows::desktop::WorkAreas::acquire(settings, dock))
-                .flatten(),
+            work_areas,
             lifecycle: SystemLifecycleObserver::register(dock.handle()),
             shell_effects_allowed: session.integrates_shell(),
         }

@@ -198,7 +198,8 @@ struct StartupPhases {
     initial_window_tracking: Duration,
     dock_model: Duration,
     auxiliary_windows: Duration,
-    shell_integration: Duration,
+    work_area: Duration,
+    lifecycle_registration: Duration,
     placement: Duration,
     input_surfaces: Duration,
 }
@@ -214,15 +215,17 @@ impl StartupPhases {
             initial_window_tracking: Duration::ZERO,
             dock_model: Duration::ZERO,
             auxiliary_windows: Duration::ZERO,
-            shell_integration: Duration::ZERO,
+            work_area: Duration::ZERO,
+            lifecycle_registration: Duration::ZERO,
             placement: Duration::ZERO,
             input_surfaces: Duration::ZERO,
         }
     }
 
     fn complete(&mut self) -> Duration {
-        let elapsed = self.checkpoint.elapsed();
-        self.checkpoint = Instant::now();
+        let now = Instant::now();
+        let elapsed = now - self.checkpoint;
+        self.checkpoint = now;
         elapsed
     }
 
@@ -230,13 +233,15 @@ impl StartupPhases {
         lotus_windows::diagnostics::record_diagnostic(
             "startup.cold_boot",
             &format!(
-                "settings_ms={} graphics_window_ms={} initial_window_tracking_ms={} dock_model_ms={} auxiliary_windows_ms={} shell_integration_ms={} placement_ms={} input_surfaces_ms={} first_frame_ms={} total_ms={}",
+                "settings_ms={} graphics_window_ms={} initial_window_tracking_ms={} dock_model_ms={} auxiliary_windows_ms={} shell_integration_ms={} work_area_ms={} lifecycle_registration_ms={} placement_ms={} input_surfaces_ms={} first_frame_ms={} total_ms={}",
                 self.settings.as_millis(),
                 self.graphics_window.as_millis(),
                 self.initial_window_tracking.as_millis(),
                 self.dock_model.as_millis(),
                 self.auxiliary_windows.as_millis(),
-                self.shell_integration.as_millis(),
+                (self.work_area + self.lifecycle_registration).as_millis(),
+                self.work_area.as_millis(),
+                self.lifecycle_registration.as_millis(),
                 self.placement.as_millis(),
                 self.input_surfaces.as_millis(),
                 first_frame.as_millis(),
@@ -307,13 +312,21 @@ pub fn run() -> Result<(), AppError> {
         startup_mode.allows_update_operations(),
     )?;
     startup_phases.auxiliary_windows = startup_phases.complete();
-    let mut integration = integration::IntegrationRecovery::new(
-        dock_model.settings(),
-        primary_dock.window(),
-        session,
-    );
-    window_tracker.refresh_fullscreen();
-    startup_phases.shell_integration = startup_phases.complete();
+    let work_areas = if session == Session::Standalone {
+        lotus_windows::desktop::WorkAreas::acquire(
+            dock_model.settings(),
+            primary_dock.window(),
+        )
+    } else {
+        None
+    };
+    startup_phases.work_area = startup_phases.complete();
+    let mut integration =
+        integration::IntegrationRecovery::new(work_areas, primary_dock.window(), session);
+    startup_phases.lifecycle_registration = startup_phases.complete();
+
+    // Initial placement reads the foreground display directly. There is no
+    // previous presentation key to invalidate with a tracker refresh yet.
     let mut initial_windows = InitialWindows {
         primary_dock: &mut primary_dock,
         dock_model: &mut dock_model,

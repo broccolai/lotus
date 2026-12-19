@@ -11,6 +11,18 @@ Use a fresh copy of this table for each handoff. Record the source revision, bui
 5. After sign-in, repeat the report after the first 30 seconds. Match supervisor, desktop and dock PIDs and times to the current log. Check for replacements and exits. Winlogon 1002 may name userinit.exe. Correlate it with the session before attribution. Run [read-startup-timings.ps1](../scripts/diagnostics/read-startup-timings.ps1) with -Path pointing at the local Lotus log. Keep personal paths, commands and window names out of shared reports.
 6. Verify the actual interactions on the intended PC. Mark each as passed, failed, skipped or unknown and identify the tested build. Carry earlier evidence forward only with its date or build. Use the [component catalogue](windows-shell-components.md) for component-level research.
 
+For the [Welcome handoff](welcome-handoff.md), check the registration against
+the actual sign-in path. A disposable guest recovered to Explorer in about six
+seconds with missing grants. This covered deliberate fallback only. Verify
+the signal and the visible transition separately after any approved change.
+
+## Welcome handoff update, 19 December 2026
+
+After the audit below, the owner opted in. The installed launcher matched
+the recorded SHA-256 and all three files matched the build. Verified DWORD 1
+for the selected launcher, recurring native requested, and the separate
+initialization wait absent. First physical sign-in and visual check pending.
+
 ## Physical PC audit, 19 December 2026, 14:02 GMT
 
 Installed all three release files from the badge change based on 0bebae2. All three hashes matched. The supervisor and its Shell32 desktop remained on the 13:53 build. The refreshed dock reported a first frame in 770 ms and answered the supervisor's health check. Settings was closed. No VM run or sign-out for this change.
