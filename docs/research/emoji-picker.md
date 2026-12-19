@@ -45,6 +45,19 @@ routine at 0x49f107 with reason 5. This identifies a shared downstream
 handler. It does not establish that every app request reaches it or that
 another host can receive the request when component 94 is absent.
 
+## Guest result, 19 December 2026
+
+On a fresh offline 26100.8875 guest running `7e9b1bc` without Explorer and
+with component 94 excluded, the query-only probe reached ImmersiveShell.
+QueryService returned `0x80004001` (E_NOTIMPL). The external caller could
+not obtain the interface in this configuration. The run stopped before any
+hotkey, picker request or insertion attempt.
+
+The desktop owner (3440) remained responsive. Its start time and those of
+the supervisor (4196) and dock (672) were unchanged across the query.
+The result comes from stdout in `snap-site-20261219T164233662451Z/control`
+(`serial.log` and `show.log`). The child exit field was blank.
+
 ## Disposable guest check
 
 Run [emoji-service.ps1](../../scripts/diagnostics/lotus-lab/emoji-service.ps1)
