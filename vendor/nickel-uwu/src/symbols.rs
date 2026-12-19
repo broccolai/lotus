@@ -48,6 +48,7 @@ symbols! {
 symbols! {
     PCSHELL, "twinui.pcshell.dll",
     CREATE_CONTROLLER => "?CreateImmersiveShellController@CImmersiveShellBuilder@@UEAAJPEAPEAUIImmersiveShellController@@@Z",
+    SHOULD_CREATE => "?ShouldCreateComponent@CImmersiveShellCreationBehavior@@UEAAJIPEAHPEAU_GUID@@@Z",
     BAND_IMPORT => "__imp_CreateWindowInBand",
     BAND_DELAY => "__imp_load_CreateWindowInBand",
     GET_FRAME => "?GetFrame@CApplicationFrameService@@UEAAJPEBGKPEAPEAUIApplicationFrameProxy@@@Z",

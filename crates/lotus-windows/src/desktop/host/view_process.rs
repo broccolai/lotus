@@ -69,6 +69,7 @@ pub fn run_desktop_view() -> Result<()> {
                     .window()
                     .is_some_and(|window| owns(window, std::process::id()))
                 {
+                    record_message(LOG, "Desktop child lost supervisor ownership");
                     std::process::exit(1);
                 }
             }
@@ -88,6 +89,7 @@ enum Phase {
 pub(super) struct DesktopView {
     host: HWND,
     child: Child,
+    launched: Instant,
     phase: Phase,
 }
 
@@ -104,7 +106,8 @@ impl DesktopView {
         let mut view = Self::spawn(host, Phase::Original)?;
         let deadline = Instant::now() + START_TIMEOUT;
         while Instant::now() < deadline {
-            if view.child.try_wait()?.is_some() {
+            if let Some(status) = view.child.try_wait()? {
+                view.log_exit(status, "startup");
                 return Err("Desktop child exited before readiness".into());
             }
             if view.thread().is_some() {
@@ -123,6 +126,7 @@ impl DesktopView {
         super::attach(&mut command, false);
         let view = Self {
             host,
+            launched: Instant::now(),
             child: command.arg("--desktop-view").spawn()?,
             phase,
         };
@@ -137,6 +141,21 @@ impl DesktopView {
             )?;
         }
         Ok(view)
+    }
+
+    fn log_exit(&self, status: std::process::ExitStatus, stage: &str) {
+        let code = status.code().map_or_else(
+            || "unknown".to_owned(),
+            |code| format!("0x{:08X}", code.cast_unsigned()),
+        );
+        crate::diagnostics::record_diagnostic(
+            LOG,
+            &format!(
+                "Desktop child exited pid={} stage={stage} code={code} lifetime_ms={}",
+                self.child.id(),
+                self.launched.elapsed().as_millis()
+            ),
+        );
     }
 
     fn thread(&self) -> Option<u32> {
@@ -164,7 +183,16 @@ impl DesktopView {
                 record_message(LOG, &format!("Desktop status unavailable: {error}"));
                 return Unchanged;
             }
-            Ok(Some(_)) => {
+            Ok(Some(status)) => {
+                self.log_exit(
+                    status,
+                    match self.phase {
+                        Phase::Original => "original",
+                        Phase::Replacing(_) => "replacement-startup",
+                        Phase::Replaced => "replacement",
+                        Phase::Stopping => "replacement-timeout",
+                    },
+                );
                 if matches!(self.phase, Phase::Original) {
                     match Self::spawn(self.host, Phase::Replacing(Instant::now())) {
                         Ok(next) => {

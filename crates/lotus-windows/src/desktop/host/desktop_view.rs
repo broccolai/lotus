@@ -218,7 +218,11 @@ fn run(supervisor: u32) -> Result<()> {
     prime_wallpaper(list)?;
     let services = super::NativeController::begin_browser(window)?;
     crate::diagnostics::record_message("shell.desktop_view", "Native view ready");
-    let _ = unsafe { pump(cookie) };
+    let result = unsafe { pump(cookie) };
+    crate::diagnostics::record_diagnostic(
+        "shell.desktop_view",
+        &format!("Desktop message loop returned result={}", result.0),
+    );
     if !services.shutdown() {
         return Err("Desktop controller did not shut down cleanly".into());
     }
