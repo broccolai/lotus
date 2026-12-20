@@ -1,6 +1,7 @@
 //! Disposable 26H2 experiment. No input recording or registration changes.
 //! See docs/research/shortcut-routing.md for the inspected message layout.
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lotus_core::input::InputConfig;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
@@ -9,9 +10,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GCLP_WNDPROC, GetClassLongPtrW, GetPropW, GetShellWindow,
-    GetWindowThreadProcessId, HWND_MESSAGE, ISMEX_NOTIFY, ISMEX_SEND, InSendMessageEx,
-    PostThreadMessageW, RemovePropW, SetPropW, WM_NCDESTROY,
+    CWPSTRUCT, CallNextHookEx, FindWindowExW, GCLP_WNDPROC, GetClassLongPtrW, GetPropW,
+    GetShellWindow, GetWindowThreadProcessId, HC_ACTION, HWND_MESSAGE, ISMEX_NOTIFY,
+    ISMEX_SEND, InSendMessageEx, PostThreadMessageW, RemovePropW, SMTO_ABORTIFHUNG,
+    SMTO_BLOCK, SendMessageTimeoutW, SetPropW, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_CALLWNDPROC, WM_NCDESTROY, WM_NULL,
 };
 use windows::core::{PCWSTR, w};
 
@@ -122,7 +125,11 @@ pub(super) fn attach() {
     let Some(window) = receiver(std::process::id()) else {
         return note("no unique receiver");
     };
-    // SAFETY: Validate the pinned class on its own thread before subclassing.
+    attach_verified(window, mode, true);
+}
+
+fn attach_verified(window: HWND, mode: Mode, dispatch: bool) {
+    // SAFETY: Validate the pinned class on both sides of the STA handoff.
     // No borrowed data is stored. The subclass lives until window teardown.
     unsafe {
         let (process, thread) = owner(window);
@@ -140,8 +147,9 @@ pub(super) fn attach() {
             return note("receiver procedure mismatch");
         }
         if thread != GetCurrentThreadId() {
-            // The browser and controller have distinct apartments. Never
-            // install the subclass from a different thread, even in the lab.
+            if dispatch {
+                return on_owner_thread(window, thread, mode);
+            }
             let desktop = owner(GetShellWindow());
             return note(if desktop == (process, thread) {
                 "receiver on browser thread"
@@ -162,6 +170,66 @@ pub(super) fn attach() {
     } else {
         "route ready"
     });
+}
+
+// One controller per disposable desktop. The target is a scalar identity,
+// never a pointer to a caller's stack. A late callback cannot reuse a request.
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+
+fn on_owner_thread(window: HWND, thread: u32, mode: Mode) {
+    if thread == 0 || owner(window) != (std::process::id(), thread) {
+        return note("receiver owner changed");
+    }
+    // SAFETY: A null module restricts this thread-specific callback to Lotus.
+    // No global hook, no message interception outside our own process.
+    unsafe {
+        let Ok(hook) = SetWindowsHookExW(WH_CALLWNDPROC, Some(on_wake), None, thread)
+        else {
+            return note("receiver dispatch unavailable");
+        };
+        PENDING.store(window.0.addr(), Ordering::Release);
+        let _ = SendMessageTimeoutW(
+            window,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            1000,
+            None,
+        );
+        PENDING.store(0, Ordering::Release);
+        if UnhookWindowsHookEx(hook).is_err() {
+            note("receiver dispatch cleanup failed");
+        }
+    }
+    if !marked(window, mode) {
+        note("receiver dispatch incomplete");
+    }
+}
+
+unsafe extern "system" fn on_wake(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION.cast_signed() && l.0 != 0 {
+        // SAFETY: Windows supplies a CWPSTRUCT for HC_ACTION during this callback.
+        let event = unsafe { &*(l.0 as *const CWPSTRUCT) };
+        if event.message == WM_NULL
+            && !event.hwnd.is_invalid()
+            && PENDING
+                .compare_exchange(
+                    event.hwnd.0.addr(),
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            && let Some(mode) = mode()
+            && receiver(std::process::id()) == Some(event.hwnd)
+        {
+            note("receiver owner dispatch");
+            attach_verified(event.hwnd, mode, false);
+        }
+    }
+    // SAFETY: Pass the original unmodified message on in every case.
+    unsafe { CallNextHookEx(None, code, w, l) }
 }
 
 pub(crate) struct TapLease(HWND);

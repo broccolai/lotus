@@ -128,14 +128,15 @@ component exclusions. Restore the same clean checkpoint between rows.
 
 1. Control with no mode file. Confirm normal Lotus Search and other shortcuts.
 2. Before sign-in write ASCII `observe` into `C:\LotusLab\shortcut-mode.txt`.
-   Require `observer ready` in the desktop and `legacy tap disabled` in the
-   dock. Check left/right Win separately. Look for `tap observed`,
+   Require `observer ready` in the desktop and live `Lotus.Lab.StartRoute`
+   properties of 1 on the unique receiver and the ready primary dock.
+   Verify both PIDs. Check left/right Win separately. Look for `tap observed`,
    `desktop task list`, or `taskman start` under `shell.shortcut_lab`.
    All notifications continue to Windows. Stop if the direct path is absent,
    ambiguous or duplicated. A negative observation is inconclusive if the
    window, build, send context or record checks fail.
 3. Only after the observation matches, repeat with `route`. Require
-   `route ready`, `legacy tap disabled`, then exactly one `tap queued`
+   `route ready`, matching live properties of 2, then exactly one `tap queued`
    and one launcher result per tap. Verify visible opening, immediate
    typing into Lotus, dismissal and a second tap. Inspect focus separately.
    A queued command cannot prove the dock processed it or acquired focus.
@@ -171,15 +172,29 @@ input was sent in that row. No evidence establishes which check failed
 or whether tap redirection works. Route and dock recovery were skipped.
 Both guests shut down with the offline checkpoint intact.
 
-For the next build, include the individual failure labels from `attach`
-in the fixture allowlist. A browser-thread result means the verified
-class procedure matched, but the controller callback runs on the wrong
-thread. Keep all identity checks and never subclass across threads.
+In the follow-up `shortcut-fixed-20261220-225642`, desktop PID 5660
+reported `receiver owner dispatch` then `observer ready`. This confirms
+the expected class procedure and a different owning thread. A temporary
+thread-specific callback on the Lotus process handled a WM_NULL wake,
+revalidated the receiver and installed the observer on that thread.
+The controller removed the wake callback before publishing readiness.
+No cross-thread subclassing is needed.
+
+Dock 6508 was responsive. Neither dock input configuration label was in
+the collected log. The old fixture stopped before sending keys, and the
+VM was shut down cleanly. The logger can drop concurrent writes. There
+is no evidence identifying why the label was absent. The updated runner
+checks the actual worker lease and receiver property before gestures and
+again after recovery. Missing, ambiguous or inconsistent state still
+blocks input. The revised check has only been exercised with synthetic
+states. Direct Windows dispatch, routing and recovery remain unverified.
 
 The retained tests cover the packet copy and classification across 4,096
 key/modifier pairs. A disposable message-only window also verified a
 cross-thread SendNotifyMessage with a **test-defined message**, ISMEX_NOTIFY,
-header copy and opt-in teardown. No real Windows hotkey or UI was tested.
+header copy and opt-in teardown. A second disposable fixture verified
+the one-shot wake on another GUI thread in the same process. These local
+checks generated no real Windows shortcuts.
 
 The [ShellProc callback](https://learn.microsoft.com/en-us/windows/win32/winmsg/shellproc)
 and [shell hook window](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registershellhookwindow)
