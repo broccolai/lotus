@@ -2,8 +2,10 @@
 
 ## Decision
 
-Keep the existing Lotus input path until a guest comparison demonstrates a
-single owner for each gesture. Handling shell notification 7 alone misses
+Keep the existing release path while the guest-only route depends on a
+private receiver and a matching dock. On 26300.10251 the desktop received
+one request per bare Win tap and successfully transferred focus to Search.
+Handling shell notification 7 alone misses
 the modern launcher route. Do not disable Window Management Events, the
 whole immersive hotkey component or Multitasking View to claim one shortcut.
 They have other consumers, including Snap.
@@ -186,8 +188,45 @@ VM was shut down cleanly. The logger can drop concurrent writes. There
 is no evidence identifying why the label was absent. The updated runner
 checks the actual worker lease and receiver property before gestures and
 again after recovery. Missing, ambiguous or inconsistent state still
-blocks input. The revised check has only been exercised with synthetic
-states. Direct Windows dispatch, routing and recovery remain unverified.
+blocks input. An offline matrix covered 105 state combinations.
+
+### A real Windows tap reaches the receiver
+
+Report `shortcut-fixed-20261220-230104`, build dbec0e5. Both live
+properties were 1. PID 5700 received one matching notification each for
+left Win, right Win and releasing held Win. Ctrl+Esc produced its own
+label. No other chord produced a bare tap. Win+Left arranged the test
+window. Native Start/Search windows appeared later in that sequence,
+so timing alone cannot attribute them to any one key.
+
+After a clean restore both properties were 2. PID 5936 queued exactly
+one request for left Win. Dock 6748 showed Search, but the fixture
+still had foreground and keyboard focus after 1,529 ms. The fixture
+stopped before typing. This isolates two separate operations: Windows
+dispatch to the desktop succeeded, and activation of the dock UI failed.
+Both rows shut down cleanly with the checkpoint preserved.
+
+### Foreground handoff
+
+In `shortcut-fixed-20261220-230637` the desktop used
+[AllowSetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-allowsetforegroundwindow)
+for the verified, ready dock PID before posting the request. A refused
+grant leaves the request with Windows. The observer again saw one request
+per left, right and held release, with Ctrl+Esc distinct.
+
+In route mode each Win key opened focused Search once. Typing narrowed
+the results, Backspace restored them and Escape returned to the fixture.
+Holding Win waited for release. None of eight chords opened Lotus Search.
+Native Start/Search appeared during Win+S after Ctrl+Esc, so attribution
+remains uncertain. Win+Left arranged the window. Snipping Tool appeared
+but capture and paste were outside this test.
+
+With the dock absent the desktop declined the tap. After supervisor
+recovery the replacement dock accepted one left Win request and typing
+worked again. Both rows shut down offline with the checkpoint preserved.
+This used synthetic input on one build. Before promotion, test receiver
+loss, mixed desktop and dock versions, and dock exit between a successful
+post and receipt. A successful post alone cannot confirm keyboard focus.
 
 The retained tests cover the packet copy and classification across 4,096
 key/modifier pairs. A disposable message-only window also verified a

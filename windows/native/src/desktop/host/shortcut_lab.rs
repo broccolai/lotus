@@ -275,7 +275,8 @@ fn deliver() -> bool {
     let Some(host) = super::host() else {
         return false;
     };
-    // SAFETY: Only read shell/dock identities and post a scalar action. No waits.
+    // SAFETY: Only the current, opted-in dock may receive foreground permission.
+    // The notification belongs to the desktop process, but Search belongs to the dock.
     unsafe {
         if owner(GetShellWindow()).0 != std::process::id() {
             return false;
@@ -287,13 +288,19 @@ fn deliver() -> bool {
             return false;
         };
         let (current, thread) = owner(dock);
-        pid != 0
-            && current == pid
-            && thread != 0
-            && marked(dock, Mode::Route)
-            && !GetPropW(dock, super::READY).is_invalid()
-            && PostThreadMessageW(thread, DESKTOP_SHORTCUT, WPARAM(SEARCH), LPARAM(0))
-                .is_ok()
+        if matches!(pid, 0 | u32::MAX)
+            || current != pid
+            || thread == 0
+            || !marked(dock, Mode::Route)
+            || GetPropW(dock, super::READY).is_invalid()
+        {
+            return false;
+        }
+        if windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid).is_err() {
+            note("foreground declined");
+            return false;
+        }
+        PostThreadMessageW(thread, DESKTOP_SHORTCUT, WPARAM(SEARCH), LPARAM(0)).is_ok()
     }
 }
 
