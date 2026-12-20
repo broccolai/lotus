@@ -25,9 +25,7 @@ pub(super) struct SettingsUpdates {
 impl SettingsUpdates {
     pub(super) fn new(updates_allowed: bool) -> Self {
         Self {
-            state: if updates_allowed && lotus_windows::update::pending_sign_in() {
-                UpdateState::Scheduled(UpdateSchedule::NextSignIn)
-            } else if updates_allowed {
+            state: if updates_allowed {
                 UpdateState::Enabled
             } else {
                 UpdateState::Disabled
@@ -89,7 +87,7 @@ impl SettingsUpdates {
         {
             return Err(UpdateIssue::Unavailable);
         }
-        if self.state() == UpdateState::Scheduled(UpdateSchedule::NextSignIn) {
+        if matches!(self.state, UpdateState::Scheduled(_)) {
             return Err(UpdateIssue::AlreadyScheduled);
         }
         if self.job.is_some() || self.state != UpdateState::Enabled {
@@ -103,7 +101,8 @@ impl SettingsUpdates {
                 return Err(UpdateIssue::Unavailable);
             }
             start(
-                self.checker.start_check(env!("CARGO_PKG_VERSION"), channel),
+                self.checker
+                    .start_check(lotus_windows::update::installed_version(), channel),
                 UpdateIssue::CheckFailed,
             )?;
             self.discard_offer();
@@ -117,20 +116,16 @@ impl SettingsUpdates {
                 offer.source.session == session && offer.source.channel == channel
             })
             .ok_or(UpdateIssue::OfferExpired)?;
-        let timing = match action {
-            UpdateAction::RestartDock if can_restart(&offer.release, desktop) => {
-                InstallTiming::RestartDock
-            }
-            UpdateAction::NextSignIn => InstallTiming::NextSignIn,
-            _ => return Err(UpdateIssue::OfferExpired),
-        };
+        if !desktop.has_attached_supervisor() {
+            return Err(UpdateIssue::Unavailable);
+        }
         let release = offer.release.clone();
         let wake = self.checker.wake();
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
             .name("lotus-update-install".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(|| install(&release, timing))
+                let result = std::panic::catch_unwind(|| install(&release))
                     .unwrap_or(Err(UpdateIssue::InstallFailed));
                 let _ = sender.send(result);
                 wake();
@@ -155,7 +150,13 @@ impl SettingsUpdates {
                 Err(TryRecvError::Disconnected) => Err(UpdateIssue::InstallFailed),
             };
             self.installer = None;
-            self.state = result.map_or(UpdateState::Enabled, UpdateState::Scheduled);
+            self.state = match result {
+                Ok(
+                    plan @ (UpdateSchedule::RestartRequested
+                    | UpdateSchedule::RestartAndSignIn),
+                ) => UpdateState::Scheduled(plan),
+                _ => UpdateState::Enabled,
+            };
             if let Some((_, replies)) = window.update_target() {
                 let _ =
                     replies.try_send(Reply::Update(result.map(UpdateOutcome::Scheduled)));
@@ -182,10 +183,17 @@ impl SettingsUpdates {
         match result {
             Ok(status) => match status {
                 UpdateStatus::Available { release, .. } => {
-                    Ok(self.offer_release(job, release, desktop))
+                    if !desktop.has_attached_supervisor() {
+                        return Err(UpdateIssue::Unavailable);
+                    }
+                    Ok(self.offer_release(job, release))
                 }
                 UpdateStatus::Current { .. } | UpdateStatus::Ahead { .. } => {
-                    Ok(UpdateOutcome::Current)
+                    if lotus_windows::update::pending_sign_in() {
+                        Ok(UpdateOutcome::Scheduled(UpdateSchedule::NextSignIn))
+                    } else {
+                        Ok(UpdateOutcome::Current)
+                    }
                 }
             },
             Err(error) => {
@@ -195,54 +203,50 @@ impl SettingsUpdates {
         }
     }
 
-    fn offer_release(
-        &mut self,
-        source: UpdateJob,
-        release: Release,
-        desktop: &Session,
-    ) -> UpdateOutcome {
+    fn offer_release(&mut self, source: UpdateJob, release: Release) -> UpdateOutcome {
         let version = display_version(&release.version);
         let notes = display_notes(&release.notes);
-        let can_restart = can_restart(&release, desktop);
+        let schedule = schedule(release.timing);
         self.offer = Some(Offer { source, release });
         UpdateOutcome::Available {
             version,
             notes,
-            can_restart,
+            schedule,
         }
     }
 }
 
-fn can_restart(release: &Release, desktop: &Session) -> bool {
-    release.timing == InstallTiming::RestartDock && desktop.has_attached_supervisor()
+fn schedule(timing: InstallTiming) -> UpdateSchedule {
+    match timing {
+        InstallTiming::Settings => UpdateSchedule::Settings,
+        InstallTiming::SettingsAndSignIn => UpdateSchedule::SettingsAndSignIn,
+        InstallTiming::RestartDock => UpdateSchedule::RestartRequested,
+        InstallTiming::RestartDockAndSignIn => UpdateSchedule::RestartAndSignIn,
+        InstallTiming::NextSignIn => UpdateSchedule::NextSignIn,
+    }
 }
 
-fn install(
-    release: &Release,
-    timing: InstallTiming,
-) -> Result<UpdateSchedule, UpdateIssue> {
-    let supervisor = if timing == InstallTiming::RestartDock {
-        Some(
-            Supervisor::inherited()
-                .filter(Supervisor::is_attached)
-                .ok_or(UpdateIssue::InstallFailed)?,
-        )
-    } else {
-        None
-    };
+fn install(release: &Release) -> Result<UpdateSchedule, UpdateIssue> {
+    let supervisor = Supervisor::inherited()
+        .filter(Supervisor::active_sign_in)
+        .ok_or(UpdateIssue::InstallFailed)?;
     let staged = stage(release).map_err(|error| {
         record_error("settings.update_download", &error);
         UpdateIssue::DownloadFailed
     })?;
-    start_install(&staged, timing).map_err(|error| {
+    start_install(&staged).map_err(|error| {
         record_error("settings.update_install", &error);
         UpdateIssue::InstallFailed
     })?;
-    let Some(supervisor) = supervisor else {
-        return Ok(UpdateSchedule::NextSignIn);
-    };
+    let plan = schedule(staged.timing);
+    if !matches!(
+        plan,
+        UpdateSchedule::RestartRequested | UpdateSchedule::RestartAndSignIn
+    ) {
+        return Ok(plan);
+    }
     match supervisor.request_restart() {
-        Ok(()) => Ok(UpdateSchedule::RestartRequested),
+        Ok(()) => Ok(plan),
         Err(error) => {
             record_error("settings.update_restart", &error);
             Ok(UpdateSchedule::RestartFailed)

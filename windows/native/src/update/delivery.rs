@@ -23,6 +23,12 @@ struct Selection {
     version: String,
     restart_dock: bool,
     previous_dock: Option<String>,
+    // New fields are optional so existing receipts and the fixed bootstrap
+    // remain usable across upgrades.
+    #[serde(default)]
+    settings_for_dock: Option<String>,
+    #[serde(default)]
+    shell_pending: Option<bool>,
 }
 
 fn payload(root: &Path, version: &str) -> Result<PathBuf, Error> {
@@ -89,21 +95,80 @@ pub fn dock_payload(default: &Path) -> Result<PathBuf, Error> {
     Ok(default.to_owned())
 }
 
-pub fn pending_sign_in() -> bool {
-    registered_install_location()
-        .and_then(|root| selection(&root).ok().flatten())
-        .is_some_and(|s| s.version != env!("CARGO_PKG_VERSION"))
+fn installed_selection() -> Option<Selection> {
+    let exe = env::current_exe().ok()?;
+    let root = installed_root(&exe)?;
+    selection(&root).ok().flatten()
 }
 
-pub fn start_install(update: &StagedUpdate, timing: InstallTiming) -> Result<(), Error> {
+pub fn installed_version() -> String {
+    installed_selection()
+        .map_or_else(|| env!("CARGO_PKG_VERSION").to_owned(), |s| s.version)
+}
+
+pub fn pending_sign_in() -> bool {
+    installed_selection().is_some_and(|s| {
+        let running = env::var("LOTUS_SUPERVISOR_VERSION").ok();
+        s.pending(running.as_deref(), env!("CARGO_PKG_VERSION"))
+    })
+}
+
+impl Selection {
+    fn pending(&self, supervisor: Option<&str>, dock: &str) -> bool {
+        if supervisor == Some(self.version.as_str()) {
+            return false;
+        }
+        (self.restart_dock && self.version != dock)
+            || self.shell_pending.unwrap_or(self.version != dock)
+    }
+
+    fn for_update(
+        version: String,
+        timing: InstallTiming,
+        previous_dock: Option<String>,
+    ) -> Self {
+        let restart_dock = matches!(
+            timing,
+            InstallTiming::RestartDock | InstallTiming::RestartDockAndSignIn
+        );
+        let settings_for_dock = matches!(
+            timing,
+            InstallTiming::Settings | InstallTiming::SettingsAndSignIn
+        )
+        .then(|| env!("CARGO_PKG_VERSION").to_owned());
+        Self {
+            version,
+            restart_dock,
+            previous_dock,
+            settings_for_dock,
+            shell_pending: Some(!matches!(
+                timing,
+                InstallTiming::RestartDock | InstallTiming::Settings
+            )),
+        }
+    }
+}
+
+/// Reopen Settings from a newer release only for the exact dock it was approved for.
+/// If the staged files disappear, keep the original Settings window usable.
+pub fn settings_payload(default: &Path) -> PathBuf {
+    if let Some(root) = installed_root(default)
+        && let Ok(Some(s)) = selection(&root)
+        && s.settings_for_dock.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+        && let Ok(dir) = payload(&root, &s.version)
+    {
+        return dir.join("lotus-settings.exe");
+    }
+    default.to_owned()
+}
+
+pub fn start_install(update: &StagedUpdate) -> Result<(), Error> {
     let _lease = super::lock_update_journal()?;
     let exe = env::current_exe().map_err(Error::CurrentExecutable)?;
     let root = installed_root(&exe).ok_or(Error::InvalidInstallDirectory)?;
     if !super::is_installed()?
         || !host::Supervisor::inherited().is_some_and(|s| s.active_sign_in())
         || !host::selected_by_policy(&root.join(SHELL))
-        || (timing == InstallTiming::RestartDock && update.timing != timing)
-        || selection(&root)?.is_some_and(|s| s.version != env!("CARGO_PKG_VERSION"))
     {
         return Err(Error::UpdatesUnavailable);
     }
@@ -114,6 +179,15 @@ pub fn start_install(update: &StagedUpdate, timing: InstallTiming) -> Result<(),
             .map_err(|_| Error::InvalidSource)?
     {
         return Err(Error::InvalidSource);
+    }
+    // A manual Setup or another session may have staged a newer release
+    // between the offer and acquiring the journal lock.
+    if let Some(selected) = selection(&root)?
+        && version
+            <= semver::Version::parse(&selected.version)
+                .map_err(|_| Error::InvalidSource)?
+    {
+        return Err(Error::UpdatesUnavailable);
     }
     let installer = lotus_update::verify_staged_installer(
         &update.directory,
@@ -131,12 +205,12 @@ pub fn start_install(update: &StagedUpdate, timing: InstallTiming) -> Result<(),
     }
     publish(
         &root,
-        &Selection {
-            version: update.version.clone(),
-            restart_dock: timing == InstallTiming::RestartDock,
-            previous_dock: (!paths_equal(&exe, &root.join(DOCK)))
+        &Selection::for_update(
+            update.version.clone(),
+            update.timing,
+            (!paths_equal(&exe, &root.join(DOCK)))
                 .then(|| env!("CARGO_PKG_VERSION").to_owned()),
-        },
+        ),
     )
 }
 
@@ -166,6 +240,8 @@ pub fn stage_installed_update() -> Result<(), Error> {
             version: version.to_owned(),
             restart_dock: false,
             previous_dock: previous.map(|s| s.version),
+            settings_for_dock: None,
+            shell_pending: Some(true),
         },
     )
 }

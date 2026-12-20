@@ -115,6 +115,7 @@ const SIGN_IN: &str = "LOTUS_STANDALONE_SIGN_IN";
 pub fn attach(command: &mut std::process::Command, rehearsal: bool) {
     command
         .env(SUPERVISOR, std::process::id().to_string())
+        .env("LOTUS_SUPERVISOR_VERSION", env!("CARGO_PKG_VERSION"))
         .env_remove(SIGN_IN);
     if !rehearsal {
         command.env(SIGN_IN, "1");

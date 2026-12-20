@@ -1,4 +1,4 @@
-use iced::widget::{column, row};
+use iced::widget::column;
 use iced::{Center, Element};
 use lotus_framework_ui::controls::Button;
 use lotus_framework_ui::theme;
@@ -42,16 +42,35 @@ impl Updates {
         matches!(self, Self::Idle)
     }
 
+    const fn can_check(&self) -> bool {
+        matches!(
+            self,
+            Self::Idle
+                | Self::Failed(_)
+                | Self::Result(
+                    UpdateOutcome::Current
+                        | UpdateOutcome::Scheduled(
+                            UpdateSchedule::NextSignIn
+                                | UpdateSchedule::SettingsAndSignIn
+                                | UpdateSchedule::RestartFailed
+                        )
+                )
+        )
+    }
+
     pub(super) const fn sidebar(&self) -> (&'static str, Message) {
         let about = Message::Page(Page::About);
+        if self.can_check() {
+            return ("Check for updates", Message::CheckUpdates);
+        }
         match self {
-            Self::Idle | Self::Result(UpdateOutcome::Current) | Self::Failed(_) => {
-                ("Check for updates", Message::CheckUpdates)
-            }
             Self::Checking => ("Checking…", about),
             Self::Preparing => ("Preparing…", about),
-            Self::Result(UpdateOutcome::Scheduled(_)) => ("Update pending", about),
-            Self::Result(_) => ("View update", about),
+            Self::Result(UpdateOutcome::Scheduled(UpdateSchedule::Settings)) => {
+                ("Updated", about)
+            }
+            Self::Result(UpdateOutcome::Scheduled(_)) => ("Updating…", about),
+            _ => ("View update", about),
         }
     }
 
@@ -60,16 +79,12 @@ impl Updates {
         action: UpdateAction,
         has_changes: bool,
     ) -> Option<UpdateAction> {
-        use UpdateAction::{Check, NextSignIn, RestartDock};
+        use UpdateAction::{Check, Install};
         *self = match (action, &*self) {
-            (
-                Check,
-                Self::Idle | Self::Result(UpdateOutcome::Current) | Self::Failed(_),
-            ) => Self::Checking,
-            (
-                RestartDock | NextSignIn,
-                Self::Result(UpdateOutcome::Available { can_restart, .. }),
-            ) if !has_changes && (action == NextSignIn || *can_restart) => Self::Preparing,
+            (Check, state) if state.can_check() => Self::Checking,
+            (Install, Self::Result(UpdateOutcome::Available { .. })) if !has_changes => {
+                Self::Preparing
+            }
             _ => return None,
         };
         Some(action)
@@ -95,7 +110,7 @@ impl Updates {
             Self::Result(UpdateOutcome::Available {
                 version,
                 notes,
-                can_restart,
+                schedule,
             }) => {
                 let mut body = column![theme::body(format!("Lotus {version}"))]
                     .align_x(Center)
@@ -106,27 +121,40 @@ impl Updates {
                 if has_changes {
                     body = body.push(theme::caption("Apply or revert your changes first."));
                 } else {
-                    let later = Button::new(
-                        "Update at next sign-in",
-                        Message::Update(UpdateAction::NextSignIn),
+                    let hint = match schedule {
+                        UpdateSchedule::Settings => "Reopen Settings to see changes.",
+                        UpdateSchedule::SettingsAndSignIn => {
+                            "Settings on reopen. The rest at next sign-in."
+                        }
+                        UpdateSchedule::RestartRequested => {
+                            "The dock will briefly restart."
+                        }
+                        UpdateSchedule::RestartAndSignIn => {
+                            "Dock restarts now. The rest at next sign-in."
+                        }
+                        UpdateSchedule::NextSignIn | UpdateSchedule::RestartFailed => {
+                            "Applies at next sign-in."
+                        }
+                    };
+                    body = body.push(theme::caption(hint)).push(
+                        Button::new("Update", Message::Update(UpdateAction::Install))
+                            .primary()
+                            .view(),
                     );
-                    if *can_restart {
-                        let now = Button::new(
-                            "Update & restart dock",
-                            Message::Update(UpdateAction::RestartDock),
-                        );
-                        body =
-                            body.push(row![now.primary().view(), later.view()].spacing(8));
-                    } else {
-                        body = body.push(later.primary().view());
-                    }
                 }
                 return Some(body.into());
             }
             Self::Result(UpdateOutcome::Scheduled(schedule)) => {
                 return Some(
                     theme::caption(match schedule {
-                        UpdateSchedule::RestartRequested => "Dock restart requested.",
+                        UpdateSchedule::Settings => "Updated. Reopen Settings.",
+                        UpdateSchedule::SettingsAndSignIn => {
+                            "Reopen Settings. The rest is ready for next sign-in."
+                        }
+                        UpdateSchedule::RestartRequested => "Restarting dock…",
+                        UpdateSchedule::RestartAndSignIn => {
+                            "Restarting dock. The rest is ready for next sign-in."
+                        }
                         UpdateSchedule::NextSignIn => "Ready for next sign-in.",
                         UpdateSchedule::RestartFailed => {
                             "Dock restart failed. Ready at next sign-in."
@@ -139,7 +167,7 @@ impl Updates {
         Some(updates::section(view).map(|action| match action {
             Action::Check => Message::CheckUpdates,
 
-            // Only the explicit choices above can start an install.
+            // Only the Update button starts installation.
             Action::Download | Action::Install => Message::Sent,
         }))
     }

@@ -229,6 +229,11 @@ impl Session {
         setup: Option<SetupOptions>,
     ) -> io::Result<Self> {
         let executable = std::env::current_exe()?.with_file_name(protocol::EXECUTABLE);
+        let executable = if desktop_mode == protocol::DesktopMode::Shell {
+            lotus_windows::update::settings_payload(&executable)
+        } else {
+            executable
+        };
         let child = Command::new(executable)
             .arg(protocol::ARGUMENT)
             .args(setup.is_some().then_some(protocol::FIRST_RUN))
@@ -262,7 +267,7 @@ impl Session {
             .spawn(move || {
                 let opened = Reply::Opened {
                     settings,
-                    version: env!("CARGO_PKG_VERSION").into(),
+                    version: lotus_windows::update::installed_version(),
                     updates,
                     desktop_mode,
                     setup,

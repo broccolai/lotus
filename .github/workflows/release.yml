@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: restore Rust build cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -87,14 +88,7 @@ jobs:
           $bundle = Join-Path $env:RUNNER_TEMP "release-bundle"
           New-Item -ItemType Directory -Path $bundle | Out-Null
           Copy-Item $env:LOTUS_ARCHIVE, "$env:LOTUS_ARCHIVE.sha256", $setup, "$setup.sha256" -Destination $bundle
-          # Missing compatibility declarations always require a new sign-in.
-          $compat = "installer/dock-from/$env:LOTUS_VERSION.txt"
-          if (Test-Path -LiteralPath $compat) {
-            foreach ($from in (Get-Content -LiteralPath $compat)) {
-              if ($from -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { throw "Invalid dock source version" }
-              Set-Content -LiteralPath (Join-Path $bundle "lotus-v$env:LOTUS_VERSION-dock-from-$from.txt") -Value $from -Encoding ascii
-            }
-          }
+          ./scripts/ci/Write-UpdatePlans.ps1 -Version $env:LOTUS_VERSION -Destination $bundle
       - name: upload release bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

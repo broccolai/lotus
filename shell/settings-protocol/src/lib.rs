@@ -219,8 +219,7 @@ pub enum SupportOutcome {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum UpdateAction {
     Check,
-    RestartDock,
-    NextSignIn,
+    Install,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -233,7 +232,10 @@ pub enum UpdateState {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum UpdateSchedule {
+    Settings,
+    SettingsAndSignIn,
     RestartRequested,
+    RestartAndSignIn,
     NextSignIn,
     RestartFailed,
 }
@@ -244,7 +246,7 @@ pub enum UpdateOutcome {
     Available {
         version: String,
         notes: String,
-        can_restart: bool,
+        schedule: UpdateSchedule,
     },
     Scheduled(UpdateSchedule),
 }

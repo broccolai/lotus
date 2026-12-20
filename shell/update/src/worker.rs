@@ -44,7 +44,8 @@ impl UpdateWorker {
 
     pub fn start_check(
         &self,
-        current_version: &'static str,
+        current_version: String,
+        supervisor: Option<String>,
         channel: UpdateChannel,
         wake: impl FnOnce() + Send + 'static,
     ) -> io::Result<bool> {
@@ -62,7 +63,7 @@ impl UpdateWorker {
             .spawn(move || {
                 // Each operation owns its inputs; no partially unwound state is reused.
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    crate::check(current_version, channel)
+                    crate::check(&current_version, supervisor.as_deref(), channel)
                 }))
                 .unwrap_or(Err(UpdateError::WorkerPanicked));
                 if sender

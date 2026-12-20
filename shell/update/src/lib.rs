@@ -30,7 +30,10 @@ const STAGING_PREFIX: &str = "lotus-update-";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstallTiming {
+    Settings,
+    SettingsAndSignIn,
     RestartDock,
+    RestartDockAndSignIn,
     NextSignIn,
 }
 
@@ -92,10 +95,11 @@ pub enum UpdateError {
 
 pub fn check(
     current_version: &str,
+    supervisor: Option<&str>,
     channel: UpdateChannel,
 ) -> Result<UpdateStatus, UpdateError> {
     let current = Version::parse(current_version).map_err(UpdateError::CurrentVersion)?;
-    let (latest, release) = fetch_release(channel)?;
+    let (latest, release) = fetch_release(channel, supervisor)?;
     match compare(&current, &latest) {
         ReleaseStatus::Available => Ok(UpdateStatus::Available {
             current: current.to_string(),
@@ -196,7 +200,10 @@ fn stage_error(error: StageError) -> UpdateError {
     }
 }
 
-fn fetch_release(channel: UpdateChannel) -> Result<(Version, Release), UpdateError> {
+fn fetch_release(
+    channel: UpdateChannel,
+    supervisor: Option<&str>,
+) -> Result<(Version, Release), UpdateError> {
     let channel = match channel {
         UpdateChannel::Stable => Channel::Stable,
         UpdateChannel::Alpha => Channel::Alpha,
@@ -217,17 +224,14 @@ fn fetch_release(channel: UpdateChannel) -> Result<(Version, Release), UpdateErr
         &release.version,
         release.notes.as_deref().unwrap_or_default(),
     );
-    // Compatibility is directional. Never infer it from a version bump.
-    let marker = format!(
-        "lotus-v{}-dock-from-{}.txt",
-        release.version,
-        env!("CARGO_PKG_VERSION")
-    );
-    let timing = if release.asset(&marker).is_some() {
-        InstallTiming::RestartDock
-    } else {
-        InstallTiming::NextSignIn
-    };
+    let timing = plan(supervisor, env!("CARGO_PKG_VERSION"), |from, flags| {
+        release
+            .asset(&format!(
+                "lotus-v{}-from-{from}-{flags}.txt",
+                release.version
+            ))
+            .is_some()
+    });
     let selected = Release {
         timing,
         version: release.version.to_string(),
@@ -237,6 +241,75 @@ fn fetch_release(channel: UpdateChannel) -> Result<(Version, Release), UpdateErr
         checksum_url,
     };
     Ok((release.version, selected))
+}
+
+// One compatibility asset per source tag. Require exactly one valid combination.
+// An old/missing or ambiguous declaration never authorizes a live replacement.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Same,
+    Compatible,
+    Deferred,
+}
+
+struct Components {
+    shell: Change,
+    dock_changed: bool,
+    settings: Change,
+}
+
+fn components(has: impl Fn(&str) -> bool) -> Option<Components> {
+    use Change::{Compatible, Deferred, Same};
+    let states = [("same", Same), ("live", Compatible), ("wait", Deferred)];
+    let mut found = None;
+    for (host, shell) in states {
+        for (dock, dock_changed) in [("same", false), ("changed", true)] {
+            for (ui, settings) in states {
+                if has(&format!("{host}-{dock}-{ui}")) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(Components {
+                        shell,
+                        dock_changed,
+                        settings,
+                    });
+                }
+            }
+        }
+    }
+    found
+}
+
+// The running supervisor may predate the dock by several releases. Never
+// infer compatibility transitively or from the selected next-sign-in version.
+fn plan(
+    supervisor: Option<&str>,
+    dock: &str,
+    has: impl Fn(&str, &str) -> bool,
+) -> InstallTiming {
+    let Some(host) = supervisor.and_then(|from| components(|flags| has(from, flags)))
+    else {
+        return InstallTiming::NextSignIn;
+    };
+    let Some(current) = components(|flags| has(dock, flags)) else {
+        return InstallTiming::NextSignIn;
+    };
+    if current.dock_changed && host.shell != Change::Deferred {
+        return if host.shell == Change::Same {
+            InstallTiming::RestartDock
+        } else {
+            InstallTiming::RestartDockAndSignIn
+        };
+    }
+    if current.settings == Change::Compatible {
+        return if host.shell == Change::Same && !current.dock_changed {
+            InstallTiming::Settings
+        } else {
+            InstallTiming::SettingsAndSignIn
+        };
+    }
+    InstallTiming::NextSignIn
 }
 
 fn client(timeout: Duration) -> Client {

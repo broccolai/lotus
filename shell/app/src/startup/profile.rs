@@ -99,6 +99,10 @@ fn prepare_installed_health(
         if !lotus_windows::update::is_installed().map_err(|error| error.to_string())? {
             return Ok(None);
         }
+        // A mixed update's new dock cannot attest to a shell that hasn't run yet.
+        if lotus_windows::update::pending_sign_in() {
+            return Ok(None);
+        }
         let health = lotus_windows::update::prepare_post_install_health()
             .map_err(|error| error.to_string())?;
         if health.is_some() {

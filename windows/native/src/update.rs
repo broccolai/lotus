@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub use delivery::{
-    boot_payload, dock_payload, installed_root, pending_sign_in, stage_installed_update,
-    start_install,
+    boot_payload, dock_payload, installed_root, installed_version, pending_sign_in,
+    settings_payload, stage_installed_update, start_install,
 };
 pub use lotus_core::settings::UpdateChannel;
 use lotus_framework_storage::{JsonError, JsonFile, JsonFormat, WriteMode};
@@ -48,14 +48,19 @@ impl UpdateChecker {
     }
     pub fn start_check(
         &self,
-        current_version: &'static str,
+        current_version: String,
         channel: UpdateChannel,
     ) -> Result<bool, UpdateStartError> {
         if !self.updates_allowed {
             return Err(UpdateStartError::UpdatesUnavailable);
         }
         self.worker
-            .start_check(current_version, channel, self.wake())
+            .start_check(
+                current_version,
+                std::env::var("LOTUS_SUPERVISOR_VERSION").ok(),
+                channel,
+                self.wake(),
+            )
             .map_err(UpdateStartError::Thread)
     }
     pub fn drain(&self) -> impl Iterator<Item = UpdateResult> + '_ {
