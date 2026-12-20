@@ -54,30 +54,21 @@ fn navigation(app: &Settings, height: f32) -> Element<'static, Message> {
         .as_ref()
         .is_some_and(super::updates::Updates::highlight);
     let entry = |page| destination(page, app.page, enabled, height, update_dot);
-    let (label, action) = app.updates.as_ref().map_or(
-        ("Updates unavailable", Message::Page(Page::About)),
-        super::updates::Updates::sidebar,
-    );
-    let update = Button::new(
-        label,
-        (enabled
-            && app.updates.is_some()
-            && app
-                .session
-                .as_ref()
-                .is_some_and(|session| session.pending.is_none()))
-        .then_some(action),
-    )
-    .width(ActionWidth::Fill)
-    .height(ActionHeight::Large)
-    .view();
-    let update = if app.page == Page::About
-        && app.updates.as_ref().is_none_or(|updates| !updates.idle())
-    {
-        Space::new().height(44).into()
-    } else {
-        footer_action(update)
-    };
+    let (label, action) = app
+        .updates
+        .as_ref()
+        .map_or(("Updates unavailable", None), |updates| {
+            updates.sidebar(app.page)
+        });
+    let ready = enabled
+        && app
+            .session
+            .as_ref()
+            .is_some_and(|session| session.pending.is_none());
+    let update = Button::new(label, action.filter(|_| ready))
+        .width(ActionWidth::Fill)
+        .height(ActionHeight::Large)
+        .view();
     column![
         row![header, close].align_y(Center),
         Space::new().height(if compact {
@@ -94,7 +85,7 @@ fn navigation(app: &Settings, height: f32) -> Element<'static, Message> {
         entry(Page::Search),
         mouse_area(Space::new().height(Fill).width(Fill)).on_press(Message::Drag),
         entry(Page::About),
-        update,
+        footer_action(update),
     ]
     .spacing(if compact {
         3

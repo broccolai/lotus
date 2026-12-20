@@ -43,10 +43,6 @@ impl Updates {
         }
     }
 
-    pub(super) const fn idle(&self) -> bool {
-        matches!(self, Self::Idle)
-    }
-
     pub(super) const fn highlight(&self) -> bool {
         matches!(
             self,
@@ -61,6 +57,7 @@ impl Updates {
                 | Self::Failed(_)
                 | Self::Result(
                     UpdateOutcome::Current
+                        | UpdateOutcome::Available { .. }
                         | UpdateOutcome::Scheduled(
                             UpdateSchedule::NextSignIn
                                 | UpdateSchedule::SettingsAndSignIn
@@ -70,20 +67,21 @@ impl Updates {
         )
     }
 
-    pub(super) const fn sidebar(&self) -> (&'static str, Message) {
-        let about = Message::Page(Page::About);
-        if self.can_check() {
-            return ("Check for updates", Message::CheckUpdates);
-        }
+    pub(super) fn sidebar(&self, page: Page) -> (&'static str, Option<Message>) {
+        let about = (page != Page::About).then_some(Message::Page(Page::About));
         match self {
-            Self::Checking => ("Checking…", about),
+            Self::Result(UpdateOutcome::Available { .. }) if about.is_some() => {
+                ("View update", about)
+            }
+            Self::Failed(_) if page == Page::About => {
+                ("Try again", Some(Message::CheckUpdates))
+            }
+            _ if self.can_check() => ("Check for updates", Some(Message::CheckUpdates)),
+            Self::Checking => ("Checking…", None),
             Self::Result(UpdateOutcome::Scheduled(UpdateSchedule::Settings)) => {
                 ("Updated", about)
             }
-            Self::Preparing { .. } | Self::Result(UpdateOutcome::Scheduled(_)) => {
-                ("Updating…", about)
-            }
-            _ => ("View update", about),
+            _ => ("Updating…", about),
         }
     }
 
@@ -126,15 +124,8 @@ impl Updates {
 
     pub(super) fn details(&self, has_changes: bool) -> Option<Element<'static, Message>> {
         let panel = match self {
-            Self::Idle => return None,
-            Self::Checking => status(Icon::Refresh, "Checking…"),
-            Self::Failed(issue) => column![
-                Button::new("Try again", Message::CheckUpdates).view(),
-                theme::caption(issue_message(*issue))
-            ]
-            .align_x(Center)
-            .spacing(12)
-            .into(),
+            Self::Idle | Self::Checking => return None,
+            Self::Failed(issue) => status(Icon::Warning, issue_message(*issue)),
             Self::Result(UpdateOutcome::Current) => status(Icon::Check, "Up to date"),
             Self::Result(UpdateOutcome::Available { schedule }) => {
                 if has_changes {
