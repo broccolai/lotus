@@ -52,6 +52,12 @@ machine key below. The separate basename initialization wait is untouched.
 
 At the next planned sign-in check the reveal visually and look for
 `shell.desktop_switch` reporting `Desktop switch signalled after first frame`.
+For a versioned update, check the supervisor in the selected release as well as
+the fixed launcher before enabling delegation. The registry key always names
+the fixed launcher. Versioned supervisors through 2.0.0-pre.4 looked under
+their own release directory and could miss the signal. Leave delegation off
+on those builds. A log entry of `Windows controls desktop reveal` means Lotus
+did not find an enabled handoff for the selected launcher.
 Registry readback and timing alone cannot establish success.
 
 ## Undo

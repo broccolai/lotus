@@ -372,37 +372,32 @@ pub fn request_return() -> Result<(), NativeError> {
 
 /// Only the Windows policy itself can select sign-in mode. Never modify it here.
 pub fn selected_by_policy(executable: &Path) -> bool {
-    // Versioned service children inherit the policy identity of the fixed launcher.
-    let launcher =
-        crate::update::installed_root(executable).map(|r| r.join("lotus-shell.exe"));
-    let executable = match launcher.as_deref() {
-        Some(path) if path != executable => {
-            if !matches!(crate::update::boot_payload(path),Ok(Some(ref active)) if active==executable)
-            {
-                return false;
-            }
-            path
-        }
-        _ => executable,
-    };
-    let Ok(key) = windows_registry::CURRENT_USER
+    selected_launcher(executable).is_some()
+}
+
+// Winlogon registers the fixed launcher, even when a versioned child owns the
+// session. Only the selected payload may inherit that launcher's identity.
+fn selected_launcher(executable: &Path) -> Option<std::path::PathBuf> {
+    let launcher = crate::update::installed_root(executable).map_or_else(
+        || executable.to_owned(),
+        |root| root.join("lotus-shell.exe"),
+    );
+    if launcher != executable
+        && crate::update::boot_payload(&launcher).ok()?.as_deref() != Some(executable)
+    {
+        return None;
+    }
+    let key = windows_registry::CURRENT_USER
         .open(r"Software\Microsoft\Windows\CurrentVersion\Policies\System")
-    else {
-        return false;
-    };
-    let Ok(value) = key.get_string("Shell") else {
-        return false;
-    };
+        .ok()?;
+    let value = key.get_string("Shell").ok()?;
     let command = value.trim();
     let path = command
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
         .unwrap_or(command);
-    Path::new(path).canonicalize().is_ok_and(|configured| {
-        executable
-            .canonicalize()
-            .is_ok_and(|current| current == configured)
-    })
+    (Path::new(path).canonicalize().ok()? == launcher.canonicalize().ok()?)
+        .then_some(launcher)
 }
 
 /// Userinit normally releases Welcome itself. Only take responsibility when
@@ -413,23 +408,28 @@ pub fn finish_desktop_switch() {
     use crate::diagnostics::{record_diagnostic, record_message};
 
     const LOG: &str = "shell.desktop_switch";
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(launcher) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| selected_launcher(&exe))
+    else {
+        record_diagnostic(LOG, "No matching sign-in launcher");
         return;
     };
     let key = format!(
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\{}",
-        exe.display()
+        launcher.display()
     );
     if windows_registry::LOCAL_MACHINE
         .open(&key)
         .and_then(|entry| entry.get_u32("HandlesShellDesktopSwitchEvent"))
         .ok()
         != Some(1)
-        || !selected_by_policy(&exe)
-        || ending_session()
-        || !desktop_present()
-        || competing_desktop()
     {
+        record_diagnostic(LOG, "Windows controls desktop reveal");
+        return;
+    }
+    if ending_session() || !desktop_present() || competing_desktop() {
+        record_diagnostic(LOG, "Desktop ownership or session check failed");
         return;
     }
 
