@@ -7,9 +7,9 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::GetCurrentThreadStackLimits;
 use windows::Win32::UI::WindowsAndMessaging::{
     ARW_HIDE, DeregisterShellHookWindow, GetWindowRect, GetWindowThreadProcessId,
-    HSHELL_GETMINRECT, InSendMessage, MINIMIZEDMETRICS, RegisterShellHookWindow,
-    RegisterWindowMessageW, SPI_GETMINIMIZEDMETRICS, SPI_SETMINIMIZEDMETRICS,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    HSHELL_APPCOMMAND, HSHELL_GETMINRECT, InSendMessage, MINIMIZEDMETRICS,
+    RegisterShellHookWindow, RegisterWindowMessageW, SPI_GETMINIMIZEDMETRICS,
+    SPI_SETMINIMIZEDMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{BOOL, s, w};
 
@@ -125,6 +125,10 @@ impl Targets {
             return true;
         }
         false
+    }
+
+    pub(super) fn app_command(message: u32, w: WPARAM) -> bool {
+        w.0 == HSHELL_APPCOMMAND as usize && message != 0 && MESSAGE.get() == Some(&message)
     }
 
     pub(super) fn lifecycle(message: u32, w: WPARAM) -> bool {

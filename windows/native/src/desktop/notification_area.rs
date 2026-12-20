@@ -3,6 +3,7 @@ mod minimize;
 mod readiness;
 mod registry;
 mod taskbar;
+mod volume;
 mod wire;
 
 use std::cell::{Cell, RefCell};
@@ -62,6 +63,7 @@ fn publish_monitor(receiver: HWND, dock: HWND) {
 
 #[derive(Default)]
 struct Receiver {
+    volume: volume::Commands,
     run_registered: Cell<bool>,
     registry: RefCell<Registry>,
     buttons: RefCell<minimize::Targets>,
@@ -292,6 +294,10 @@ unsafe extern "system" fn receive(
             {
                 registry.invalidate_geometry();
             }
+        }
+        message if minimize::Targets::app_command(message, w) => {
+            let handled = receiver().is_some_and(|state| state.volume.submit(l));
+            return LRESULT(isize::from(handled));
         }
         message if minimize::Targets::lifecycle(message, w) => {
             if let Some(parent) = super::host::Supervisor::inherited() {
