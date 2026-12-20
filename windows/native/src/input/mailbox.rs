@@ -106,10 +106,6 @@ pub(super) fn subtract_depth(depth: &AtomicU32, count: usize) {
 pub(super) fn stamp_action(action: InputAction) -> InputAction {
     let captured_at = health::tick_count();
     match action {
-        InputAction::ToggleSearch { sequence, .. } => InputAction::ToggleSearch {
-            sequence,
-            captured_at,
-        },
         InputAction::AltTabBegin {
             sequence,
             direction,

@@ -4,7 +4,7 @@ use lotus_core::dock::DockItem;
 use lotus_windows::applications::activation::foreground_window;
 use lotus_windows::applications::window_tracker::WindowTracker;
 use lotus_windows::graphics::DeviceState;
-use lotus_windows::input::{InputDelivery, PendingShortcut};
+use lotus_windows::input::InputDelivery;
 use lotus_windows::window::DockWindow;
 
 use crate::ShellRuntime;
@@ -50,9 +50,7 @@ impl ShellRuntime {
 
     pub(crate) fn handle_input_actions(
         &mut self,
-        dock: &DockWindow,
         tracker: &WindowTracker,
-        items: &[DockItem],
         graphics: &mut DeviceState,
     ) -> PresentationChange {
         let Some(mut batch) = self.lifecycle.input.drain() else {
@@ -84,11 +82,6 @@ impl ShellRuntime {
                 InputDelivery::CycleSwitcher(delta) => self.switcher.cycle_by(delta),
                 InputDelivery::CommitSwitcher => self.switcher.commit(),
                 InputDelivery::DismissSwitcher => self.switcher.hide(),
-                InputDelivery::ToggleSearch(shortcut) => {
-                    changed |=
-                        self.toggle_search_from_input(shortcut, dock, items, graphics);
-                    continue;
-                }
             }
             changed = true;
         }
@@ -98,32 +91,5 @@ impl ShellRuntime {
         } else {
             PresentationChange::None
         }
-    }
-
-    fn toggle_search_from_input(
-        &mut self,
-        shortcut: PendingShortcut<'_>,
-        dock: &DockWindow,
-        items: &[DockItem],
-        graphics: &mut DeviceState,
-    ) -> bool {
-        if self.launcher_is_visible() {
-            if !shortcut.claim() {
-                return false;
-            }
-            self.hide_launcher();
-            return true;
-        }
-
-        // Opening can fail or outlive the input sequence. Claim only after it succeeds.
-        if let Err(error) = self.open_launcher(dock, items, graphics) {
-            lotus_windows::diagnostics::record_error("input.search", &error);
-            shortcut.reject();
-            return true;
-        }
-        if !shortcut.claim() {
-            self.hide_launcher();
-        }
-        true
     }
 }

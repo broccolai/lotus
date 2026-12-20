@@ -44,12 +44,7 @@ impl MessageLoop<'_, '_> {
 
     pub(super) fn handle_input_wake(&mut self) -> bool {
         self.shell
-            .handle_input_actions(
-                self.primary_dock.window(),
-                self.window_tracker,
-                self.dock_model.items(),
-                self.graphics,
-            )
+            .handle_input_actions(self.window_tracker, self.graphics)
             .requests_frame()
     }
 }

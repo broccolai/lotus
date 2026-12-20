@@ -119,26 +119,6 @@ impl ResponsivenessMetrics {
         saturating_add(&self.input_sequence_cancels, 1);
     }
 
-    pub fn record_input_win_bare_sequence(&self) {
-        saturating_add(&self.input_win_bare_sequences, 1);
-    }
-
-    pub fn record_input_win_sequence_disqualified(&self) {
-        saturating_add(&self.input_win_sequences_disqualified, 1);
-    }
-
-    pub fn record_input_start_cancel_attempt(&self) {
-        saturating_add(&self.input_start_cancel_attempts, 1);
-    }
-
-    pub fn record_input_start_cancel_success(&self) {
-        saturating_add(&self.input_start_cancel_successes, 1);
-    }
-
-    pub fn record_input_start_cancel_failure(&self) {
-        saturating_add(&self.input_start_cancel_failures, 1);
-    }
-
     pub fn record_input_delivery(&self, duration: Duration) {
         record_duration(
             duration_micros(duration),

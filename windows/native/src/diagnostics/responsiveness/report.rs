@@ -72,31 +72,6 @@ impl ResponsivenessSnapshot {
         );
         let _ = writeln!(
             output,
-            "input_win_bare_sequences={}",
-            self.input_win_bare_sequences
-        );
-        let _ = writeln!(
-            output,
-            "input_win_sequences_disqualified={}",
-            self.input_win_sequences_disqualified
-        );
-        let _ = writeln!(
-            output,
-            "input_start_cancel_attempts={}",
-            self.input_start_cancel_attempts
-        );
-        let _ = writeln!(
-            output,
-            "input_start_cancel_successes={}",
-            self.input_start_cancel_successes
-        );
-        let _ = writeln!(
-            output,
-            "input_start_cancel_failures={}",
-            self.input_start_cancel_failures
-        );
-        let _ = writeln!(
-            output,
             "input_delivery_max_us={}",
             self.input_delivery_max_us
         );

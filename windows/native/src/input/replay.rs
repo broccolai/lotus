@@ -16,7 +16,6 @@ use crate::diagnostics::responsiveness::{InputFailOpenReason, METRICS};
 use crate::window::messages::ALT_TAB_FALLBACK_REPLAY;
 
 pub(super) const LOTUS_INPUT_MARKER: usize = 0x4C4F_5455;
-const SILENT_START_CANCELLATION_KEY: u16 = 0xE8;
 
 pub(super) fn queue_alt_tab_fallback(thread_id: u32) -> bool {
     if thread_id == 0 {
@@ -160,25 +159,4 @@ fn input_from_replay_key(key: ReplayKey) -> INPUT {
             },
         },
     }
-}
-
-pub(super) fn cancel_native_start() -> bool {
-    let keys = [
-        Some(ReplayKey {
-            key: SILENT_START_CANCELLATION_KEY,
-            transition: Transition::Down,
-        }),
-        Some(ReplayKey {
-            key: SILENT_START_CANCELLATION_KEY,
-            transition: Transition::Up,
-        }),
-    ];
-    let inserted = send_keys(&keys);
-    if inserted == 2 {
-        return true;
-    }
-    if inserted == 1 {
-        let _ = send_keys(&keys[1..]);
-    }
-    false
 }

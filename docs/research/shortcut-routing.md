@@ -4,12 +4,11 @@
 
 The recurring desktop now routes bare Win requests to Lotus Search by default
 on the verified Windows build. The desktop and dock negotiate through the
-versioned `Lotus.StartRoute.v1` property. Local detection stays active on
-older desktops or when the receiver cannot be verified. A participating
-dock disables local detection and publishes its property only while Search
-and the input worker are ready. Receiver loss retires the worker so its
-replacement can negotiate again. A desktop without a participating dock
-passes the request to Windows. This requires updating both processes.
+versioned `Lotus.StartRoute.v1` property. Only Windows recognizes a bare tap. The
+dock publishes its property while Search and the input worker are ready.
+The desktop verifies its own receiver and looks up the current dock on
+each request. If either side is unavailable, Windows retains the request.
+The supervisor/dock contract changed so both upgrade at sign-in.
 
 Handling shell notification 7 alone misses
 the modern launcher route. Do not disable Window Management Events, the
@@ -114,16 +113,13 @@ before invoking a launcher delegate. On the inspected x64 build:
   The notification is sent as 342 with zero wParam and a record in lParam.
 * twinui bd4f5 passes a null HWND when registering. At 4944d-494f8
   notification 13 uses the ID at offset 10 hex and flags at 20 hex for
-  dispatch. The proposed lab match is null target, kind 13, packed value
+  dispatch. The route match is null target, kind 13, packed value
   8. Ctrl+Esc (1b0002) should pass. Never assume an ID persists across
   launches. The exact received target, delivery context and chord still
   need guest observation.
 
-The compatibility path uses the low-level input sequence to decide whether Win
-was tapped. It queues Search and sends an unused key (E8 down/up) to cancel
-Start. Two successful insertions only confirm admission to the input stream.
-During loss of readiness or a stale UI heartbeat the hook can deliberately
-pass input. Neither mechanism proves what caused a particular incident.
+The former low-level tap detector and synthetic Start cancellation were
+removed in pre.6. The input hook still handles chords and the switcher.
 
 ## Production checks
 

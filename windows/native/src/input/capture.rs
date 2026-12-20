@@ -84,7 +84,7 @@ pub(super) fn input_thread(
     let thread_id = unsafe { GetCurrentThreadId() };
     shared.worker_thread.store(thread_id, Ordering::Release);
 
-    let (config, mut tap_lease) = crate::desktop::host::start_route::configure(config);
+    let mut tap_lease = crate::desktop::host::start_route::configure(config);
     let hook = match install_hook() {
         Ok(hook) => hook,
         Err(error) => {
@@ -148,7 +148,7 @@ pub(super) fn input_thread(
                     InputReadiness::from_bits(shared.readiness.load(Ordering::Acquire));
                 if !lease.refresh(ready.search && !shared.fail_open.load(Ordering::Acquire))
                 {
-                    // Retire this sequence before negotiating with a replacement desktop.
+                    // Restart the worker if it cannot publish dock readiness.
                     break;
                 }
             }
@@ -212,17 +212,6 @@ unsafe extern "system" fn keyboard_hook(
             METRICS.record_input_hook_lotus(lotus_started.elapsed());
             SUPPRESS
         }
-        HookOutcome::PassAfterCancellingStart(shared) => {
-            METRICS.record_input_start_cancel_attempt();
-            if replay::cancel_native_start() {
-                METRICS.record_input_start_cancel_success();
-            } else {
-                METRICS.record_input_start_cancel_failure();
-                let _ = health::enter_fail_open(&shared, InputFailOpenReason::WakeFailure);
-            }
-            METRICS.record_input_hook_lotus(lotus_started.elapsed());
-            call_next(code, message, data)
-        }
     };
     METRICS.record_input_callback();
     METRICS.record_input_hook_total(total_started.elapsed());
@@ -232,7 +221,6 @@ unsafe extern "system" fn keyboard_hook(
 enum HookOutcome {
     Pass,
     Suppress,
-    PassAfterCancellingStart(Arc<Shared>),
 }
 
 unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
@@ -299,19 +287,12 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
             && key == crate::desktop::SNIP
             && pressed.windows_chord(event, true);
         let shortcut = state.standalone && (shift || pressed.windows_chord(event, false));
-        let (decision, win_disqualified) =
-            state
-                .sequence
-                .transition(event, readiness.search, readiness.switcher);
-        // Always advance the bare-Windows-key state before handling the chord.
+        let decision = state.sequence.transition(event, readiness.switcher);
         if shortcut
             && matches!(decision, HookDecision::Pass)
             && crate::desktop::post_shortcut(state.ui_thread, key, shift)
         {
             return HookOutcome::Suppress;
-        }
-        if win_disqualified {
-            METRICS.record_input_win_sequence_disqualified();
         }
         match decision {
             HookDecision::Pass => HookOutcome::Pass,
@@ -326,14 +307,6 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
             HookDecision::EffectAndPass(effect) => {
                 let _ = accept_effect(state, effect);
                 HookOutcome::Pass
-            }
-            HookDecision::EffectAndPassCancellingStart(effect) => {
-                METRICS.record_input_win_bare_sequence();
-                if accept_effect(state, effect) {
-                    HookOutcome::PassAfterCancellingStart(Arc::clone(&state.shared))
-                } else {
-                    HookOutcome::Pass
-                }
             }
         }
     })

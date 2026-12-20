@@ -50,19 +50,6 @@ impl ResponsivenessMetrics {
             input_cleanup_idle: self.input_cleanup_idle.load(Ordering::Relaxed),
             input_replay_failures: self.input_replay_failures.load(Ordering::Relaxed),
             input_sequence_cancels: self.input_sequence_cancels.load(Ordering::Relaxed),
-            input_win_bare_sequences: self.input_win_bare_sequences.load(Ordering::Relaxed),
-            input_win_sequences_disqualified: self
-                .input_win_sequences_disqualified
-                .load(Ordering::Relaxed),
-            input_start_cancel_attempts: self
-                .input_start_cancel_attempts
-                .load(Ordering::Relaxed),
-            input_start_cancel_successes: self
-                .input_start_cancel_successes
-                .load(Ordering::Relaxed),
-            input_start_cancel_failures: self
-                .input_start_cancel_failures
-                .load(Ordering::Relaxed),
             input_delivery_max_us: self.input_delivery_max_us.load(Ordering::Relaxed),
             input_delivery_histogram: load_histogram(&self.input_delivery_histogram),
             ui_messages: self.ui_messages.load(Ordering::Relaxed),

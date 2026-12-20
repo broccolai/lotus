@@ -42,10 +42,6 @@ pub struct InputConfig {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputAction {
-    ToggleSearch {
-        sequence: u64,
-        captured_at: u64,
-    },
     AltTabBegin {
         sequence: u64,
         direction: CycleDirection,

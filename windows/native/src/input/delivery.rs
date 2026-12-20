@@ -21,7 +21,6 @@ pub enum InputDelivery<'a> {
     CycleSwitcher(i32),
     CommitSwitcher,
     DismissSwitcher,
-    ToggleSearch(PendingShortcut<'a>),
 }
 
 /// A fallible presentation must succeed before it can consume the shortcut.
@@ -83,14 +82,6 @@ fn resolve(shared: &Shared, action: InputAction) -> Option<InputDelivery<'_>> {
             direction,
             prepare(shared, sequence, captured_at)?,
         )),
-        InputAction::ToggleSearch {
-            sequence,
-            captured_at,
-        } => Some(InputDelivery::ToggleSearch(prepare(
-            shared,
-            sequence,
-            captured_at,
-        )?)),
         InputAction::AltTabCyclesPending { sequence } => {
             if !claim_sequence(shared, sequence) {
                 return None;

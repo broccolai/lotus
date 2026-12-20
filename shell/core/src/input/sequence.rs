@@ -33,7 +33,6 @@ pub enum HookDecision {
     Suppress,
     Effect(SequenceEffect),
     EffectAndPass(SequenceEffect),
-    EffectAndPassCancellingStart(SequenceEffect),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -112,16 +111,6 @@ impl PressedKeys {
             .enumerate()
             .any(|(index, word)| *word & !windows_mask(index) != 0)
     }
-
-    fn any_windows_down(&self) -> bool {
-        self.is_down(key::LEFT_WINDOWS) || self.is_down(key::RIGHT_WINDOWS)
-    }
-
-    fn another_windows_key_down(&self, key: u16) -> bool {
-        [key::LEFT_WINDOWS, key::RIGHT_WINDOWS]
-            .into_iter()
-            .any(|windows_key| windows_key != key && self.is_down(windows_key))
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -133,8 +122,6 @@ enum AltTabIntent {
 pub struct InputSequence {
     config: InputConfig,
     pressed: PressedKeys,
-    win_candidate: Option<u16>,
-    win_disqualified: bool,
     alt_active: bool,
     last_alt: AltKey,
     captured: Option<u16>,
@@ -148,8 +135,6 @@ impl InputSequence {
         Self {
             config,
             pressed,
-            win_candidate: None,
-            win_disqualified: false,
             alt_active: false,
             last_alt: AltKey::Left,
             captured: None,
@@ -170,7 +155,6 @@ impl InputSequence {
 
     pub fn resync_pressed_keys(&mut self, pressed: PressedKeys) {
         self.pressed = pressed;
-        self.clear_win_candidate();
         self.captured = None;
     }
 
@@ -178,14 +162,9 @@ impl InputSequence {
         self.captured.is_some() || self.alt_active || self.pending_alt_tab_replay.is_some()
     }
 
-    pub fn transition(
-        &mut self,
-        event: KeyEvent,
-        search_ready: bool,
-        switcher_ready: bool,
-    ) -> (HookDecision, bool) {
+    pub fn transition(&mut self, event: KeyEvent, switcher_ready: bool) -> HookDecision {
         if event.self_injected {
-            return (HookDecision::Pass, false);
+            return HookDecision::Pass;
         }
         let change = self.pressed.apply(event);
         let repeated_alt_tab = self.config.custom_alt_tab
@@ -202,17 +181,14 @@ impl InputSequence {
                     Direction::Forward
                 };
                 self.record_alt_tab_cycle(direction);
-                return (
-                    HookDecision::Effect(SequenceEffect::Cycle(direction)),
-                    false,
-                );
+                return HookDecision::Effect(SequenceEffect::Cycle(direction));
             }
             if self.pressed.alt_down() || self.captured == Some(key::TAB) {
-                return (HookDecision::Suppress, false);
+                return HookDecision::Suppress;
             }
         }
         if change.was_down == change.is_down {
-            return (HookDecision::Pass, false);
+            return HookDecision::Pass;
         }
 
         self.track_alt(event);
@@ -220,12 +196,9 @@ impl InputSequence {
             && switcher_ready
             && let Some(decision) = self.alt_tab(event)
         {
-            return (decision, false);
+            return decision;
         }
-        if self.config.windows_key_search && search_ready {
-            return self.windows_key(event);
-        }
-        (HookDecision::Pass, false)
+        HookDecision::Pass
     }
 
     pub fn fail_open_cleanup(
@@ -246,7 +219,6 @@ impl InputSequence {
             })
         });
 
-        self.clear_win_candidate();
         self.alt_active = false;
         self.captured = None;
         self.pending_alt_tab_replay = None;
@@ -276,11 +248,9 @@ impl InputSequence {
         {
             self.cancel_alt_tab();
         }
-        self.clear_win_candidate();
     }
 
     pub fn invalidate(&mut self) -> u64 {
-        self.clear_win_candidate();
         self.alt_active = false;
         self.captured = None;
         self.sequence
@@ -417,54 +387,6 @@ impl InputSequence {
             };
         }
     }
-
-    fn windows_key(&mut self, event: KeyEvent) -> (HookDecision, bool) {
-        let was_disqualified = self.win_disqualified;
-        if is_windows_key(event.key) {
-            match event.transition {
-                Transition::Down if self.win_candidate.is_none() => {
-                    self.win_candidate = Some(event.key);
-                    self.win_disqualified = self.pressed.any_non_windows_down()
-                        || self.pressed.another_windows_key_down(event.key);
-                }
-                Transition::Down => self.win_disqualified = true,
-                Transition::Up
-                    if self.win_candidate == Some(event.key)
-                        && !self.win_disqualified
-                        && !self.pressed.any_windows_down() =>
-                {
-                    self.clear_win_candidate();
-                    self.sequence = self.next_sequence;
-                    self.next_sequence += 1;
-                    return (
-                        HookDecision::EffectAndPassCancellingStart(SequenceEffect::Action(
-                            InputAction::ToggleSearch {
-                                sequence: self.sequence,
-                                captured_at: 0,
-                            },
-                        )),
-                        false,
-                    );
-                }
-                Transition::Up if !self.pressed.any_windows_down() => {
-                    self.clear_win_candidate();
-                }
-                Transition::Up => {}
-            }
-        } else if event.transition == Transition::Down && self.win_candidate.is_some() {
-            self.win_disqualified = true;
-        }
-
-        (
-            HookDecision::Pass,
-            !was_disqualified && self.win_disqualified,
-        )
-    }
-
-    fn clear_win_candidate(&mut self) {
-        self.win_candidate = None;
-        self.win_disqualified = false;
-    }
 }
 
 const fn direction_delta(direction: Direction) -> i32 {
@@ -472,10 +394,6 @@ const fn direction_delta(direction: Direction) -> i32 {
         Direction::Forward => 1,
         Direction::Reverse => -1,
     }
-}
-
-const fn is_windows_key(key: u16) -> bool {
-    key == key::LEFT_WINDOWS || key == key::RIGHT_WINDOWS
 }
 
 fn windows_mask(word: usize) -> u64 {

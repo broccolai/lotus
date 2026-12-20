@@ -186,16 +186,12 @@ unsafe extern "system" fn on_wake(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 
 pub(crate) struct TapLease {
     dock: HWND,
-    receiver: HWND,
     published: bool,
 }
 
 impl TapLease {
     // Publish only while the input worker and Search presentation are ready.
     pub(crate) fn refresh(&mut self, ready: bool) -> bool {
-        if !marked(self.receiver) {
-            return false;
-        }
         if ready != self.published {
             if ready {
                 if !mark(self.dock) {
@@ -223,26 +219,16 @@ impl Drop for TapLease {
     }
 }
 
-pub(crate) fn configure(mut config: InputConfig) -> (InputConfig, Option<TapLease>) {
-    // Older desktops and recovery sessions still need local tap detection.
-    if config.windows_key_search
-        && let Some(host) = super::Supervisor::inherited()
-        && host.active_sign_in()
-        && let Some(shell) = host.owned_shell()
-        && let Some(receiver) = receiver(owner(shell).0).filter(|w| marked(*w))
-        && let Some(dock) = super::dock(std::process::id())
-    {
-        config.windows_key_search = false;
-        return (
-            config,
-            Some(TapLease {
-                dock,
-                receiver,
-                published: false,
-            }),
-        );
+// Publish the dock capability independently of desktop lifetime. A replacement
+// desktop can use it immediately once it owns the shell and verifies its receiver.
+pub(crate) fn configure(config: InputConfig) -> Option<TapLease> {
+    if !config.windows_key_search || !super::Supervisor::inherited()?.active_sign_in() {
+        return None;
     }
-    (config, None)
+    Some(TapLease {
+        dock: super::dock(std::process::id())?,
+        published: false,
+    })
 }
 
 pub fn is_search(message: &NativeMessage) -> bool {
@@ -344,7 +330,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn route_tracks_readiness_and_retires_with_the_receiver() {
+    fn route_tracks_readiness_and_retires_with_the_worker() {
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
         };
@@ -377,19 +363,14 @@ mod tests {
             })
         };
         let dock = window();
-        let receiver = window();
-        assert!(mark(receiver.0));
         let mut lease = TapLease {
             dock: dock.0,
-            receiver: receiver.0,
             published: false,
         };
         for ready in [false, true, true, false, true] {
             assert!(lease.refresh(ready));
             assert_eq!(marked(dock.0), ready);
         }
-        drop(receiver);
-        assert!(!lease.refresh(true));
         drop(lease);
         assert!(!marked(dock.0));
     }
