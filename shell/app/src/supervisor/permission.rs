@@ -423,3 +423,23 @@ pub(super) fn begin(executable: &Path) -> Result<Option<Mode>> {
     markers.remove(&[ONCE, STARTING, TRIAL, RUNNING])?;
     Ok(once.then_some(Mode::Once))
 }
+
+#[test]
+fn full_upgrade_cannot_silently_drop_native_services() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("lotus-full-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let markers = Markers {
+        _lock: File::create_new(root.join("permission.lock"))?,
+        root: root.clone(),
+    };
+    let launcher = Path::new(r"C:\Lotus\lotus-shell.exe");
+    markers.publish(launcher, DAILY)?;
+    publish_full(&markers, launcher)?;
+    markers.require_full(launcher)?;
+    markers.remove(&[NATIVE])?;
+    assert!(markers.require_full(launcher).is_err());
+    assert!(markers.matches(FULL, launcher));
+    drop(markers);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

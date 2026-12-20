@@ -377,16 +377,28 @@ pub fn selected_by_policy(executable: &Path) -> bool {
 
 // Winlogon registers the fixed launcher, even when a versioned child owns the
 // session. Only the selected payload may inherit that launcher's identity.
-fn selected_launcher(executable: &Path) -> Option<std::path::PathBuf> {
-    let launcher = crate::update::installed_root(executable).map_or_else(
+fn launcher_for(
+    executable: &Path,
+    root: Option<std::path::PathBuf>,
+    selected_payload: impl FnOnce(&Path) -> Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    let launcher = root.map_or_else(
         || executable.to_owned(),
         |root| root.join("lotus-shell.exe"),
     );
-    if launcher != executable
-        && crate::update::boot_payload(&launcher).ok()?.as_deref() != Some(executable)
+    if launcher != executable && selected_payload(&launcher).as_deref() != Some(executable)
     {
         return None;
     }
+    Some(launcher)
+}
+
+fn selected_launcher(executable: &Path) -> Option<std::path::PathBuf> {
+    let launcher = launcher_for(
+        executable,
+        crate::update::installed_root(executable),
+        |path| crate::update::boot_payload(path).ok().flatten(),
+    )?;
     let key = windows_registry::CURRENT_USER
         .open(r"Software\Microsoft\Windows\CurrentVersion\Policies\System")
         .ok()?;
@@ -529,4 +541,23 @@ pub fn close_dock(pid: u32) {
     if let Some(window) = dock(pid) {
         let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
+}
+
+#[test]
+fn welcome_follows_the_fixed_launcher_only_for_the_selected_release() {
+    let root = Path::new(r"C:\Lotus");
+    let fixed = root.join("lotus-shell.exe");
+    let active = root.join(r"releases\2.0.0\lotus-shell.exe");
+    let stale = root.join(r"releases\1.0.0\lotus-shell.exe");
+    let resolve = |exe: &Path| {
+        launcher_for(exe, Some(root.to_owned()), |launcher| {
+            assert_eq!(launcher, fixed.as_path());
+            Some(active.clone())
+        })
+    };
+
+    assert_eq!(resolve(&fixed).as_ref(), Some(&fixed));
+    assert_eq!(resolve(&active).as_ref(), Some(&fixed));
+    assert_eq!(resolve(&stale), None);
+    assert_eq!(launcher_for(&active, Some(root.to_owned()), |_| None), None);
 }

@@ -2,9 +2,31 @@
 
 Use a fresh copy of this table for each handoff. Record the source revision, build hashes, Windows build, observation time and which processes actually restarted. Keep a row for anything intentionally off or still under investigation. A successful command, a matching file and a working feature answer different questions.
 
+## Features to carry forward
+
+Review this list against the previous release. For each affected row, record
+what was checked on the candidate and what remains unverified. Carry unresolved
+items into the next handoff. Add a row when a new feature becomes part of the
+daily desktop. Name any deliberate removal in the release notes.
+
+| Area | Keep working |
+| --- | --- |
+| Sign-in and recovery | Full native services after a second sign-in, one desktop, startup apps once, Explorer recovery. Check Welcome separately if opted in, including after a versioned update. |
+| Windows features | Edge Snap and Assist including portrait halves. Win+Shift+S through pasting the image after the selector exits. |
+| Desktop | Wallpaper at reveal, icons, selection rectangle, context menu dismissal. |
+| Dock | Only visible docks reserve space. Check maximize, fullscreen, auto-hide, acrylic, horizontal reorder and popup alignment. |
+| Apps and input | Win opens Lotus search, shortcuts still work, launch once, restore, minimize and switch windows. |
+| Status | Tray menus and dismissal, badges and progress, media controls, hardware volume and mute keys. |
+| Setup and updates | First run only on new profiles, retained settings, persistent About action, correct restart timing and full service renewal after an upgrade. |
+
+The workspace gate exercises launcher selection, full sign-in requirements and
+the About action. A passing gate alone cannot verify the visible behaviors above.
+Welcome delegation is optional. Win+Z, banners and the emoji picker are outside
+this baseline. See the historical evidence below for known gaps.
+
 ## Before saying a build is staged
 
-1. Run the [workspace gate](../.scripts/verify.sh), then build the release supervisor, dock and Settings together. Record any local changes outside the source checkpoint. Keep the previous working set available.
+1. Run the [workspace gate](../scripts/ci/verify.ps1), then build the release supervisor, dock and Settings together. Record any local changes outside the source checkpoint. Keep the previous working set available.
 2. Run [read-shell-startup.ps1](../scripts/diagnostics/read-shell-startup.ps1) before and after installation. By default it compares the policy installation against target/release. Supply -BuildDirectory for a frozen build. Require three SHA-256 matches for a full deployment. A missing, redirected or unreadable path is unknown. Do not use an in-progress build.
 3. Check the requested mode and current owner separately. For recurring native use expect daily-sign-in and native-daily for the exact policy path, no pending attempt, and a healthy outcome after stabilization. Check [the ownership report](../scripts/diagnostics/observe-desktop-shell.ps1) for duplicate shells. A prior outcome can survive a session change.
 4. Check each feature's independent prerequisites below. Explicitly list anything omitted. Only refresh with permission. [update-dock.ps1](../scripts/diagnostics/update-dock.ps1) previews by default and replaces the dock and Settings together with -Apply. The supervisor is a separate next-sign-in deployment.

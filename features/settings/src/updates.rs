@@ -234,3 +234,23 @@ fn issue_message(issue: UpdateIssue) -> &'static str {
         UpdateIssue::InstallFailed => "Couldn’t prepare the update.",
     }
 }
+
+#[test]
+fn about_keeps_a_working_update_action_after_checking() {
+    let mut updates = Updates::Idle;
+    assert!(updates.action(UpdateAction::Check, false).is_some());
+    assert!(updates.sidebar(Page::About).1.is_none());
+    for result in [
+        Ok(UpdateOutcome::Current),
+        Ok(UpdateOutcome::Available {
+            schedule: UpdateSchedule::NextSignIn,
+        }),
+        Err(UpdateIssue::CheckFailed),
+    ] {
+        updates.receive(result);
+        let (label, action) = updates.sidebar(Page::About);
+        assert_ne!(label, "");
+        assert!(matches!(action, Some(Message::CheckUpdates)));
+        assert!(updates.action(UpdateAction::Check, false).is_some());
+    }
+}
