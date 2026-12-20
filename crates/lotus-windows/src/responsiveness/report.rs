@@ -171,21 +171,9 @@ impl ResponsivenessSnapshot {
         let _ = writeln!(output, "ui_message_stalls={}", self.ui_message_stalls);
         let _ = writeln!(output, "ui_message_max_us={}", self.ui_message_max_us);
         write_histogram(output, "ui_message_histogram", &self.ui_message_histogram);
-        for phase in [
-            UiMessagePhase::Tracker,
-            UiMessagePhase::Dispatch,
-            UiMessagePhase::WindowDrain,
-            UiMessagePhase::SettingsDrain,
-            UiMessagePhase::SwitcherDrain,
-            UiMessagePhase::MonitorDrain,
-            UiMessagePhase::Wake,
-            UiMessagePhase::MonitorSync,
-            UiMessagePhase::Frame,
-            UiMessagePhase::Integration,
-            UiMessagePhase::GraphicsRecovery,
-            UiMessagePhase::Persistence,
-            UiMessagePhase::Asset,
-        ] {
+        // The on-disk slow-event log stores numeric phase IDs.
+        for phase in UiMessagePhase::ALL {
+            let _ = writeln!(output, "ui_phase_id_{}={}", phase.index(), phase.name());
             let index = phase.index();
             let _ = writeln!(
                 output,
@@ -221,7 +209,7 @@ impl ResponsivenessSnapshot {
                 event.category,
                 event.total_us,
                 event.accounted_us,
-                event.slowest_phase,
+                event.slowest_phase.name(),
                 event.slowest_phase_us,
                 event.window_count,
                 event.monitor_replica_count,

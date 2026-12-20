@@ -2,6 +2,7 @@ use std::cell::Cell;
 
 use lotus_dock::auto_hide::Reveal;
 use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use super::SignedPoint;
@@ -84,6 +85,30 @@ impl DockSurface {
         } else {
             WindowLayer::Topmost
         }
+    }
+
+    pub fn handle(&self) -> WindowHandle {
+        self.window.handle()
+    }
+
+    pub fn client_to_screen(&self, point: SignedPoint) -> Result<SignedPoint, NativeError> {
+        let mut native = POINT {
+            x: point.x,
+            y: point.y,
+        };
+        unsafe { ClientToScreen(self.window.hwnd(), &raw mut native) }.ok()?;
+        Ok(SignedPoint {
+            x: native.x,
+            y: native.y,
+        })
+    }
+
+    pub fn drag_threshold(&self) -> (u32, u32) {
+        crate::platform::windows::interaction::drag_threshold(self.window.hwnd())
+    }
+
+    pub fn can_animate(&self) -> bool {
+        self.window.is_visible() && !self.occluded()
     }
 
     pub fn occluded(&self) -> bool {

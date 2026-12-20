@@ -1,3 +1,4 @@
+use lotus_core::session::SessionProfile;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::interaction::NativeMessage;
 use lotus_windows::system_lifecycle::{
@@ -6,10 +7,10 @@ use lotus_windows::system_lifecycle::{
 use lotus_windows::window::DockWindow;
 use lotus_windows::window_tracker::WindowTracker;
 
-use super::modules::ModuleHost;
+use super::DockRuntime;
+use super::modules::ShellRuntime;
 use super::primary_dock::PrimaryDock;
 use super::runtime::apply_fullscreen_visibility;
-use super::{DockRuntime, Session};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum IntegrationRecoverySource {
@@ -47,19 +48,19 @@ pub(super) struct IntegrationRecoveryContext<'a> {
     pub(super) graphics: &'a mut DeviceState,
     pub(super) window_tracker: &'a mut WindowTracker,
     pub(super) dock_model: &'a mut DockRuntime,
-    pub(super) auxiliary: &'a mut ModuleHost,
+    pub(super) shell: &'a mut ShellRuntime,
 }
 
 impl IntegrationRecovery {
     pub(super) fn new(
         work_areas: Option<lotus_windows::desktop::WorkAreas>,
         dock: &DockWindow,
-        session: Session,
+        profile: SessionProfile,
     ) -> Self {
         Self {
             work_areas,
             lifecycle: SystemLifecycleObserver::register(dock.handle()),
-            shell_effects_allowed: session.integrates_shell(),
+            shell_effects_allowed: profile.integrates_shell(),
         }
     }
 
@@ -74,15 +75,11 @@ impl IntegrationRecovery {
     pub(super) fn recovery_source(
         &self,
         message: &NativeMessage,
-        dock: &DockWindow,
     ) -> Option<IntegrationRecoverySource> {
         if !self.shell_effects_allowed {
             return None;
         }
-        if message.target_window() != Some(dock.handle()) {
-            return None;
-        }
-        let event = self.lifecycle.classify(message.id(), message.parameter())?;
+        let event = self.lifecycle.classify(message)?;
         lotus_windows::diagnostics::record_diagnostic(
             "system_lifecycle.event",
             event.diagnostic_name(),
@@ -104,13 +101,13 @@ impl IntegrationRecovery {
     pub(super) fn diagnostic_snapshot(
         &self,
         graphics: &DeviceState,
-        auxiliary: &ModuleHost,
+        shell: &ShellRuntime,
     ) -> String {
         let lifecycle = match self.lifecycle.health() {
             SystemLifecycleHealth::Healthy => "healthy",
             SystemLifecycleHealth::Degraded => "degraded",
         };
-        let input = if auxiliary.input_healthy() {
+        let input = if shell.input_healthy() {
             "healthy"
         } else {
             "degraded"
@@ -119,9 +116,9 @@ impl IntegrationRecovery {
             "lifecycle={}\ngraphics={:?}\nmonitors={:?}\nmonitor_replicas={}\nmonitor_topology_generation={}\ninput={}",
             lifecycle,
             graphics.health(),
-            auxiliary.monitor_integration_health(),
-            auxiliary.monitor_replica_count(),
-            auxiliary.monitor_topology_generation(),
+            shell.monitor_integration_health(),
+            shell.monitor_replica_count(),
+            shell.monitor_topology_generation(),
             input,
         )
     }
@@ -143,7 +140,7 @@ impl IntegrationRecovery {
         if let Err(error) = context
             .primary_dock
             .window()
-            .refresh_placement(context.dock_model.settings())
+            .refresh_placement(context.shell.preferences())
         {
             degraded = true;
             lotus_windows::diagnostics::record_error(
@@ -152,7 +149,7 @@ impl IntegrationRecovery {
             );
         }
         if let Some(areas) = self.work_areas.as_mut() {
-            areas.sync(context.dock_model.settings(), context.primary_dock.window());
+            areas.sync(context.shell.preferences(), context.primary_dock.window());
         }
         if context.graphics.poll() || context.graphics.lost().is_some() {
             if let Some(loss) = context.graphics.lost() {
@@ -165,7 +162,7 @@ impl IntegrationRecovery {
         }
 
         context.window_tracker.refresh_fullscreen();
-        if let Err(error) = context.auxiliary.refresh_placement(
+        if let Err(error) = context.shell.refresh_placement(
             context.primary_dock.window(),
             context.dock_model,
             context.graphics,
@@ -177,7 +174,7 @@ impl IntegrationRecovery {
                 &error,
             );
         }
-        if let Err(error) = context.auxiliary.sync_monitor_docks(
+        if let Err(error) = context.shell.sync_monitor_docks(
             context.primary_dock.window(),
             context.dock_model,
             context.graphics,
@@ -192,9 +189,9 @@ impl IntegrationRecovery {
         }
         if let Err(error) = apply_fullscreen_visibility(
             context.primary_dock,
-            context.window_tracker,
             context.dock_model,
-            context.auxiliary,
+            context.window_tracker,
+            context.shell,
         ) {
             degraded = true;
             lotus_windows::diagnostics::record_error(
@@ -204,7 +201,7 @@ impl IntegrationRecovery {
         }
 
         context.primary_dock.invalidate();
-        context.auxiliary.invalidate_surfaces();
+        context.shell.invalidate_surfaces();
         self.record_recovery_outcome(source, context, degraded)
     }
 
@@ -221,7 +218,7 @@ impl IntegrationRecovery {
                 "degraded"
             }
         };
-        let input_health = if context.auxiliary.input_healthy() {
+        let input_health = if context.shell.input_healthy() {
             "healthy"
         } else {
             degraded = true;
@@ -238,9 +235,9 @@ impl IntegrationRecovery {
                 source.diagnostic_name(),
                 lifecycle_health,
                 context.graphics.health(),
-                context.auxiliary.monitor_integration_health(),
-                context.auxiliary.monitor_replica_count(),
-                context.auxiliary.monitor_topology_generation(),
+                context.shell.monitor_integration_health(),
+                context.shell.monitor_replica_count(),
+                context.shell.monitor_topology_generation(),
                 input_health,
             ),
         );

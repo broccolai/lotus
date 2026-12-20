@@ -1,17 +1,18 @@
 //! Choose the desktop provider once. Search, Settings and dock actions derive
 //! their behavior from the same live services.
+use lotus_core::session::SessionProfile;
 use lotus_search::command::CommandSet;
 use lotus_settings_protocol::DesktopMode;
 use lotus_windows::WindowHandle;
 use lotus_windows::desktop::{NotificationArea, ShowDesktop};
 use lotus_windows::graphics::DeviceState;
 
-use super::ModuleHost;
+use super::ShellRuntime;
+use crate::app::AppError;
 use crate::app::system_actions::{
     SystemAction, SystemActionOutcome, execute_system_action,
 };
 use crate::app::visuals::SystemStatusKind;
-use crate::app::{AppError, Session};
 
 pub(super) enum DesktopServices {
     Preview,
@@ -22,26 +23,19 @@ pub(super) enum DesktopServices {
 }
 
 impl DesktopServices {
-    pub(super) fn create(session: Session) -> Result<Self, AppError> {
-        match session {
-            Session::Preview => Ok(Self::Preview),
-            Session::Shell => {
-                // A shell may have appeared after the initial startup guard.
-                if lotus_windows::desktop::dock_blocked() {
-                    return Err(AppError::DesktopAlreadyRunning);
-                }
-                Ok(Self::Shell {
-                    show_desktop: ShowDesktop::default(),
-                    tray: NotificationArea::create()?,
-                })
+    pub(super) fn create(profile: SessionProfile) -> Result<Self, AppError> {
+        if profile.integrates_shell() {
+            // A shell may have appeared after the initial startup guard.
+            if lotus_windows::desktop::dock_blocked() {
+                return Err(AppError::DesktopAlreadyRunning);
             }
+            Ok(Self::Shell {
+                show_desktop: ShowDesktop::default(),
+                tray: NotificationArea::create()?,
+            })
+        } else {
+            Ok(Self::Preview)
         }
-    }
-
-    fn native_flyouts(&self) -> bool {
-        matches!(self, Self::Shell { .. })
-            && lotus_windows::desktop::host::Supervisor::inherited()
-                .is_some_and(|host| host.has_native_flyouts())
     }
 
     pub(super) const fn tray(&self) -> Option<&NotificationArea> {
@@ -66,7 +60,7 @@ impl DesktopServices {
     }
 }
 
-impl ModuleHost {
+impl ShellRuntime {
     pub(in crate::app) fn sync_task_activity(
         &mut self,
         dock: &mut crate::app::dock::DockRuntime,
@@ -102,10 +96,10 @@ impl ModuleHost {
                 }
                 return Ok(SystemActionOutcome::default());
             }
-            SystemStatusKind::Volume if self.desktop.native_flyouts() => {
+            SystemStatusKind::Volume if self.session.native_flyouts() => {
                 SystemAction::OpenQuickSettings
             }
-            SystemStatusKind::Network if self.desktop.native_flyouts() => {
+            SystemStatusKind::Network if self.session.native_flyouts() => {
                 SystemAction::OpenAvailableNetworks
             }
             SystemStatusKind::Volume => SystemAction::OpenVolumeMixer,

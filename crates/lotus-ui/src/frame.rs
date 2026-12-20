@@ -76,24 +76,32 @@ impl<T> ScheduledSurface<T> {
 }
 
 pub struct FramePass {
+    sampled_at: std::time::Instant,
     trigger: FrameTrigger,
     animation_active: bool,
+    retry_pending: bool,
 }
 
 impl FramePass {
     pub fn new(trigger: FrameTrigger) -> Self {
         Self {
+            sampled_at: std::time::Instant::now(),
             trigger,
             animation_active: false,
+            retry_pending: false,
         }
+    }
+
+    pub fn sampled_at(&self) -> std::time::Instant {
+        self.sampled_at
     }
 
     pub fn animation_active(&self) -> bool {
         self.animation_active
     }
 
-    pub fn request_next_frame(&mut self) {
-        self.animation_active = true;
+    pub fn retry_pending(&self) -> bool {
+        self.retry_pending
     }
 
     pub fn render<T, E, F>(
@@ -121,6 +129,7 @@ impl FramePass {
                 self.animation_active |= continues_animation;
             }
             FrameOutcome::Retry => {
+                self.retry_pending = true;
                 surface.dirty = true;
                 self.animation_active = true;
             }

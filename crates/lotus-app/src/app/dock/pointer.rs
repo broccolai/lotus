@@ -1,13 +1,134 @@
 use std::time::Instant;
 
-use lotus_dock::interaction::{DockInteraction, DockInteractionOutcome};
+use lotus_dock::interaction::{
+    DockInteraction, DockInteractionIntent, DockInteractionOutcome, DockMove,
+};
 use lotus_windows::WindowHandle;
 use lotus_windows::responsiveness::{LayoutOperation, METRICS};
 use lotus_windows::window::{
-    DockContextRequest, PointerEvent, PopupAlignment, SignedPoint,
+    DockContextRequest, DockEvent, DockSurface, PointerEvent, PopupAlignment, SignedPoint,
 };
 
 use crate::app::visuals::{DockAnchor, DockHitTarget, DockScene};
+
+#[derive(Clone, Copy)]
+pub(in crate::app) struct DockAction {
+    pub(in crate::app) revision: u64,
+    pub(in crate::app) owner: WindowHandle,
+    pub(in crate::app) kind: Action,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::app) enum Action {
+    HideContextMenu,
+    HideLauncher,
+    Reorder(DockMove, SignedPoint),
+    Activate(DockHitTarget, Option<SignedPoint>),
+    Context {
+        target: DockHitTarget,
+        anchor: SignedPoint,
+        alignment: PopupAlignment,
+        shift_held: bool,
+    },
+}
+
+pub(in crate::app) enum DockSource {
+    Primary,
+    Replica,
+}
+
+impl DockSource {
+    // Hit testing and popup placement must both use the originating scene.
+    pub(in crate::app) fn resolve(
+        self,
+        event: DockEvent,
+        scene: &mut DockScene,
+        interaction: &mut DockInteraction,
+        surface: &DockSurface,
+        revision: u64,
+    ) -> (bool, Option<DockAction>) {
+        let (hit, popup) = match self {
+            Self::Primary => (LayoutOperation::DockHitTest, LayoutOperation::DockPopup),
+            Self::Replica => (
+                LayoutOperation::MonitorHitTest,
+                LayoutOperation::MonitorPopup,
+            ),
+        };
+        let owner = surface.handle();
+        let action = |kind| {
+            Some(DockAction {
+                revision,
+                owner,
+                kind,
+            })
+        };
+        match event {
+            DockEvent::ContextMenuRequested(request) => {
+                let DockContextRequest::Pointer {
+                    screen,
+                    client,
+                    shift_held,
+                } = request
+                else {
+                    return (false, None);
+                };
+                let Some((target, anchor, alignment)) =
+                    popup_target_anchor(scene, owner, screen, client, popup)
+                else {
+                    return (false, None);
+                };
+                (
+                    interaction.cancel(scene),
+                    action(Action::Context {
+                        target,
+                        anchor,
+                        alignment,
+                        shift_held,
+                    }),
+                )
+            }
+            DockEvent::Pointer(pointer) => {
+                let outcome = dock_event(scene, interaction, pointer, hit);
+                let kind = match pointer {
+                    PointerEvent::LeftButtonPressed { .. } => Action::HideContextMenu,
+                    PointerEvent::LeftButtonReleased { x, y } => release_action(
+                        outcome.intent.as_ref(),
+                        SignedPoint { x, y },
+                        scene,
+                        surface,
+                        popup,
+                    ),
+                    _ => return (outcome.changed, None),
+                };
+                (outcome.changed, action(kind))
+            }
+            _ => (false, None),
+        }
+    }
+}
+
+fn release_action(
+    intent: Option<&DockInteractionIntent>,
+    client: SignedPoint,
+    scene: &DockScene,
+    surface: &DockSurface,
+    operation: LayoutOperation,
+) -> Action {
+    match intent {
+        Some(DockInteractionIntent::Reorder(movement)) => {
+            Action::Reorder(*movement, client)
+        }
+        Some(DockInteractionIntent::Activate(target @ DockHitTarget::Item(_))) => {
+            let anchor = surface.client_to_screen(client).ok().and_then(|screen| {
+                popup_target_anchor(scene, surface.handle(), screen, client, operation)
+                    .map(|(_, anchor, _)| anchor)
+            });
+            Action::Activate(*target, anchor)
+        }
+        Some(DockInteractionIntent::Activate(target)) => Action::Activate(*target, None),
+        None => Action::HideLauncher,
+    }
+}
 
 pub(in crate::app) fn hit_test(
     scene: &DockScene,
@@ -22,7 +143,7 @@ pub(in crate::app) fn hit_test(
     target
 }
 
-pub(in crate::app) fn dock_event(
+fn dock_event(
     scene: &mut DockScene,
     interaction: &mut DockInteraction,
     event: PointerEvent,
@@ -83,15 +204,13 @@ pub(in crate::app) fn button_event(
     }
 }
 
-pub(in crate::app) fn popup_target_anchor(
+fn popup_target_anchor(
     scene: &DockScene,
     owner: WindowHandle,
-    request: DockContextRequest,
+    screen: SignedPoint,
+    client: SignedPoint,
     operation: LayoutOperation,
 ) -> Option<(DockHitTarget, SignedPoint, PopupAlignment)> {
-    let DockContextRequest::Pointer { screen, client, .. } = request else {
-        return None;
-    };
     let started = Instant::now();
     let hit =
         scene.popup_target(u32::try_from(client.x).ok()?, u32::try_from(client.y).ok()?);

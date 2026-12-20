@@ -2,17 +2,21 @@ mod assets;
 mod events;
 mod surface;
 
+use std::rc::Rc;
+
 use assets::LauncherAssets;
 use lotus_core::search::ApplicationEntry;
-use lotus_core::settings::DockSettings;
+use lotus_core::settings::{DockSettings, SettingsChanges};
 use lotus_search::command::CommandId;
-use lotus_search::controller::{SearchController, SearchPresentation};
+use lotus_search::controller::{
+    SearchController, SearchMode, SearchPresentation, SearchSubmission,
+};
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::FramePass;
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_ui::theme::Theme;
 use lotus_windows::clock::local_time;
-use lotus_windows::graphics::{DeviceState, GraphicsDevice};
+use lotus_windows::graphics::{DeviceRecovery, DeviceState};
 use lotus_windows::icon_hydrator::{HydratedLauncherIcon, LauncherIconClient};
 use lotus_windows::window::{
     DockWindow, SearchEvent, SearchPlacement, SearchWindow, SignedPoint,
@@ -37,26 +41,20 @@ pub(super) struct LauncherRuntime {
     available_size: Option<NonZeroPhysicalSize>,
     presentation: SearchPresentation,
     theme: Theme,
-    settings: DockSettings,
-}
-
-pub(super) enum LauncherSubmission {
-    Command(CommandId),
-    Calculation(String),
-    Application(ApplicationEntry),
+    settings: Rc<DockSettings>,
 }
 
 pub(super) enum LauncherEventOutcome {
     None,
     PasteRequested,
-    Submission(LauncherSubmission),
+    Submission(SearchSubmission),
     OpenFileLocation { anchor: SignedPoint, path: String },
 }
 
 impl LauncherRuntime {
     pub(super) fn new(
         window: SearchWindow,
-        settings: DockSettings,
+        settings: Rc<DockSettings>,
         theme: &Theme,
         usage: lotus_core::search::SearchUsage,
         usage_store: SearchUsageStore,
@@ -94,7 +92,7 @@ impl LauncherRuntime {
         catalog: LauncherCatalog<'_>,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        if !self.surface.has_graphics_surface() && graphics.ready().is_none() {
+        if graphics.ready().is_none() {
             return Err(AppError::GraphicsUnavailable);
         }
 
@@ -149,7 +147,7 @@ impl LauncherRuntime {
             return Ok(false);
         }
 
-        if !self.is_visible() {
+        if !self.is_visible() || self.controller.mode() != SearchMode::Applications {
             return Ok(false);
         }
 
@@ -173,6 +171,9 @@ impl LauncherRuntime {
     }
 
     pub(super) fn hide(&mut self) {
+        if let Some(scene) = &mut self.scene {
+            scene.press_result(None);
+        }
         self.presentation.finish();
         self.surface.hide();
     }
@@ -227,6 +228,8 @@ impl LauncherRuntime {
         let _ = scene.set_presentation_progress(self.presentation.progress());
         self.assets
             .bind(&mut scene, self.controller.results(), &self.settings);
+        // Old row coordinates must not carry over to a replacement result list.
+        self.surface.discard_result_pointer();
         self.scene = Some(scene);
         Ok(())
     }
@@ -238,7 +241,7 @@ impl LauncherRuntime {
                 DockIcon::Embedded(EmbeddedIcon::FluentCalculator),
             )];
         }
-        if self.controller.is_command_mode() {
+        if self.controller.mode() == SearchMode::Commands {
             return self
                 .controller
                 .commands()
@@ -276,7 +279,7 @@ impl LauncherRuntime {
 
     pub(super) fn recover_surface(
         &mut self,
-        device: &GraphicsDevice,
+        device: &DeviceRecovery<'_>,
     ) -> Result<(), AppError> {
         self.surface.recover(device)
     }
@@ -324,11 +327,7 @@ impl LauncherRuntime {
         self.surface.discard();
     }
 
-    pub(super) fn render_frame(
-        &mut self,
-        pass: &mut FramePass,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
+    pub(super) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
         if !self.is_visible()
             && (!self.surface.has_graphics_surface() || self.surface.presentation_ready())
         {
@@ -338,7 +337,7 @@ impl LauncherRuntime {
         let Some(scene) = self.scene.as_ref() else {
             return Ok(());
         };
-        self.surface.render_frame(pass, graphics, scene)
+        self.surface.render_frame(pass, scene)
     }
 
     pub(super) fn drain_events_up_to(
@@ -354,14 +353,19 @@ impl LauncherRuntime {
 
     pub(super) fn apply_settings(
         &mut self,
-        settings: &DockSettings,
+        settings: &Rc<DockSettings>,
+        changes: SettingsChanges,
         dock: &DockWindow,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        self.surface.use_material(settings);
-        self.settings = settings.clone();
-        self.assets.reset();
-        self.theme = theme_for(settings);
+        self.settings = Rc::clone(settings);
+        if changes.appearance {
+            self.surface.use_material(settings);
+            self.theme = theme_for(settings);
+        }
+        if changes.icons {
+            self.assets.reset();
+        }
         if self.is_visible() {
             self.refresh_results(dock, graphics)?;
         }

@@ -83,6 +83,29 @@ impl EventQueue {
         self.0.borrow_mut().clear();
     }
 
+    pub(super) fn discard_dock_input(&self) -> bool {
+        let mut queue = self.0.borrow_mut();
+        let events = DockEvent::events(&mut queue);
+        let previous = events.len();
+        events.retain(|event| {
+            !matches!(
+                event,
+                DockEvent::Pointer(_) | DockEvent::ContextMenuRequested(_)
+            )
+        });
+        previous != events.len()
+    }
+
+    pub(super) fn clear_search_pointer(&self) {
+        let mut queue = self.0.borrow_mut();
+        SearchEvent::events(&mut queue).retain(|event| {
+            !matches!(
+                event,
+                SearchEvent::Pointer(_) | SearchEvent::ContextMenuRequested(_)
+            )
+        });
+    }
+
     /// Scene cycling changes pointer targets without changing native geometry.
     pub(super) fn clear_switcher_input(&self) {
         let mut queue = self.0.borrow_mut();
@@ -163,10 +186,6 @@ impl QueuedEvent for DockEvent {
                 Self::Pointer(PointerEvent::Moved { .. })
             ) | (Self::Resized { .. }, Self::Resized { .. })
                 | (Self::DpiChanged { .. }, Self::DpiChanged { .. })
-                | (
-                    Self::PlacementRefreshRequested,
-                    Self::PlacementRefreshRequested
-                )
                 | (Self::StatusRefreshRequested, Self::StatusRefreshRequested)
                 | (Self::RenderRequested, Self::RenderRequested)
         )
@@ -205,8 +224,10 @@ impl QueuedEvent for SearchEvent {
     fn supersedes(self, previous: Self) -> bool {
         matches!(
             (previous, self),
-            (Self::PointerMoved { .. }, Self::PointerMoved { .. })
-                | (Self::Resized { .. }, Self::Resized { .. })
+            (
+                Self::Pointer(PointerEvent::Moved { .. }),
+                Self::Pointer(PointerEvent::Moved { .. })
+            ) | (Self::Resized { .. }, Self::Resized { .. })
                 | (Self::DpiChanged { .. }, Self::DpiChanged { .. })
                 | (Self::ClockRefreshRequested, Self::ClockRefreshRequested)
                 | (Self::FocusRefreshRequested, Self::FocusRefreshRequested)

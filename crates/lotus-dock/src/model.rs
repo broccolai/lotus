@@ -3,29 +3,8 @@ use lotus_core::application::{
     WindowApplicationAssignments,
 };
 use lotus_core::dock::DockItem;
-use lotus_core::settings::{DockSettings, PinnedApp};
+use lotus_core::settings::{DockSettings, PinnedApp, PreparedSettings};
 use lotus_core::window::WindowInfo;
-
-pub fn project_snapshot(
-    settings: &DockSettings,
-    windows: &[WindowInfo],
-    assignments: &WindowApplicationAssignments,
-    applications: &[RegisteredApplication],
-    pinned_applications: &[PinnedApplicationAssignment],
-) -> Vec<DockItem> {
-    lotus_core::dock::project_dock(
-        windows,
-        lotus_core::dock::DockProjection {
-            pinned_apps: &settings.pinned_apps,
-            hidden_executables: &settings.hidden_executables,
-            item_order: &settings.item_order,
-            show_unpinned_running_apps: settings.show_unpinned_running_apps,
-            assignments,
-            applications,
-            pinned_applications,
-        },
-    )
-}
 
 pub fn source_index_for_identity(items: &[DockItem], identity: &str) -> Option<usize> {
     items
@@ -33,40 +12,11 @@ pub fn source_index_for_identity(items: &[DockItem], identity: &str) -> Option<u
         .position(|item| item.id.eq_ignore_ascii_case(identity))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SettingsImpact {
-    pub changed: bool,
-}
-
-impl SettingsImpact {
-    pub fn between(previous: &DockSettings, current: &DockSettings) -> Self {
-        Self {
-            changed: previous != current,
-        }
-    }
-}
-
+#[derive(Default)]
 pub struct DockModel {
-    settings: DockSettings,
-    pending_reorder: Option<DockSettings>,
+    // Tracker refreshes use the preview until the shell publishes or rejects the write.
+    pending_order: Option<Vec<String>>,
     items: Vec<DockItem>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct DockSettingsChange {
-    settings: DockSettings,
-    items: Vec<DockItem>,
-    impact: SettingsImpact,
-}
-
-impl DockSettingsChange {
-    pub const fn impact(&self) -> SettingsImpact {
-        self.impact
-    }
-
-    pub const fn settings(&self) -> &DockSettings {
-        &self.settings
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,13 +28,13 @@ pub struct DockReorderRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockReorder {
-    settings: DockSettings,
+    order: Vec<String>,
     items: Vec<DockItem>,
 }
 
 impl DockReorder {
-    pub const fn settings(&self) -> &DockSettings {
-        &self.settings
+    pub fn order(&self) -> &[String] {
+        &self.order
     }
 }
 
@@ -98,16 +48,29 @@ pub struct PinMetadata {
 }
 
 impl DockModel {
-    pub const fn new(settings: DockSettings, items: Vec<DockItem>) -> Self {
-        Self {
-            settings,
-            items,
-            pending_reorder: None,
-        }
-    }
-
-    pub const fn settings(&self) -> &DockSettings {
-        &self.settings
+    pub fn project_snapshot(
+        &self,
+        settings: &DockSettings,
+        windows: &[WindowInfo],
+        assignments: &WindowApplicationAssignments,
+        applications: &[RegisteredApplication],
+        pinned_applications: &[PinnedApplicationAssignment],
+    ) -> Vec<DockItem> {
+        lotus_core::dock::project_dock(
+            windows,
+            lotus_core::dock::DockProjection {
+                pinned_apps: &settings.pinned_apps,
+                hidden_executables: &settings.hidden_executables,
+                item_order: self
+                    .pending_order
+                    .as_deref()
+                    .unwrap_or(&settings.item_order),
+                show_unpinned_running_apps: settings.show_unpinned_running_apps,
+                assignments,
+                applications,
+                pinned_applications,
+            },
+        )
     }
 
     pub fn items(&self) -> &[DockItem] {
@@ -118,31 +81,11 @@ impl DockModel {
         self.items = items;
     }
 
-    pub fn prepare_settings(
+    pub fn prepare_reorder(
         &self,
-        next: DockSettings,
-        items: Vec<DockItem>,
-    ) -> Option<DockSettingsChange> {
-        let next = next.normalized();
-        if self.settings == next {
-            return None;
-        }
-
-        let previous = self.settings.clone();
-        Some(DockSettingsChange {
-            impact: SettingsImpact::between(&previous, &next),
-            settings: next,
-            items,
-        })
-    }
-
-    pub fn commit_settings(&mut self, change: DockSettingsChange) -> SettingsImpact {
-        self.settings = change.settings;
-        self.items = change.items;
-        change.impact
-    }
-
-    pub fn prepare_reorder(&self, request: &DockReorderRequest) -> Option<DockReorder> {
+        order: &[String],
+        request: &DockReorderRequest,
+    ) -> Option<DockReorder> {
         let source_index = source_index_for_identity(&self.items, &request.source_id)?;
         let target_index = source_index_for_identity(&self.items, &request.target_id)?;
         let destination = lotus_core::reorder::destination_index(
@@ -158,16 +101,10 @@ impl DockModel {
         let mut reordered = self.items.clone();
         let moved = reordered.remove(source_index);
         reordered.insert(destination, moved);
-        let mut settings = self.settings.clone();
         let source_id = &self.items[source_index].id;
         let target_id = &self.items[target_index].id;
-        let mut full_order =
-            Vec::with_capacity(settings.item_order.len() + self.items.len());
-        for id in settings
-            .item_order
-            .iter()
-            .chain(self.items.iter().map(|item| &item.id))
-        {
+        let mut full_order = Vec::with_capacity(order.len() + self.items.len());
+        for id in order.iter().chain(self.items.iter().map(|item| &item.id)) {
             if !full_order
                 .iter()
                 .any(|saved: &String| saved.eq_ignore_ascii_case(id))
@@ -183,25 +120,25 @@ impl DockModel {
             target_position + usize::from(request.insert_after),
             source_id.clone(),
         );
-        settings.item_order = full_order;
         Some(DockReorder {
-            settings,
+            order: full_order,
             items: reordered,
         })
     }
 
     pub fn prepare_pinned(
         &self,
+        applied: &DockSettings,
         source_index: usize,
         pinned: bool,
         metadata: Option<PinMetadata>,
-    ) -> Option<DockSettings> {
+    ) -> Option<PreparedSettings> {
         let item = self.items.get(source_index)?;
         if item.is_pinned == pinned {
             return None;
         }
 
-        let mut settings = self.settings.clone();
+        let mut settings = applied.clone();
         if pinned {
             if !item.pin_eligible {
                 return None;
@@ -233,29 +170,16 @@ impl DockModel {
                 .retain(|pin| !pin.id.eq_ignore_ascii_case(&item.id));
         }
 
-        let settings = settings.normalized();
-        Some(settings)
-    }
-
-    /// Window events during a save must use the visible order without exposing
-    /// uncommitted preferences to other settings consumers.
-    pub fn projection_settings(&self) -> &DockSettings {
-        self.pending_reorder.as_ref().unwrap_or(&self.settings)
+        Some(PreparedSettings::new(settings))
     }
 
     pub fn preview_reorder(&mut self, reorder: DockReorder) {
         self.items = reorder.items;
-        self.pending_reorder = Some(reorder.settings);
+        self.pending_order = Some(reorder.order);
     }
 
-    pub fn confirm_reorder(&mut self) {
-        if let Some(settings) = self.pending_reorder.take() {
-            self.settings.item_order = settings.item_order;
-        }
-    }
-
-    pub fn discard_reorder(&mut self) {
-        self.pending_reorder = None;
+    pub fn finish_reorder(&mut self) {
+        self.pending_order = None;
     }
 }
 

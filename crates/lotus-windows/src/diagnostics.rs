@@ -35,7 +35,7 @@ pub fn install_panic_hook() {
     });
 }
 
-pub fn record_error(context: &str, error: &(dyn Error + 'static)) {
+pub fn record_error(context: &'static str, error: &(dyn Error + 'static)) {
     let mut details = format!("{error}");
     let mut source = error.source();
     while let Some(error) = source {
@@ -46,11 +46,11 @@ pub fn record_error(context: &str, error: &(dyn Error + 'static)) {
     write_entry("error", context, &details);
 }
 
-pub fn record_message(context: &str, message: &str) {
+pub fn record_message(context: &'static str, message: &str) {
     write_entry("error", context, message);
 }
 
-pub fn record_diagnostic(context: &str, message: &str) {
+pub fn record_diagnostic(context: &'static str, message: &str) {
     write_entry("diagnostic", context, message);
 }
 
@@ -91,7 +91,7 @@ fn record_panic(info: &PanicHookInfo<'_>) {
     write_entry("panic", "panic", &details);
 }
 
-fn write_entry(severity: &str, context: &str, details: &str) {
+fn write_entry(severity: &str, context: &'static str, details: &str) {
     let Some(path) = log_path() else {
         DROPPED_WRITES.fetch_add(1, Ordering::Relaxed);
         return;
@@ -115,6 +115,15 @@ fn write_entry(severity: &str, context: &str, details: &str) {
     let Ok(mut log) = OpenOptions::new().create(true).append(true).open(path) else {
         DROPPED_WRITES.fetch_add(1, Ordering::Relaxed);
         return;
+    };
+    // Only entry headers may begin with '['. A multiline error can contain
+    // arbitrary application text, including something resembling a log entry.
+    let escaped;
+    let details = if details.starts_with('[') || details.contains("\n[") {
+        escaped = format!(" {details}").replace("\n[", "\n [");
+        &escaped
+    } else {
+        details
     };
     if writeln!(
         log,

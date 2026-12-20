@@ -27,6 +27,7 @@ pub(super) struct SwitcherAssets {
     sources: Vec<SwitcherIconRequest>,
     generation: u64,
     requested: Option<(std::ops::Range<usize>, u32)>,
+    pending: BTreeSet<TrackedWindowKey>,
     settings_revision: u64,
     retained: BTreeMap<TrackedWindowKey, RetainedSwitcherIcon>,
 }
@@ -38,6 +39,7 @@ impl SwitcherAssets {
             sources: Vec::new(),
             generation: 0,
             requested: None,
+            pending: BTreeSet::new(),
             settings_revision: 0,
             retained: BTreeMap::new(),
         }
@@ -51,6 +53,7 @@ impl SwitcherAssets {
     fn next_generation(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.requested = None;
+        self.pending.clear();
     }
 
     pub(super) fn cancel(&mut self) {
@@ -60,6 +63,7 @@ impl SwitcherAssets {
 
     pub(super) fn retain_live_windows(&mut self, windows: &BTreeSet<TrackedWindowKey>) {
         self.retained.retain(|window, _| windows.contains(window));
+        self.pending.retain(|window| windows.contains(window));
     }
 
     pub(super) fn bind(
@@ -115,7 +119,7 @@ impl SwitcherAssets {
             return;
         }
         self.requested = Some((range.clone(), pixel_size));
-        let requests = self.sources[range]
+        let requests: Vec<_> = self.sources[range]
             .iter()
             .filter(|request| {
                 !self
@@ -125,6 +129,7 @@ impl SwitcherAssets {
             })
             .cloned()
             .collect();
+        self.pending = requests.iter().map(|request| request.window).collect();
         self.hydrator.request_switcher(requests);
     }
 
@@ -141,6 +146,7 @@ impl SwitcherAssets {
                     .requested
                     .as_ref()
                     .is_none_or(|(_, size)| *size != result.pixel_size)
+                || !self.pending.remove(&result.window)
             {
                 continue;
             }

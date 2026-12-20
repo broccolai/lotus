@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use lotus_windows::activation::{launch_target, take_launch_completions};
+use lotus_windows::activation::take_launch_completions;
+use lotus_windows::desktop::SystemCommand;
 use lotus_windows::desktop::host::{self, Action, DesktopHost};
 use lotus_windows::diagnostics::record_message;
 
@@ -29,8 +30,8 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
         }
         match action {
             Action::SignOut => break End::SignOut,
-            Action::Files => launch("%USERPROFILE%"),
-            Action::TaskManager => launch(r"%SystemRoot%\System32\Taskmgr.exe"),
+            Action::Files => launch(SystemCommand::HomeFolder),
+            Action::TaskManager => launch(SystemCommand::TaskManager),
             Action::Restart => dock.stop(Next::Restart { settings: false }),
             Action::RestartSettings(pid) => {
                 if pid == dock.id() {
@@ -146,8 +147,8 @@ fn tick(
     }
 }
 
-fn launch(target: &str) {
-    if let Err(error) = launch_target(target, None) {
+fn launch(command: SystemCommand) {
+    if let Err(error) = command.launch() {
         record_message("shell.launch", &error.to_string());
     }
 }

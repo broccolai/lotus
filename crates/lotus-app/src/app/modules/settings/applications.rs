@@ -1,10 +1,9 @@
 use lotus_core::application::{
-    ApplicationIdentity, RegisteredApplication, is_shared_host_executable,
-    normalized_executable_name,
+    ApplicationCatalogSnapshot, ApplicationIdentity, RegisteredApplication,
+    is_shared_host_executable, normalized_executable_name,
 };
 use lotus_core::dock::DockItem;
 use lotus_core::settings::DockSettings;
-use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 
 #[derive(Clone, Debug)]
 pub struct SettingsApplicationRecord {
@@ -73,7 +72,7 @@ pub(in crate::app) fn application_records(
             .filter(|item| item.is_pinned)
             .filter(|item| {
                 snapshot
-                    .application_index_for_key(&item.application_key)
+                    .application_for_key(&item.application_key)
                     .is_none()
             })
             .map(|item| SettingsApplicationRecord::from_dock(item, settings)),

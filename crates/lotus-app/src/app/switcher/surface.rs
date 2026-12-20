@@ -3,7 +3,7 @@ use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_ui::presentation::Presentation;
 use lotus_windows::graphics::switcher_surface::SwitcherCompositionSurfaceState;
-use lotus_windows::graphics::{DeviceState, GraphicsDevice, SurfaceError};
+use lotus_windows::graphics::{DeviceRecovery, DeviceState, SurfaceError};
 
 use crate::app::AppError;
 use crate::app::surface_render::frame_outcome;
@@ -30,24 +30,15 @@ impl super::SwitcherRuntime {
             return Ok(());
         }
 
-        let device = graphics.ready().ok_or(AppError::GraphicsUnavailable)?;
         let size = NonZeroPhysicalSize::new(1, 1).expect("warm-up size is nonzero");
-        self.surface = Some(ScheduledSurface::new(
-            SwitcherCompositionSurfaceState::create(device, self.window.handle(), size)?,
-        ));
-        self.presentation_ready = false;
-        Ok(())
+        self.ensure_surface(size, graphics)
     }
 
     pub(super) fn ensure_surface(
         &mut self,
+        size: NonZeroPhysicalSize,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        let size = self
-            .scene
-            .as_ref()
-            .ok_or(AppError::InvalidSwitcherScene)?
-            .desired_size();
         if let Some(surface) = &mut self.surface {
             surface.value_mut().resize(size)?;
             return Ok(());
@@ -86,7 +77,7 @@ impl super::SwitcherRuntime {
 
     pub(in crate::app) fn recover_surface(
         &mut self,
-        device: &GraphicsDevice,
+        device: &DeviceRecovery<'_>,
     ) -> Result<(), AppError> {
         self.presentation_ready = false;
         if let Some(surface) = &mut self.surface {
@@ -98,7 +89,6 @@ impl super::SwitcherRuntime {
     pub(in crate::app) fn render_frame(
         &mut self,
         pass: &mut FramePass,
-        graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
         if self.session.is_some() && self.scene.is_none() {
             return Err(AppError::InvalidSwitcherScene);
@@ -115,17 +105,16 @@ impl super::SwitcherRuntime {
             surface.stop_animation();
             return Ok(());
         }
-        let presentation = if let Some(scene) = scene {
-            scene.presentation(EmbeddedIcon::FluentDismiss)
-        } else {
-            Presentation::new(self.theme.canvas.with_alpha(0.0))
-        };
         let result = pass.render(surface, |surface| {
-            frame_outcome(graphics, surface.render_scene(&presentation))
+            let presentation = if let Some(scene) = scene {
+                scene.presentation(EmbeddedIcon::FluentDismiss)
+            } else {
+                Presentation::new(self.theme.canvas.with_alpha(0.0))
+            };
+            frame_outcome(surface.render_scene(&presentation))
         });
 
-        self.presentation_ready =
-            result.is_ok() && graphics.ready().is_some() && !surface.is_dirty();
+        self.presentation_ready = result.is_ok() && !surface.is_dirty();
         result
     }
 }

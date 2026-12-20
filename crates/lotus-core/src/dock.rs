@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::application::{
-    ApplicationIdentity, ApplicationKey, ApplicationPresentationIcon,
-    ApplicationResolution, LaunchSpec, PinnedApplicationAssignment, RegisteredApplication,
-    WindowApplicationAssignments, is_reliable_application_identity,
-    is_shared_host_executable, normalized_path,
+    ApplicationIdentity, ApplicationKey, ApplicationPresentation,
+    ApplicationPresentationIcon, ApplicationResolution, LaunchSpec,
+    PinnedApplicationAssignment, RegisteredApplication, WindowApplicationAssignments,
+    is_reliable_application_identity, is_shared_host_executable,
 };
 use crate::settings::PinnedApp;
 use crate::window::{TrackedWindowKey, WindowInfo};
@@ -70,33 +70,25 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
                 .iter()
                 .any(|hidden| window.application_identity().has_executable_alias(hidden))
         })
+        .map(|window| (window, settings.assignments.group_key(window.key())))
         .collect::<Vec<_>>();
     let mut unmatched = vec![true; visible_windows.len()];
     let mut items = Vec::new();
 
     for (pin_index, pinned) in settings.pinned_apps.iter().enumerate() {
         let assignment = settings.pinned_applications.get(pin_index);
+        let launch = LaunchSpec::new(&pinned.launch_target, pinned.arguments.as_deref());
         let key = assignment.map_or_else(
-            || {
-                LaunchSpec::new(&pinned.launch_target, pinned.arguments.as_deref())
-                    .map_or_else(
-                        || {
-                            ApplicationKey::ExecutablePath(
-                                normalized_path(&pinned.launch_target)
-                                    .unwrap_or_else(|| pinned.launch_target.to_lowercase()),
-                            )
-                        },
-                        |launch| ApplicationKey::from_launch_fallback(&launch),
-                    )
-            },
+            || ApplicationKey::from_pin_fallback(pinned, launch.as_ref()),
             |assignment| assignment.key.clone(),
         );
         let registered = assignment
             .and_then(|assignment| assignment.registered_index)
-            .and_then(|index| settings.applications.get(index));
+            .and_then(|index| settings.applications.get(index))
+            .filter(|application| application.key == key);
         let mut matches = Vec::new();
-        for (index, window) in visible_windows.iter().enumerate() {
-            if unmatched[index] && window_key(window, settings.assignments) == key {
+        for (index, (window, group)) in visible_windows.iter().enumerate() {
+            if unmatched[index] && *group == key {
                 unmatched[index] = false;
                 matches.push((*window).clone());
             }
@@ -127,7 +119,7 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
                 || pinned.name.clone(),
                 |application| application.name.clone(),
             ),
-            launch: LaunchSpec::new(&pinned.launch_target, pinned.arguments.as_deref()),
+            launch,
             icon_source: icon_source.clone(),
             presentation_icon: ApplicationPresentationIcon::Source(icon_source),
             app_user_model_id: pinned
@@ -140,11 +132,7 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
                 })
                 .or_else(|| {
                     matches.iter().find_map(|window| {
-                        window
-                            .application_facts
-                            .reliable_id()
-                            .filter(|identity| is_reliable_application_identity(identity))
-                            .map(str::to_owned)
+                        window.application_facts.reliable_id().map(str::to_owned)
                     })
                 }),
             executable_path,
@@ -171,33 +159,56 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
 
 fn append_unpinned(
     items: &mut Vec<DockItem>,
-    visible_windows: &[&WindowInfo],
+    visible_windows: &[(&WindowInfo, ApplicationKey)],
     unmatched: &[bool],
     assignments: &WindowApplicationAssignments,
     applications: &[RegisteredApplication],
 ) {
-    let mut group_indices = HashMap::<ApplicationKey, usize>::new();
-    let mut groups = Vec::<(ApplicationKey, Option<usize>, Vec<WindowInfo>)>::new();
+    struct Group {
+        key: ApplicationKey,
+        registered_index: Option<usize>,
+        presentation: ApplicationPresentation,
+        windows: Vec<WindowInfo>,
+    }
+    let mut group_indices = HashMap::<&ApplicationKey, usize>::new();
+    let mut groups = Vec::new();
 
-    for (window, is_unmatched) in visible_windows.iter().zip(unmatched) {
+    for ((window, key), is_unmatched) in visible_windows.iter().zip(unmatched) {
         if !is_unmatched {
             continue;
         }
 
-        let (key, registered_index) = window_assignment(window, assignments);
-        let index = *group_indices.entry(key.clone()).or_insert_with(|| {
-            groups.push((key.clone(), registered_index, Vec::new()));
+        let registered_index = match assignments.by_window.get(&window.key()) {
+            Some(ApplicationResolution::Resolved {
+                registered_index, ..
+            }) => Some(*registered_index),
+            _ => None,
+        };
+        let index = *group_indices.entry(key).or_insert_with(|| {
+            let presentation = assignments.presentation(window).into_owned();
+            groups.push(Group {
+                key: key.clone(),
+                registered_index,
+                presentation,
+                windows: Vec::new(),
+            });
             groups.len() - 1
         });
-        groups[index].2.push((*window).clone());
+        groups[index].windows.push((*window).clone());
     }
 
-    groups.sort_by(|left, right| {
-        group_name(left, assignments).cmp(&group_name(right, assignments))
-    });
+    groups.sort_by_cached_key(|group| group.presentation.display_name.to_lowercase());
 
-    items.extend(groups.into_iter().map(|(key, registered_index, windows)| {
-        let registered = registered_index.and_then(|index| applications.get(index));
+    items.extend(groups.into_iter().map(|group| {
+        let Group {
+            key,
+            registered_index,
+            presentation,
+            windows,
+        } = group;
+        let registered = registered_index
+            .and_then(|index| applications.get(index))
+            .filter(|app| app.key == key);
         let (launch, pin_source, pin_eligible) = if let Some(app) = registered {
             let allowed = windows
                 .iter()
@@ -210,12 +221,6 @@ fn append_unpinned(
         let executable_path = windows
             .first()
             .map_or_else(String::new, |window| path_text(&window.executable_path));
-        let Some(presentation) = windows
-            .iter()
-            .find_map(|window| assignments.presentation_by_window.get(&window.key()))
-        else {
-            unreachable!("resolved dock groups always have centralized presentation")
-        };
         let icon_source = presentation.icon.fallback_path().to_owned();
         DockItem {
             application_key: key.clone(),
@@ -223,10 +228,10 @@ fn append_unpinned(
                 || application_key_text(&key),
                 |application| application.id.clone(),
             ),
-            display_name: presentation.display_name.clone(),
+            display_name: presentation.display_name,
             launch,
             icon_source,
-            presentation_icon: presentation.icon.clone(),
+            presentation_icon: presentation.icon,
             app_user_model_id: registered
                 .and_then(|application| application.app_user_model_id.clone())
                 .or_else(|| {
@@ -276,42 +281,6 @@ fn running_launch(
     (open_only, None)
 }
 
-fn window_key(
-    window: &WindowInfo,
-    assignments: &WindowApplicationAssignments,
-) -> ApplicationKey {
-    match assignments.by_window.get(&window.key()) {
-        Some(
-            ApplicationResolution::Resolved { key, .. }
-            | ApplicationResolution::Associated { key }
-            | ApplicationResolution::Unregistered { key, .. },
-        ) => key.clone(),
-        Some(ApplicationResolution::Ambiguous { .. }) | None => {
-            ApplicationKey::Ephemeral(window.key())
-        }
-    }
-}
-
-fn window_assignment(
-    window: &WindowInfo,
-    assignments: &WindowApplicationAssignments,
-) -> (ApplicationKey, Option<usize>) {
-    match assignments.by_window.get(&window.key()) {
-        Some(ApplicationResolution::Resolved {
-            key,
-            registered_index,
-            ..
-        }) => (key.clone(), Some(*registered_index)),
-        Some(
-            ApplicationResolution::Associated { key }
-            | ApplicationResolution::Unregistered { key, .. },
-        ) => (key.clone(), None),
-        Some(ApplicationResolution::Ambiguous { .. }) | None => {
-            (ApplicationKey::Ephemeral(window.key()), None)
-        }
-    }
-}
-
 fn application_key_text(key: &ApplicationKey) -> String {
     match key {
         ApplicationKey::Registered(value)
@@ -321,20 +290,6 @@ fn application_key_text(key: &ApplicationKey) -> String {
             format!("window:{}:{}", key.id.get(), key.incarnation)
         }
     }
-}
-
-fn group_name(
-    group: &(ApplicationKey, Option<usize>, Vec<WindowInfo>),
-    assignments: &WindowApplicationAssignments,
-) -> String {
-    group
-        .2
-        .iter()
-        .find_map(|window| assignments.presentation_by_window.get(&window.key()))
-        .map_or_else(String::new, |presentation| {
-            presentation.display_name.clone()
-        })
-        .to_lowercase()
 }
 
 fn apply_saved_order(items: &mut [DockItem], saved_order: &[String]) {

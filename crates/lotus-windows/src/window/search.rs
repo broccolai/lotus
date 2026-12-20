@@ -177,6 +177,10 @@ impl SearchWindow {
         self.window.hide();
     }
 
+    pub fn discard_result_pointer(&self) {
+        self.window.state().discard_search_pointer();
+    }
+
     pub fn drain_events_up_to(
         &self,
         limit: usize,

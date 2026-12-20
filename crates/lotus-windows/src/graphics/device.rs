@@ -98,6 +98,12 @@ pub enum GraphicsDeviceHealth {
     Lost,
 }
 
+/// The previous loss stays available while each HWND releases its old target.
+pub struct DeviceRecovery<'a> {
+    pub(super) graphics: &'a GraphicsDevice,
+    pub(super) loss: DeviceLost,
+}
+
 pub struct DeviceState {
     status: DeviceStatus,
     generation: u64,
@@ -154,12 +160,20 @@ impl DeviceState {
         }
     }
 
-    pub fn recover(&mut self) -> Result<(), GraphicsDeviceError> {
-        if matches!(&self.status, DeviceStatus::Ready(_)) {
+    /// Publish a new generation only after every required target has rebound.
+    pub fn recover<E: From<GraphicsDeviceError>>(
+        &mut self,
+        rebuild: impl FnOnce(&DeviceRecovery<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let Some(loss) = self.lost() else {
             return Ok(());
-        }
-
-        self.status = DeviceStatus::Ready(GraphicsDevice::create()?);
+        };
+        let graphics = GraphicsDevice::create()?;
+        rebuild(&DeviceRecovery {
+            graphics: &graphics,
+            loss,
+        })?;
+        self.status = DeviceStatus::Ready(graphics);
         self.generation = self.generation.wrapping_add(1);
         Ok(())
     }

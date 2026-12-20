@@ -147,13 +147,15 @@ impl ResponsivenessMetrics {
         );
     }
 
-    pub fn record_ui_message(&self, duration: Duration) {
+    /// Return the elapsed microseconds only when a detailed snapshot is needed.
+    pub fn record_ui_message(&self, duration: Duration) -> Option<u64> {
         let micros = duration_micros(duration);
         saturating_add(&self.ui_messages, 1);
         if micros >= 16_000 {
             saturating_add(&self.ui_message_stalls, 1);
         }
         record_duration(micros, &self.ui_message_max_us, &self.ui_message_histogram);
+        (micros >= 50_000).then_some(micros)
     }
 
     pub fn record_ui_phase(&self, phase: UiMessagePhase, duration: Duration) -> u64 {
@@ -367,9 +369,6 @@ impl ResponsivenessMetrics {
     }
 
     pub fn record_slow_ui_event(&self, event: SlowUiEvent) {
-        if event.total_us < 50_000 {
-            return;
-        }
         if event.total_us >= 250_000 {
             saturating_add(&self.ui_message_severe, 1);
         }
@@ -393,7 +392,11 @@ impl ResponsivenessMetrics {
                     ("timestamp_ms", event.timestamp_ms),
                     ("message_id", u64::from(event.message_id)),
                     ("total_us", event.total_us),
+                    ("accounted_us", event.accounted_us),
+                    ("slowest_phase", event.slowest_phase.index() as u64),
                     ("slowest_phase_us", event.slowest_phase_us),
+                    ("animating_mask", u64::from(event.animating_surface_mask)),
+                    ("graphics_recovered", u64::from(event.graphics_recovered)),
                     ("dirty_mask", u64::from(event.dirty_surface_mask)),
                     ("visible_mask", u64::from(event.visible_feature_mask)),
                     ("graphics_generation", event.graphics_generation),

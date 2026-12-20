@@ -9,7 +9,6 @@ use lotus_media::MediaMailbox;
 pub use lotus_media::{MediaEvent, MediaSessionId, MediaSessionSnapshot};
 use thiserror::Error;
 
-pub use self::worker::is_media_wake;
 use self::worker::{WorkerCommand, current_thread_id, run_worker};
 use crate::background_worker::BackgroundWorker;
 

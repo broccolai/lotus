@@ -10,8 +10,8 @@ use super::model::{
 #[error("invalid Lotus settings: {0}")]
 pub struct SettingsDecodeError(pub(super) String);
 
-impl From<std::string::FromUtf8Error> for SettingsDecodeError {
-    fn from(error: std::string::FromUtf8Error) -> Self {
+impl From<std::str::Utf8Error> for SettingsDecodeError {
+    fn from(error: std::str::Utf8Error) -> Self {
         Self(error.to_string())
     }
 }

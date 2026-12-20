@@ -1,21 +1,19 @@
-use lotus_core::module::ModuleId;
-use lotus_core::settings::DockSettings;
 use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::{DockWindow, PointerEvent, StatusEvent};
 
-use super::{ModuleHost, PresentationChange};
+use super::{PresentationChange, ShellRuntime};
 use crate::app::AppError;
 use crate::app::dock::DockRuntime;
 use crate::app::status::ZoneAction;
 
-impl ModuleHost {
-    pub(in crate::app) fn refresh_status(&mut self, settings: &DockSettings) {
-        self.status.refresh(settings);
+impl ShellRuntime {
+    pub(in crate::app) fn refresh_status(&mut self) {
+        self.status.refresh(&self.applied);
     }
 
     pub(in crate::app) fn refresh_media(&mut self, dock_model: &mut DockRuntime) -> bool {
-        if self.lifecycle.is_enabled(ModuleId::Media) {
+        if self.lifecycle.enabled.media {
             self.media.refresh(dock_model)
         } else {
             self.media.drain(dock_model)
@@ -31,7 +29,7 @@ impl ModuleHost {
         if !self.media.drain(model) {
             return Ok(PresentationChange::None);
         }
-        let settings = model.settings();
+        let settings = &self.applied;
         if settings.media_zone == settings.dock_zone {
             return Ok(PresentationChange::Dock);
         }
@@ -81,7 +79,7 @@ impl ModuleHost {
                 zone,
                 event,
                 dock,
-                dock_model.settings(),
+                &self.applied,
                 dock_model.media(),
                 graphics,
             ) {
@@ -111,7 +109,7 @@ impl ModuleHost {
                 let outcome = self.activate_status(kind, owner, graphics)?;
                 if outcome.advanced_color_changed {
                     dock_model.advanced_color_changed();
-                    self.status.refresh(dock_model.settings());
+                    self.status.refresh(&self.applied);
                 }
             }
         }

@@ -239,14 +239,8 @@ impl<Asset: Clone> DockPopup<Asset> {
 }
 
 fn popup_icon_bounds<Asset>(entry: &PopupEntry<Asset>, size: u32) -> PresentationRect {
-    if let super::PopupAction::Tray { origin, .. } = &entry.action {
-        // Draw at the exact physical origin delivered to the tray client.
-        PresentationRect::new(
-            as_f32(origin.x),
-            as_f32(origin.y),
-            as_f32(origin.x + size),
-            as_f32(origin.y + size),
-        )
+    if let super::PopupAction::Tray { icon_bounds, .. } = &entry.action {
+        presentation_rect(*icon_bounds)
     } else if let Some(preview) = entry.preview {
         centered_rect(preview, size)
     } else if entry.label.is_empty() {

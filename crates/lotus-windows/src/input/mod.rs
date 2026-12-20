@@ -17,7 +17,6 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 
 use crate::NativeError;
 use crate::background_worker::BackgroundWorker;
-use crate::messages::INPUT_WAKE;
 use crate::responsiveness::InputFailOpenReason;
 
 const START_TIMEOUT: Duration = Duration::from_secs(2);
@@ -171,10 +170,6 @@ impl Drop for InputController {
     fn drop(&mut self) {
         self.worker.shutdown();
     }
-}
-
-pub const fn is_input_wake(message: u32) -> bool {
-    message == INPUT_WAKE
 }
 
 pub(super) struct Shared {

@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 use std::{io, thread};
 
 use lotus_core::application::{
-    ApplicationKey, LaunchSpec, RegisteredApplication, application_provider_keys,
-    is_reliable_registered_id, normalized_executable_name, normalized_path,
+    ApplicationCatalogSnapshot, ApplicationKey, LaunchSpec, RegisteredApplication,
+    application_provider_keys, is_reliable_registered_id, normalized_executable_name,
+    normalized_path,
 };
 use lotus_core::search::{ApplicationEntry, InstalledCatalog, InstalledCatalogCandidate};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -14,7 +15,6 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 use windows::core::HSTRING;
 
-use super::resolver::ApplicationCatalogSnapshot;
 use super::shortcuts::{missing_local_file, stale_shortcut};
 use super::sources::discover_start_menu_entries;
 use crate::launch::{command_line_parameters, resolve_executable, shortcut_arguments};
@@ -248,18 +248,21 @@ fn materialize_registered_application(
     aliases.sort();
     aliases.dedup();
     let canonical_identity = canonical_launch.as_ref().unwrap_or(&launch);
-    let id = entry
-        .app_user_model_id
-        .clone()
-        .unwrap_or_else(|| canonical_identity.signature());
-    let key = entry
+    entry.app_user_model_id = entry
         .app_user_model_id
         .as_deref()
+        .map(str::trim)
         .filter(|id| is_reliable_registered_id(id))
-        .map_or_else(
-            || ApplicationKey::LaunchSignature(canonical_identity.signature()),
-            |id| ApplicationKey::Registered(id.to_lowercase()),
-        );
+        .map(str::to_owned);
+    let (id, key) = if let Some(id) = &entry.app_user_model_id {
+        (id.clone(), ApplicationKey::Registered(id.to_lowercase()))
+    } else {
+        let signature = canonical_identity.signature();
+        (
+            signature.clone(),
+            ApplicationKey::LaunchSignature(signature),
+        )
+    };
     let effective_launch = canonical_identity.clone();
     let launch_aliases = canonical_launch
         .filter(|canonical| canonical != &launch)
@@ -272,10 +275,7 @@ fn materialize_registered_application(
         launch,
         launch_aliases,
         icon_source: entry.icon_source.clone(),
-        app_user_model_id: entry
-            .app_user_model_id
-            .clone()
-            .filter(|id| is_reliable_registered_id(id)),
+        app_user_model_id: entry.app_user_model_id.clone(),
         canonical_executables: executable.clone().into_iter().collect(),
         executable_aliases: aliases,
         provider_keys,
@@ -344,10 +344,6 @@ impl Drop for RefreshCompletion {
             )
         };
     }
-}
-
-pub const fn is_search_catalog_wake(message: u32) -> bool {
-    message == SEARCH_CATALOG_WAKE_MESSAGE
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

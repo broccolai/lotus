@@ -1,5 +1,6 @@
 use std::fs;
 
+use lotus_core::session::SessionProfile;
 use lotus_core::settings::{
     DockSettings, SettingsLoadSource, SettingsStore, SettingsStoreError, decode_settings,
 };
@@ -11,7 +12,6 @@ use super::{AppError, Session};
 
 pub(super) struct Launch {
     pub(super) instance: SingleInstance,
-    pub(super) mode: StartupMode,
     pub(super) session: Session,
     pub(super) open_settings: bool,
     pub(super) open_onboarding: bool,
@@ -37,38 +37,50 @@ pub(super) fn prepare() -> Result<Option<Launch>, AppError> {
     }
 
     wait_for_restart_source(startup.restart_after)?;
-    let inherited = Supervisor::inherited();
+    let shell = startup.mode == StartupMode::StandaloneShell;
+    let inherited = shell.then(Supervisor::inherited).flatten();
     let supervisor = inherited.as_ref().filter(|host| host.is_attached());
-    let session = Session::new(startup.mode);
     let Some(instance) = SingleInstance::acquire(startup.mode)? else {
         return Ok(None);
     };
-    let diagnostic_lease = if session.integrates_shell() && supervisor.is_none() {
+    let diagnostic_lease = if shell && supervisor.is_none() {
         Some(SingleInstance::acquire_shell_lease()?.ok_or(AppError::ShellMaintenance)?)
     } else {
         None
     };
-    if session.integrates_shell() && lotus_windows::desktop::dock_blocked() {
+    if shell && lotus_windows::desktop::dock_blocked() {
         return Err(AppError::DesktopAlreadyRunning);
     }
 
-    let live_sign_in =
-        session.integrates_shell() && supervisor.is_some_and(Supervisor::active_sign_in);
-    let (settings, store, open_onboarding) = load_settings(session, live_sign_in)?;
-    let post_install_health = if live_sign_in {
+    let profile = if !shell {
+        SessionProfile::Preview
+    } else if supervisor.is_some_and(Supervisor::active_sign_in) {
+        SessionProfile::SignIn
+    } else {
+        SessionProfile::Rehearsal
+    };
+    let (settings, store, open_onboarding) = load_settings(profile)?;
+    let post_install_health = if profile == SessionProfile::SignIn {
         prepare_installed_health(&store)
     } else {
         None
     };
     lotus_windows::diagnostics::record_diagnostic(
         "startup.session",
-        &format!("session={session:?} supervised={}", supervisor.is_some()),
+        &format!(
+            "session={} supervised={}",
+            if shell {
+                "Shell"
+            } else {
+                "Preview"
+            },
+            supervisor.is_some()
+        ),
     );
     Ok(Some(Launch {
         instance,
         diagnostic_lease,
-        mode: startup.mode,
-        session,
+        session: Session::new(profile, inherited),
         open_settings: startup.open_settings && !open_onboarding,
         open_onboarding,
         settings,
@@ -123,23 +135,15 @@ fn validate_post_install_files(store: &SettingsStore) -> Result<(), String> {
 }
 
 fn load_settings(
-    session: Session,
-    live_sign_in: bool,
+    profile: SessionProfile,
 ) -> Result<(DockSettings, SettingsStore, bool), AppError> {
     let live = lotus_windows::desktop::host::profile_directory()
         .ok_or(AppError::MissingLocalAppData)?;
-    let settings_directory = if live_sign_in {
-        live
-    } else {
-        // Keep rehearsal and diagnostic edits out of the sign-in profile.
-        let isolated = live.join(if session.integrates_shell() {
-            "rehearsal"
-        } else {
-            "preview"
-        });
-        seed_preview_settings(&live, &isolated)?;
-        isolated
-    };
+    let live_sign_in = profile == SessionProfile::SignIn;
+    let settings_directory = profile.settings_directory(&live);
+    if !live_sign_in {
+        seed_preview_settings(&live, &settings_directory)?;
+    }
     let store = SettingsStore::new(settings_directory);
 
     // Existing profiles may have a missing or stale onboarding version.
@@ -168,10 +172,8 @@ fn load_settings(
             }
             defaults
         };
-        if session.integrates_shell() {
-            enforce_shell_search(&mut initial);
-        }
-        store.save(&initial)?;
+        profile.enforce_preferences(&mut initial);
+        store.save_prepared(&lotus_core::settings::PreparedSettings::new(initial))?;
     }
 
     let load = store.load()?;
@@ -200,9 +202,7 @@ fn load_settings(
     }
 
     let mut settings = load.settings;
-    if session.integrates_shell() {
-        enforce_shell_search(&mut settings);
-    }
+    profile.enforce_preferences(&mut settings);
     Ok((settings, store, live_sign_in && fresh))
 }
 
@@ -216,13 +216,6 @@ fn companion_preferences(store: &SettingsStore) -> Option<DockSettings> {
     }
     settings.onboarding_version = 0;
     Some(settings)
-}
-
-/// The shell relies on Search as its way into Windows.
-/// Use the same restrictions at load and Apply, including after a draft edit.
-pub(super) fn enforce_shell_search(settings: &mut DockSettings) {
-    settings.search_enabled = true;
-    settings.search_open_with_windows_key = true;
 }
 
 fn seed_preview_settings(

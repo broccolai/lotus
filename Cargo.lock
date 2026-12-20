@@ -1548,7 +1548,6 @@ dependencies = [
  "lotus-framework-storage",
  "lotus-framework-update",
  "lotus-media",
- "lotus-switcher",
  "lotus-ui",
  "lotus-update",
  "lotus-window-material",

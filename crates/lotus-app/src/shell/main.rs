@@ -10,9 +10,8 @@ mod supervisor;
 use std::error::Error;
 use std::path::Path;
 use std::process::{Command, ExitCode};
-use std::time::Duration;
 
-use lotus_windows::desktop::{host, shell_present};
+use lotus_windows::desktop::{host, return_to_windows, shell_present};
 use lotus_windows::diagnostics::record_message;
 use lotus_windows::single_instance::SingleInstance;
 use permission::{Mode, arm, cancel};
@@ -173,26 +172,4 @@ fn start(executable: &Path, rehearsal: bool) -> Result<()> {
         return_to_windows()?;
     }
     result.map(|_| ())
-}
-
-fn return_to_windows() -> Result<()> {
-    if host::ending_session() || host::desktop_present() {
-        return Ok(());
-    }
-    let windows = host::windows_directory()?;
-    // A tray can appear before Explorer finishes creating its desktop.
-    // Give it time without launching a competing copy.
-    if shell_present() || Command::new(windows.join("explorer.exe")).spawn().is_ok() {
-        for _ in 0..40 {
-            if host::desktop_present() || host::ending_session() {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    }
-    if !host::ending_session() && !host::desktop_present() {
-        Command::new(windows.join(r"System32\Taskmgr.exe")).spawn()?;
-        return Err("Explorer did not report a desktop. Opened Task Manager.".into());
-    }
-    Ok(())
 }

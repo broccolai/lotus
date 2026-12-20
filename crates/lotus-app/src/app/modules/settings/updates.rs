@@ -6,13 +6,13 @@ use lotus_settings_protocol::{
 };
 use lotus_windows::desktop::host::Supervisor;
 use lotus_windows::diagnostics::record_error;
-use lotus_windows::startup::StartupMode;
 use lotus_windows::update::{
     InstallTiming, Release, UpdateChecker, UpdateResult, UpdateStartError, UpdateStatus,
     is_installed, stage, start_install,
 };
 
 use super::window::SettingsWindow;
+use crate::app::Session;
 
 pub(super) struct SettingsUpdates {
     state: UpdateState,
@@ -68,12 +68,12 @@ impl SettingsUpdates {
         window: &SettingsWindow,
         action: UpdateAction,
         channel: UpdateChannel,
-        mode: StartupMode,
+        desktop: &Session,
     ) {
         let Some((session, replies)) = window.update_target() else {
             return;
         };
-        if let Err(issue) = self.run_action(session, channel, mode, action) {
+        if let Err(issue) = self.run_action(session, channel, desktop, action) {
             let _ = replies.try_send(Reply::Update(Err(issue)));
         }
     }
@@ -82,10 +82,11 @@ impl SettingsUpdates {
         &mut self,
         session: u64,
         channel: UpdateChannel,
-        mode: StartupMode,
+        desktop: &Session,
         action: UpdateAction,
     ) -> Result<(), UpdateIssue> {
-        if !mode.allows_update_operations() || self.state == UpdateState::Disabled {
+        if !desktop.mode().allows_update_operations() || self.state == UpdateState::Disabled
+        {
             return Err(UpdateIssue::Unavailable);
         }
         if self.state() == UpdateState::Scheduled(UpdateSchedule::NextSignIn) {
@@ -117,7 +118,7 @@ impl SettingsUpdates {
             })
             .ok_or(UpdateIssue::OfferExpired)?;
         let timing = match action {
-            UpdateAction::RestartDock if can_restart(&offer.release) => {
+            UpdateAction::RestartDock if can_restart(&offer.release, desktop) => {
                 InstallTiming::RestartDock
             }
             UpdateAction::NextSignIn => InstallTiming::NextSignIn,
@@ -145,7 +146,7 @@ impl SettingsUpdates {
     }
 
     // The worker keeps its lease until drain, so at most one result has an owner.
-    pub(super) fn drain_results(&mut self, window: &SettingsWindow) {
+    pub(super) fn drain_results(&mut self, window: &SettingsWindow, desktop: &Session) {
         // An accepted install belongs to the dock, even if Settings was reopened.
         if let Some(receiver) = &self.installer {
             let result = match receiver.try_recv() {
@@ -167,7 +168,7 @@ impl SettingsUpdates {
             && let Some((session, replies)) = window.update_target()
             && session == job.session
         {
-            let reply = self.finish(job, result);
+            let reply = self.finish(job, result, desktop);
             let _ = replies.try_send(Reply::Update(reply));
         }
     }
@@ -176,11 +177,12 @@ impl SettingsUpdates {
         &mut self,
         job: UpdateJob,
         result: UpdateResult,
+        desktop: &Session,
     ) -> Result<UpdateOutcome, UpdateIssue> {
         match result {
             Ok(status) => match status {
                 UpdateStatus::Available { release, .. } => {
-                    Ok(self.offer_release(job, release))
+                    Ok(self.offer_release(job, release, desktop))
                 }
                 UpdateStatus::Current { .. } | UpdateStatus::Ahead { .. } => {
                     Ok(UpdateOutcome::Current)
@@ -193,10 +195,15 @@ impl SettingsUpdates {
         }
     }
 
-    fn offer_release(&mut self, source: UpdateJob, release: Release) -> UpdateOutcome {
+    fn offer_release(
+        &mut self,
+        source: UpdateJob,
+        release: Release,
+        desktop: &Session,
+    ) -> UpdateOutcome {
         let version = display_version(&release.version);
         let notes = display_notes(&release.notes);
-        let can_restart = can_restart(&release);
+        let can_restart = can_restart(&release, desktop);
         self.offer = Some(Offer { source, release });
         UpdateOutcome::Available {
             version,
@@ -206,9 +213,8 @@ impl SettingsUpdates {
     }
 }
 
-fn can_restart(release: &Release) -> bool {
-    release.timing == InstallTiming::RestartDock
-        && Supervisor::inherited().is_some_and(|host| host.is_attached())
+fn can_restart(release: &Release, desktop: &Session) -> bool {
+    release.timing == InstallTiming::RestartDock && desktop.has_attached_supervisor()
 }
 
 fn install(

@@ -2,26 +2,26 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
-use lotus_core::application::WindowApplicationAssignments;
+use lotus_core::application::{
+    ApplicationAssociations, ApplicationCatalogSnapshot, PinnedApplicationAssignment,
+    WindowApplicationAssignments,
+};
 use lotus_core::dock::DockItem;
 use lotus_core::search::{SearchCatalog, compose_catalog};
 use lotus_core::settings::DockSettings;
-use lotus_core::window::WindowInfo;
 use lotus_search::controller::CatalogRevision;
 use lotus_windows::icon_hydrator::{
     DockIconClient, HydratedDockIcon, HydratedLauncherIcon, HydratedSettingsIcon,
     HydratedSwitcherIcon, IconHydrationResult, IconHydrator, LauncherIconClient,
     SettingsIconClient, SwitcherIconClient,
 };
-use lotus_windows::search_catalog::{
-    ApplicationAssociations, ApplicationCatalogSnapshot, ApplicationResolver,
-    SearchCatalogCache,
-};
+use lotus_windows::search_catalog::{ApplicationResolver, SearchCatalogCache};
+use lotus_windows::window_tracker::WindowTracker;
 
 pub(super) struct ApplicationView {
     catalog: Arc<ApplicationCatalogSnapshot>,
     assignments: WindowApplicationAssignments,
-    window_revision: u64,
+    associations: ApplicationAssociations,
     binding_revision: u64,
 }
 
@@ -29,13 +29,13 @@ impl ApplicationView {
     fn new(
         catalog: Arc<ApplicationCatalogSnapshot>,
         assignments: WindowApplicationAssignments,
-        window_revision: u64,
+        associations: ApplicationAssociations,
         binding_revision: u64,
     ) -> Self {
         Self {
             catalog,
             assignments,
-            window_revision,
+            associations,
             binding_revision,
         }
     }
@@ -49,7 +49,11 @@ impl ApplicationView {
     }
 
     pub(super) const fn window_revision(&self) -> u64 {
-        self.window_revision
+        self.assignments.window_revision
+    }
+
+    pub(super) fn pinned_assignments(&self) -> &[PinnedApplicationAssignment] {
+        &self.associations.pins
     }
 
     pub(super) const fn binding_revision(&self) -> u64 {
@@ -61,8 +65,6 @@ pub(super) struct ApplicationServices {
     catalog: SearchCatalogCache,
     icon_hydrator: IconHydrator,
     resolver: ApplicationResolver,
-    associations: ApplicationAssociations,
-    binding_revision: u64,
     view: Arc<ApplicationView>,
 }
 
@@ -114,10 +116,11 @@ pub(super) struct HydratedIconBatch {
 
 impl ApplicationServices {
     pub(super) fn new(
-        windows: &[WindowInfo],
+        tracker: &WindowTracker,
         settings: &DockSettings,
-        window_revision: u64,
     ) -> Result<Self, lotus_windows::icon_hydrator::IconHydratorError> {
+        let windows = tracker.current_windows();
+        let window_revision = tracker.window_revision();
         let icon_hydrator = IconHydrator::start()?;
         let catalog = SearchCatalogCache::new();
         let snapshot = catalog.snapshot();
@@ -126,19 +129,12 @@ impl ApplicationServices {
         let mut resolver = ApplicationResolver::default();
         let assignments =
             resolver.resolve_all(windows, &snapshot, &associations, window_revision);
-        let view = Arc::new(ApplicationView::new(
-            snapshot,
-            assignments,
-            window_revision,
-            0,
-        ));
+        let view = Arc::new(ApplicationView::new(snapshot, assignments, associations, 0));
 
         Ok(Self {
             catalog,
             icon_hydrator,
             resolver,
-            associations,
-            binding_revision: 0,
             view,
         })
     }
@@ -165,12 +161,14 @@ impl ApplicationServices {
 
     pub(super) fn launcher_catalog<'a>(
         &self,
-        dock: &'a crate::app::DockRuntime,
+        items: &'a [DockItem],
+        hidden: &'a [String],
     ) -> LauncherCatalog<'a> {
         LauncherCatalog {
-            snapshot: self.catalog.snapshot(),
-            items: dock.items(),
-            hidden: &dock.settings().hidden_executables,
+            // Pair pins with the published view even if a worker just finished.
+            snapshot: self.snapshot(),
+            items,
+            hidden,
         }
     }
 
@@ -184,35 +182,33 @@ impl ApplicationServices {
 
     pub(super) fn reconcile_view(
         &mut self,
-        windows: &[WindowInfo],
+        tracker: &WindowTracker,
         settings: &DockSettings,
-        window_revision: u64,
     ) -> Arc<ApplicationView> {
+        let windows = tracker.current_windows();
+        let window_revision = tracker.window_revision();
         let catalog = self.catalog.snapshot();
         let associations =
             ApplicationAssociations::from_pins(&settings.pinned_apps, &catalog);
-        let bindings_changed = associations != self.associations;
-        if bindings_changed {
-            self.associations = associations;
-            self.binding_revision = self.binding_revision.wrapping_add(1);
-        }
+        let bindings_changed = associations != self.view.associations;
         if Arc::ptr_eq(&catalog, &self.view.catalog)
             && self.view.window_revision() == window_revision
-            && self.view.binding_revision() == self.binding_revision
+            && !bindings_changed
         {
             return self.view();
         }
-        let assignments = self.resolver.resolve_all(
-            windows,
-            &catalog,
-            &self.associations,
-            window_revision,
-        );
+        let binding_revision = self
+            .view
+            .binding_revision
+            .wrapping_add(u64::from(bindings_changed));
+        let assignments =
+            self.resolver
+                .resolve_all(windows, &catalog, &associations, window_revision);
         self.view = Arc::new(ApplicationView::new(
             catalog,
             assignments,
-            window_revision,
-            self.binding_revision,
+            associations,
+            binding_revision,
         ));
         self.view()
     }

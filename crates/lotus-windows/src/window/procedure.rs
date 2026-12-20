@@ -148,16 +148,7 @@ impl WindowState {
                 self.push_event(DockEvent::Pointer(event));
             }
             WindowKind::Status => self.push_event(StatusEvent::Pointer(event)),
-            WindowKind::Search => match event {
-                PointerEvent::Moved { x, y } => {
-                    self.push_event(SearchEvent::PointerMoved { x, y });
-                }
-                PointerEvent::Left => self.push_event(SearchEvent::PointerLeft),
-                PointerEvent::LeftButtonReleased { x, y } => {
-                    self.push_event(SearchEvent::PointerReleased { x, y });
-                }
-                PointerEvent::LeftButtonPressed { .. } | PointerEvent::Cancelled => {}
-            },
+            WindowKind::Search => self.push_event(SearchEvent::Pointer(event)),
             WindowKind::ContextMenu => match event {
                 PointerEvent::Moved { x, y } => {
                     self.push_event(ContextMenuEvent::PointerMoved { x, y });
@@ -205,6 +196,19 @@ impl WindowState {
         self.interaction_generation
             .set(self.interaction_generation.get().wrapping_add(1));
         self.clear_events();
+    }
+
+    pub(super) fn discard_dock_input(&self) -> bool {
+        if !self.pending.discard_dock_input() {
+            return false;
+        }
+        self.left_button_pressed.set(false);
+        true
+    }
+
+    pub(super) fn discard_search_pointer(&self) {
+        self.pending.clear_search_pointer();
+        self.left_button_pressed.set(false);
     }
 
     pub(super) fn advance_switcher_input(&self) {

@@ -1,10 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::{ApplicationEntry, InstalledLauncher};
-use crate::application::{
-    ApplicationKey, LaunchSpec, RegisteredApplication, is_shared_host_executable,
-    normalized_executable_name,
-};
+use crate::application::{ApplicationKey, LaunchSpec, RegisteredApplication};
 
 #[derive(Clone, Debug)]
 pub struct InstalledCatalog {
@@ -125,13 +122,7 @@ fn strong_merge_keys(application: &RegisteredApplication) -> Vec<String> {
     if let Some(id) = application.app_user_model_id.as_deref() {
         keys.push(format!("registered:{}", id.to_lowercase()));
     }
-    let shared_host = application.is_host_app
-        || application
-            .canonical_executables
-            .iter()
-            .filter_map(|path| normalized_executable_name(path))
-            .any(|name| is_shared_host_executable(&name));
-    if !shared_host {
+    if !application.is_shared_host() {
         keys.push(format!("launch:{}", application.launch.signature()));
         keys.extend(
             application

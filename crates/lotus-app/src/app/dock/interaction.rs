@@ -6,10 +6,9 @@ use lotus_windows::WindowHandle;
 use lotus_windows::activation::foreground_window;
 use lotus_windows::dialog::show_error;
 use lotus_windows::responsiveness::LayoutOperation;
-use lotus_windows::window::{
-    DockContextRequest, PointerEvent, PopupAlignment, SignedPoint,
-};
+use lotus_windows::window::{DockEvent, DockSurface};
 
+use super::pointer::{DockAction, DockSource};
 use super::projection::media_source_matches_item;
 use super::{DockRuntime, NATIVE_ICON_SAMPLE_SCALE};
 use crate::app::activation;
@@ -18,18 +17,6 @@ use crate::app::visuals::{DockHitTarget, DockIcon, NativePickerWindow};
 impl DockRuntime {
     pub(in crate::app) fn hit_test(&self, x: i32, y: i32) -> Option<DockHitTarget> {
         super::pointer::hit_test(&self.scene, x, y, LayoutOperation::DockHitTest)
-    }
-
-    pub(in crate::app) fn popup_target_anchor(
-        &self,
-        request: DockContextRequest,
-    ) -> Option<(DockHitTarget, SignedPoint, PopupAlignment)> {
-        super::pointer::popup_target_anchor(
-            &self.scene,
-            self.status_owner,
-            request,
-            LayoutOperation::DockPopup,
-        )
     }
 
     pub(in crate::app) fn item(&self, source_index: usize) -> Option<&DockItem> {
@@ -76,7 +63,7 @@ impl DockRuntime {
     }
 
     pub(in crate::app) fn picker_windows(
-        &mut self,
+        &self,
         source_index: usize,
         foreground: Option<TrackedWindowKey>,
     ) -> Vec<NativePickerWindow> {
@@ -97,10 +84,13 @@ impl DockRuntime {
             .scene
             .icon_size_pixels()
             .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
-        let icon = self.assets.picker_icon(item, size).map_or(
-            DockIcon::Embedded(EmbeddedIcon::FluentOpen),
-            DockIcon::Raster,
-        );
+        let icon = self
+            .assets
+            .hydrated_icon(item, &self.settings, size)
+            .map_or(
+                DockIcon::Embedded(EmbeddedIcon::FluentOpen),
+                DockIcon::Raster,
+            );
         ordered
             .into_iter()
             .map(|window| {
@@ -186,32 +176,43 @@ impl DockRuntime {
             .pointer_moved(&mut self.scene, target, x, y)
     }
 
-    pub(in crate::app) fn handle_pointer_event(
-        &mut self,
-        event: PointerEvent,
-    ) -> super::DockInteractionOutcome {
-        super::pointer::dock_event(
-            &mut self.scene,
-            &mut self.interaction,
-            event,
-            LayoutOperation::DockHitTest,
-        )
-    }
-
-    pub(in crate::app) fn pointer_cancelled(&mut self) -> bool {
+    pub(in crate::app) fn cancel_pointer(&mut self) -> bool {
         self.interaction.cancel(&mut self.scene)
     }
 
-    pub(in crate::app) fn activate(&mut self, target: DockHitTarget, owner: WindowHandle) {
-        let DockHitTarget::Item(source_index) = target else {
-            return;
-        };
+    pub(in crate::app) fn resolve_input(
+        &mut self,
+        event: DockEvent,
+        surface: &DockSurface,
+    ) -> (bool, Option<DockAction>) {
+        DockSource::Primary.resolve(
+            event,
+            &mut self.scene,
+            &mut self.interaction,
+            surface,
+            self.interaction_revision,
+        )
+    }
+
+    pub(in crate::app) fn shortcut_item(&self, position: usize) -> Option<usize> {
+        self.scene
+            .items()
+            .iter()
+            .filter(|item| !item.is_exiting())
+            .nth(position)
+            .map(lotus_dock::scene::DockItem::source_index)
+    }
+
+    pub(in crate::app) fn activate_item(
+        &mut self,
+        source_index: usize,
+        owner: WindowHandle,
+    ) {
         let foreground = foreground_window();
-        let Some(item) = self.model.items().get(source_index).cloned() else {
+        let Some(item) = self.model.items().get(source_index) else {
             return;
         };
-        let display_name = item.display_name.clone();
-        match activation::activate_application(&item, foreground) {
+        match activation::activate_application(item, foreground) {
             Ok(outcome) => {
                 if let Some(window) = outcome.focused_key() {
                     self.record_window_activation(source_index, window);
@@ -231,7 +232,7 @@ impl DockRuntime {
                 show_error(
                     owner,
                     "Lotus",
-                    &format!("Lotus could not activate {display_name}.\n\n{error}"),
+                    &format!("Lotus could not activate {}.\n\n{error}", item.display_name),
                 );
             }
         }

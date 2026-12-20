@@ -1,22 +1,24 @@
+use lotus_core::dock::DockItem;
 use lotus_ui::frame::FramePass;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::DockWindow;
 
-use super::ModuleHost;
-use crate::app::dock::DockRuntime;
+use super::ShellRuntime;
 use crate::app::{AppError, PresentationSurface};
 
-impl ModuleHost {
+impl ShellRuntime {
     pub(in crate::app) fn prepare_input_presentations(
         &mut self,
         dock: &DockWindow,
-        dock_model: &DockRuntime,
+        items: &[DockItem],
         graphics: &mut DeviceState,
     ) {
         let missing = self.lifecycle.input.prepare(std::time::Instant::now());
         if missing.search {
             self.applications.refresh_launcher_catalog_if_stale();
-            let catalog = self.applications.launcher_catalog(dock_model);
+            let catalog = self
+                .applications
+                .launcher_catalog(items, &self.applied.hidden_executables);
             if let Err(error) =
                 self.launcher
                     .prepare_presentation(catalog, dock.dpi(), graphics)
@@ -72,32 +74,30 @@ impl ModuleHost {
     pub(in crate::app) fn render_frames(
         &mut self,
         pass: &mut FramePass,
-        graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        if let Err(error) = self.launcher.render_frame(pass, graphics) {
-            error.mark_graphics_lost(graphics);
-            lotus_windows::diagnostics::record_error("search.render", &error);
+        if popup_failed("search.render", self.launcher.render_frame(pass))? {
             self.abandon_launcher();
         }
-        if let Err(error) = self.context_menu.render_frame(pass, graphics) {
-            lotus_windows::diagnostics::record_error("popup.render", &error);
-            self.hide_context_menu();
+        if popup_failed("popup.render", self.context_menu.render_frame(pass))? {
+            self.abandon_context_menu();
         }
-        if let Err(error) = self.switcher.render_frame(pass, graphics) {
-            error.mark_graphics_lost(graphics);
-            lotus_windows::diagnostics::record_error("alt_tab.render", &error);
+        if popup_failed("alt_tab.render", self.switcher.render_frame(pass))? {
             self.abandon_switcher();
         }
-
-        let available = graphics.ready().is_some();
+        self.status.render_frame(pass)?;
+        self.monitors.render_frame(pass)?;
         self.lifecycle
             .input
             .set_ready(lotus_windows::input::InputReadiness {
-                search: available && self.launcher.presentation_ready(),
-                switcher: available && self.switcher.presentation_ready(),
+                search: self.launcher.presentation_ready(),
+                switcher: self.switcher.presentation_ready(),
             });
-        self.status.render_frame(pass, graphics)?;
-        self.monitors.render_frame(pass, graphics)
+        Ok(())
+    }
+
+    fn abandon_context_menu(&mut self) {
+        self.hide_context_menu();
+        self.context_menu.discard_surface();
     }
 
     pub(in crate::app) fn invalidate_surfaces(&mut self) {
@@ -110,12 +110,35 @@ impl ModuleHost {
 
     pub(in crate::app) fn recover_surfaces(
         &mut self,
-        device: &lotus_windows::graphics::GraphicsDevice,
+        device: &lotus_windows::graphics::DeviceRecovery<'_>,
     ) -> Result<(), AppError> {
-        self.launcher.recover_surface(device)?;
-        self.context_menu.recover_surface(device)?;
-        self.switcher.recover_surface(device)?;
+        if popup_failed("search.recover", self.launcher.recover_surface(device))? {
+            self.abandon_launcher();
+        }
+        if popup_failed("popup.recover", self.context_menu.recover_surface(device))? {
+            self.abandon_context_menu();
+        }
+        if popup_failed("alt_tab.recover", self.switcher.recover_surface(device))? {
+            self.abandon_switcher();
+        }
         self.status.recover_surfaces(device)?;
         self.monitors.recover_surfaces(device)
+    }
+}
+
+// Device loss interrupts the entire pass. A local error only retires this popup.
+fn popup_failed(
+    operation: &'static str,
+    result: Result<(), AppError>,
+) -> Result<bool, AppError> {
+    match result {
+        Ok(()) => Ok(false),
+        Err(
+            error @ AppError::Surface(lotus_windows::graphics::SurfaceError::DeviceLost(_)),
+        ) => Err(error),
+        Err(error) => {
+            lotus_windows::diagnostics::record_error(operation, &error);
+            Ok(true)
+        }
     }
 }

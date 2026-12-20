@@ -9,7 +9,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSELAST, WM_QUIT, WM_TIMER,
 };
 
-use crate::WindowHandle;
+use crate::{WindowHandle, messages};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkerWake {
+    SearchCatalog,
+    Update,
+    Media,
+    Icons,
+}
 
 pub struct NativeMessage(MSG);
 
@@ -18,7 +26,7 @@ impl NativeMessage {
         self.0.message
     }
 
-    pub const fn parameter(&self) -> usize {
+    pub(crate) const fn parameter(&self) -> usize {
         self.0.wParam.0
     }
 
@@ -26,11 +34,32 @@ impl NativeMessage {
         self.0.hwnd.0.is_null()
     }
 
-    pub const fn target_window(&self) -> Option<WindowHandle> {
+    pub(crate) const fn target_window(&self) -> Option<WindowHandle> {
         if self.is_thread_message() {
             None
         } else {
             Some(WindowHandle::from_raw(self.0.hwnd))
+        }
+    }
+
+    pub const fn is_continuation(&self) -> bool {
+        self.is_thread_message() && self.id() == messages::RUNTIME_CONTINUATION
+    }
+
+    pub const fn is_input_wake(&self) -> bool {
+        self.is_thread_message() && self.id() == messages::INPUT_WAKE
+    }
+
+    pub const fn worker_wake(&self) -> Option<WorkerWake> {
+        if !self.is_thread_message() {
+            return None;
+        }
+        match self.id() {
+            messages::SEARCH_CATALOG_WAKE => Some(WorkerWake::SearchCatalog),
+            messages::UPDATE_WAKE => Some(WorkerWake::Update),
+            messages::MEDIA_WAKE => Some(WorkerWake::Media),
+            messages::ICON_HYDRATION_WAKE => Some(WorkerWake::Icons),
+            _ => None,
         }
     }
 
@@ -93,7 +122,7 @@ pub fn post_runtime_continuation() -> bool {
     unsafe {
         PostThreadMessageW(
             GetCurrentThreadId(),
-            crate::messages::RUNTIME_CONTINUATION,
+            messages::RUNTIME_CONTINUATION,
             WPARAM(0),
             LPARAM(0),
         )
@@ -112,7 +141,7 @@ impl UiThreadWake {
     pub fn settings_persistence() -> Self {
         Self {
             thread_id: unsafe { GetCurrentThreadId() },
-            message: crate::messages::SETTINGS_PERSISTENCE_WAKE,
+            message: messages::SETTINGS_PERSISTENCE_WAKE,
         }
     }
 
@@ -120,14 +149,6 @@ impl UiThreadWake {
         unsafe { PostThreadMessageW(self.thread_id, self.message, WPARAM(0), LPARAM(0)) }
             .is_ok()
     }
-}
-
-pub const fn is_settings_persistence_wake(message: u32) -> bool {
-    message == crate::messages::SETTINGS_PERSISTENCE_WAKE
-}
-
-pub const fn is_runtime_continuation(message: u32) -> bool {
-    message == crate::messages::RUNTIME_CONTINUATION
 }
 
 pub fn monotonic_millis() -> u64 {

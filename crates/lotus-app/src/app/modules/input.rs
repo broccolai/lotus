@@ -1,23 +1,12 @@
+use lotus_core::dock::DockItem;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::input::{InputDelivery, PendingShortcut};
 use lotus_windows::window::DockWindow;
 use lotus_windows::window_tracker::WindowTracker;
 
-use super::ModuleHost;
-use crate::app::DockRuntime;
+use super::{PresentationChange, ShellRuntime};
 
-pub(in crate::app) enum InputDrainOutcome {
-    NoPresentationChange,
-    RequestFrame,
-}
-
-impl InputDrainOutcome {
-    pub(in crate::app) const fn requests_frame(&self) -> bool {
-        matches!(self, Self::RequestFrame)
-    }
-}
-
-impl ModuleHost {
+impl ShellRuntime {
     pub(in crate::app) fn input_enabled(&self) -> bool {
         self.lifecycle.input.needs_heartbeat()
     }
@@ -29,9 +18,9 @@ impl ModuleHost {
     pub(in crate::app) fn heartbeat_input(
         &mut self,
         dock: &DockWindow,
-        dock_model: &DockRuntime,
+        items: &[DockItem],
         graphics: &mut DeviceState,
-    ) -> InputDrainOutcome {
+    ) -> PresentationChange {
         if self.lifecycle.input.heartbeat() {
             self.abandon_switcher();
         }
@@ -39,10 +28,10 @@ impl ModuleHost {
         if graphics.ready().is_some()
             && self.lifecycle.input.retry_due(std::time::Instant::now())
         {
-            self.prepare_input_presentations(dock, dock_model, graphics);
-            return InputDrainOutcome::RequestFrame;
+            self.prepare_input_presentations(dock, items, graphics);
+            return PresentationChange::Frame;
         }
-        InputDrainOutcome::NoPresentationChange
+        PresentationChange::None
     }
 
     pub(in crate::app) fn runtime_capabilities_ready(&self) -> bool {
@@ -59,11 +48,11 @@ impl ModuleHost {
         &mut self,
         dock: &DockWindow,
         tracker: &WindowTracker,
-        dock_model: &DockRuntime,
+        items: &[DockItem],
         graphics: &mut DeviceState,
-    ) -> InputDrainOutcome {
+    ) -> PresentationChange {
         let Some(mut batch) = self.lifecycle.input.drain() else {
-            return InputDrainOutcome::NoPresentationChange;
+            return PresentationChange::None;
         };
 
         let mut changed = false;
@@ -83,8 +72,9 @@ impl ModuleHost {
                         self.abandon_switcher();
                         shortcut.reject();
                     } else if !shortcut.claim() {
-                        // Cleanup may have retired this sequence during native preparation.
-                        self.abandon_switcher();
+                        // A retired sequence cancels the session. The prepared
+                        // surface is still usable by the next shortcut.
+                        self.switcher.hide();
                     }
                 }
                 InputDelivery::CycleSwitcher(delta) => self.switcher.cycle_by(delta),
@@ -92,7 +82,7 @@ impl ModuleHost {
                 InputDelivery::DismissSwitcher => self.switcher.hide(),
                 InputDelivery::ToggleSearch(shortcut) => {
                     changed |=
-                        self.toggle_search_from_input(shortcut, dock, dock_model, graphics);
+                        self.toggle_search_from_input(shortcut, dock, items, graphics);
                     continue;
                 }
             }
@@ -100,9 +90,9 @@ impl ModuleHost {
         }
 
         if changed {
-            InputDrainOutcome::RequestFrame
+            PresentationChange::Frame
         } else {
-            InputDrainOutcome::NoPresentationChange
+            PresentationChange::None
         }
     }
 
@@ -110,7 +100,7 @@ impl ModuleHost {
         &mut self,
         shortcut: PendingShortcut<'_>,
         dock: &DockWindow,
-        dock_model: &DockRuntime,
+        items: &[DockItem],
         graphics: &mut DeviceState,
     ) -> bool {
         if self.launcher_is_visible() {
@@ -122,7 +112,7 @@ impl ModuleHost {
         }
 
         // Opening can fail or outlive the input sequence. Claim only after it succeeds.
-        if let Err(error) = self.open_launcher(dock, dock_model, graphics) {
+        if let Err(error) = self.open_launcher(dock, items, graphics) {
             lotus_windows::diagnostics::record_error("input.search", &error);
             shortcut.reject();
             return true;

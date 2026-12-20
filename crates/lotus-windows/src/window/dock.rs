@@ -4,8 +4,7 @@ use std::rc::Rc;
 use lotus_core::fullscreen::ScreenRect;
 use lotus_core::settings::{DockSettings, DockZone};
 use lotus_ui::geometry::{DpiScale, NonZeroPhysicalSize};
-use windows::Win32::Foundation::{E_INVALIDARG, HWND, POINT};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Foundation::{E_INVALIDARG, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -21,11 +20,9 @@ use lotus_dock::appbar::AppBarLayout;
 use super::context_menu::ContextMenuWindow;
 use crate::platform::windows::backdrop;
 use crate::platform::windows::display::{ScreenArea, primary_display};
-use crate::platform::windows::interaction::drag_threshold;
 use crate::platform::windows::native_window::{
     Activation, WindowCreation, WindowHandle, WindowPlacement, current_instance,
 };
-use crate::window::events::SignedPoint;
 use crate::window::procedure::{DockEvent, WindowClass, WindowState};
 use crate::window::search::SearchWindow;
 use crate::window::status::{DockReplicaWindow, StatusWindow};
@@ -232,21 +229,8 @@ impl DockWindow {
         self.surface.window.client_size()
     }
 
-    pub fn client_to_screen(&self, point: SignedPoint) -> Result<SignedPoint> {
-        let mut native = POINT {
-            x: point.x,
-            y: point.y,
-        };
-
-        unsafe { ClientToScreen(self.hwnd(), &raw mut native) }.ok()?;
-        Ok(SignedPoint {
-            x: native.x,
-            y: native.y,
-        })
-    }
-
-    pub fn drag_threshold(&self) -> (u32, u32) {
-        drag_threshold(self.hwnd())
+    pub fn discard_pending_input(&self) -> bool {
+        self.surface.window.state().discard_dock_input()
     }
 
     pub fn drain_events_up_to(

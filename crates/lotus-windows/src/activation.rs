@@ -298,16 +298,6 @@ pub fn launch_target(
     measure_activation(|| shell_launch::request(LaunchRequest::new(target, arguments)?))
 }
 
-/// Ask the registered Windows handler for a rectangular snip. Completion only
-/// confirms that the shell accepted the request, not that the overlay appeared.
-pub fn request_screen_clip() -> Result<LaunchTicket, ActivationError> {
-    // Snipping Tool 11.2307 uses the legacy capture URI and its shell open verb.
-    launch_target(
-        "ms-screenclip:capture?mode=default&clippingMode=Rectangle",
-        None,
-    )
-}
-
 pub fn take_launch_completions() -> Vec<LaunchCompletion> {
     shell_launch::take_completions()
 }

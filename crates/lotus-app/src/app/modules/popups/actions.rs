@@ -4,34 +4,41 @@ use lotus_windows::WindowHandle;
 use lotus_windows::dialog::show_error;
 use lotus_windows::graphics::DeviceState;
 
-use crate::app::modules::ModuleHost;
-use crate::app::settings_persistence::{SettingsPersistence, SettingsSaveReason};
+use crate::app::modules::ShellRuntime;
+use crate::app::settings_persistence::SettingsSaveReason;
 use crate::app::system_actions::{Confirmation, SystemAction, execute_system_action};
 use crate::app::visuals::{AppMenuAction, ContextMenuAction, PopupAction, PowerAction};
 use crate::app::{AppError, DockRuntime, activation};
 
-impl ModuleHost {
+impl ShellRuntime {
     pub(super) fn execute_popup_action(
         &mut self,
         action: PopupAction,
         owner: WindowHandle,
         graphics: &mut DeviceState,
         dock_model: &mut DockRuntime,
-        persistence: &SettingsPersistence,
     ) -> Result<(), AppError> {
         match action {
             PopupAction::Tray {
                 token,
-                origin,
+                icon_bounds,
                 gesture,
             } => {
-                if let Some(tray) = self.desktop.tray() {
-                    tray.activate(token, gesture, self.context_menu.handle(), origin);
-                }
+                let result = self.desktop.tray().map(|tray| {
+                    tray.activate(token, gesture, self.context_menu.handle(), icon_bounds)
+                });
                 let _ = self.context_menu.hide();
+                if let Some(Err(error)) = result {
+                    lotus_windows::diagnostics::record_error("tray.activate", &error);
+                    show_error(
+                        owner,
+                        "Lotus",
+                        &format!("Lotus could not notify that application.\n\n{error}"),
+                    );
+                }
             }
             PopupAction::System(ContextMenuAction::OpenSettings) => {
-                self.open_settings(dock_model);
+                self.open_settings();
             }
             PopupAction::System(ContextMenuAction::RequestShutdown) => {
                 self.context_menu.open_power(graphics)?;
@@ -50,13 +57,7 @@ impl ModuleHost {
                     );
                     return Ok(());
                 };
-                self.execute_app_menu_action(
-                    action,
-                    source_index,
-                    owner,
-                    dock_model,
-                    persistence,
-                );
+                self.execute_app_menu_action(action, source_index, owner, dock_model);
             }
             PopupAction::Activate(key) => match activation::activate_exact(key) {
                 Ok(outcome) => {
@@ -125,19 +126,21 @@ impl ModuleHost {
         source_index: usize,
         owner: WindowHandle,
         dock_model: &mut DockRuntime,
-        persistence: &SettingsPersistence,
     ) {
         match action {
             AppMenuAction::Open => dock_model.open_new(source_index, owner),
             AppMenuAction::CustomizeIcon => {
-                self.open_application_icon_manager(dock_model, source_index);
+                if let Some(item) = dock_model.item(source_index) {
+                    self.open_application_icon_manager(item);
+                }
             }
 
             AppMenuAction::SetPinned(pinned) => {
                 let settings = dock_model.prepare_pinned(source_index, pinned);
                 if let Some(settings) = settings
-                    && let Err(error) =
-                        persistence.request_save(SettingsSaveReason::Pin, settings)
+                    && let Err(error) = self
+                        .persistence
+                        .request_save(SettingsSaveReason::Pin, settings)
                 {
                     show_error(owner, "Lotus", error.message());
                 }

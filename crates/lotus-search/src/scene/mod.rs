@@ -78,6 +78,7 @@ pub struct LauncherScene<Asset> {
     results: Vec<LauncherResult<Asset>>,
     selected: Option<usize>,
     hovered: Option<usize>,
+    pressed: Option<usize>,
     first_visible_result: usize,
     total_results: usize,
     footer_time: String,
@@ -107,6 +108,7 @@ impl<Asset> LauncherScene<Asset> {
             results,
             selected,
             hovered: None,
+            pressed: None,
             first_visible_result: 0,
             total_results,
             footer_time: String::new(),
@@ -122,6 +124,7 @@ impl<Asset> LauncherScene<Asset> {
     pub fn set_available_size(&mut self, size: Option<NonZeroPhysicalSize>) {
         if self.available_size != size {
             self.available_size = size;
+            self.pressed = None;
             self.hovered = None;
         }
     }
@@ -142,6 +145,7 @@ impl<Asset> LauncherScene<Asset> {
         let Some(dpi) = NonZeroU32::new(dpi) else {
             return false;
         };
+        self.pressed = None;
         self.dpi = dpi;
         true
     }
@@ -250,6 +254,14 @@ impl<Asset> LauncherScene<Asset> {
         }
         self.footer_time = footer_time;
         true
+    }
+
+    pub fn press_result(&mut self, row: Option<usize>) {
+        self.pressed = row.filter(|&index| index < self.results.len());
+    }
+
+    pub fn release_result(&mut self, row: Option<usize>) -> Option<usize> {
+        self.pressed.take().filter(|&pressed| Some(pressed) == row)
     }
 
     pub fn set_hovered(&mut self, hovered: Option<usize>) -> bool {

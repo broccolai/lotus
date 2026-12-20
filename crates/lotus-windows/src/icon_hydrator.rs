@@ -7,7 +7,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use lotus_core::application::{ApplicationPresentationIcon, is_shared_host_executable};
+use lotus_core::application::{
+    ApplicationKey, ApplicationPresentationIcon, is_shared_host_executable,
+};
 use lotus_core::window::TrackedWindowKey;
 use lotus_ui::icon::RasterIcon;
 use thiserror::Error;
@@ -46,8 +48,9 @@ pub struct SwitcherIconRequest {
     pub settings_revision: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DockIconRequest {
+    pub application_key: ApplicationKey,
     pub identity: String,
     pub window: Option<TrackedWindowKey>,
     pub executable_path: PathBuf,
@@ -92,14 +95,9 @@ pub struct HydratedSwitcherIcon {
     pub icon: Option<RasterIcon>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HydratedDockIcon {
-    pub identity: String,
-    pub window: Option<TrackedWindowKey>,
-    pub executable_path: PathBuf,
-    pub presentation_icon: ApplicationPresentationIcon,
-    pub custom_image_path: Option<PathBuf>,
-    pub pixel_size: u32,
+    pub request: DockIconRequest,
     pub icon: Option<RasterIcon>,
 }
 
@@ -165,10 +163,6 @@ pub struct SettingsIconClient {
 pub struct IconHydrator {
     shared: Arc<SharedState>,
     worker: BackgroundWorker,
-}
-
-pub const fn is_icon_hydration_wake(message: u32) -> bool {
-    message == ICON_HYDRATION_WAKE
 }
 
 struct SharedState {
@@ -417,7 +411,7 @@ fn hydrate_icons(
             ),
             Work::Dock { requests, epoch } => (
                 requests
-                    .iter()
+                    .into_iter()
                     .filter(|_| current_epoch(shared, Consumer::Dock) == Some(epoch))
                     .map(|request| {
                         IconHydrationResult::Dock(hydrate_dock_icon(
@@ -544,7 +538,7 @@ fn current_epoch(shared: &SharedState, consumer: Consumer) -> Option<u64> {
 }
 
 fn hydrate_dock_icon(
-    request: &DockIconRequest,
+    request: DockIconRequest,
     native_icons: &mut NativeIconCache,
     custom_images: &mut CustomImageCache,
 ) -> HydratedDockIcon {
@@ -566,15 +560,7 @@ fn hydrate_dock_icon(
                 request.pixel_size,
             ),
         });
-    HydratedDockIcon {
-        identity: request.identity.clone(),
-        window: request.window,
-        executable_path: request.executable_path.clone(),
-        presentation_icon: request.presentation_icon.clone(),
-        custom_image_path: request.custom_image_path.clone(),
-        pixel_size: request.pixel_size,
-        icon,
-    }
+    HydratedDockIcon { request, icon }
 }
 
 fn hydrate_settings_icon(
@@ -767,12 +753,7 @@ fn same_request(left: &IconHydrationResult, right: &IconHydrationResult) -> bool
                 && left.settings_revision == right.settings_revision
         }
         (IconHydrationResult::Dock(left), IconHydrationResult::Dock(right)) => {
-            left.identity == right.identity
-                && left.window == right.window
-                && left.executable_path == right.executable_path
-                && left.presentation_icon == right.presentation_icon
-                && left.custom_image_path == right.custom_image_path
-                && left.pixel_size == right.pixel_size
+            left.request == right.request
         }
         (IconHydrationResult::Settings(left), IconHydrationResult::Settings(right)) => {
             left.target == right.target

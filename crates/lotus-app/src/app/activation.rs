@@ -315,6 +315,6 @@ fn classify_native_error(error: ActivationError) -> Result<NativeOutcome, Activa
     }
 }
 
-fn record_stale_target(context: &str, message: &str) {
+fn record_stale_target(context: &'static str, message: &str) {
     lotus_windows::diagnostics::record_diagnostic(context, message);
 }

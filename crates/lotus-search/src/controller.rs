@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use lotus_core::launcher_model::{LauncherModel, QueryEdit, SelectionMove};
+use lotus_core::launcher_model::{LauncherModel, QueryEdit, ResultList, SelectionMove};
 use lotus_core::search::{ApplicationEntry, SearchCatalog, SearchUsage};
 
 use crate::calculator::{Calculation, calculate};
@@ -28,11 +28,19 @@ pub struct SearchController {
     model: LauncherModel,
     catalog_revision: Option<CatalogRevision>,
     command_set: CommandSet,
-    command_results: Vec<CommandEntry>,
-    command_selected: Option<usize>,
-    command_visible_start: usize,
-    calculation: Option<Calculation>,
-    result_limit: usize,
+    active: ActiveResults,
+}
+
+enum ActiveResults {
+    Applications,
+    Commands(ResultList<CommandEntry>),
+    Calculator(Calculation),
+}
+
+pub enum SearchSubmission {
+    Application(ApplicationEntry),
+    Command(CommandId),
+    Calculation(String),
 }
 
 impl SearchController {
@@ -41,11 +49,7 @@ impl SearchController {
             model: LauncherModel::with_usage(result_limit, usage),
             catalog_revision: None,
             command_set,
-            command_results: Vec::new(),
-            command_selected: None,
-            command_visible_start: 0,
-            calculation: None,
-            result_limit,
+            active: ActiveResults::Applications,
         }
     }
 
@@ -70,11 +74,9 @@ impl SearchController {
         revision: CatalogRevision,
         compose: impl FnOnce() -> SearchCatalog,
     ) -> bool {
-        if revision.generation == 0
-            || self.catalog_revision.is_some_and(|current| {
-                current == revision || current.generation > revision.generation
-            })
-        {
+        if self.catalog_revision.is_some_and(|current| {
+            current == revision || current.generation > revision.generation
+        }) {
             return false;
         }
         self.model.replace_catalog(compose());
@@ -104,39 +106,26 @@ impl SearchController {
     }
 
     pub fn move_selection(&mut self, direction: SelectionMove) {
-        if self.is_command_mode() {
-            self.move_command_selection(direction);
-            return;
+        match &mut self.active {
+            ActiveResults::Applications => self.model.move_selection(direction),
+            ActiveResults::Commands(commands) => commands.move_selection(direction),
+            ActiveResults::Calculator(_) => {}
         }
-        if self.is_calculator_mode() {
-            return;
-        }
-        self.model.move_selection(direction);
     }
 
     pub fn select_index(&mut self, index: usize) -> bool {
-        if self.is_command_mode() {
-            return self.select_command(index);
+        match &mut self.active {
+            ActiveResults::Applications => self.model.select_index(index),
+            ActiveResults::Commands(commands) => commands.select_index(index),
+            ActiveResults::Calculator(_) => false,
         }
-        if self.is_calculator_mode() {
-            return false;
-        }
-        self.model.select_index(index)
     }
 
     pub fn set_result_limit(&mut self, result_limit: usize) -> bool {
-        if self.result_limit == result_limit {
-            return false;
+        if let ActiveResults::Commands(commands) = &mut self.active {
+            commands.set_limit(result_limit);
         }
-        self.result_limit = result_limit;
-        let _changed = self.model.set_result_limit(result_limit);
-        self.command_selected = if result_limit == 0 || self.command_results.is_empty() {
-            None
-        } else {
-            Some(self.command_selected.unwrap_or(0))
-        };
-        self.ensure_command_visible();
-        true
+        self.model.set_result_limit(result_limit)
     }
 
     pub fn query(&self) -> &str {
@@ -147,89 +136,79 @@ impl SearchController {
         self.model.query_cursor()
     }
 
-    pub fn mode(&self) -> SearchMode {
-        if self.is_command_mode() {
-            SearchMode::Commands
-        } else if self.is_calculator_mode() {
-            SearchMode::Calculator
-        } else {
-            SearchMode::Applications
+    pub const fn mode(&self) -> SearchMode {
+        match self.active {
+            ActiveResults::Applications => SearchMode::Applications,
+            ActiveResults::Commands(_) => SearchMode::Commands,
+            ActiveResults::Calculator(_) => SearchMode::Calculator,
         }
     }
 
     pub fn results(&self) -> impl ExactSizeIterator<Item = &ApplicationEntry> + Clone {
-        self.model.results()
+        let count = if self.mode() == SearchMode::Applications {
+            self.model.result_limit()
+        } else {
+            0
+        };
+        self.model.results().take(count)
     }
 
     pub fn commands(&self) -> &[CommandEntry] {
-        let end = self
-            .command_visible_start
-            .saturating_add(self.result_limit)
-            .min(self.command_results.len());
-        &self.command_results[self.command_visible_start.min(end)..end]
-    }
-
-    pub fn is_command_mode(&self) -> bool {
-        command_query(self.model.query()).is_some()
-    }
-
-    pub fn is_calculator_mode(&self) -> bool {
-        !self.is_command_mode() && self.calculation.is_some()
+        match &self.active {
+            ActiveResults::Commands(commands) => commands.visible(),
+            _ => &[],
+        }
     }
 
     pub fn selected_index(&self) -> Option<usize> {
-        if self.is_command_mode() {
-            return self
-                .command_selected
-                .and_then(|index| index.checked_sub(self.command_visible_start))
-                .filter(|index| *index < self.commands().len());
+        match &self.active {
+            ActiveResults::Applications => self.model.selected_index(),
+            ActiveResults::Commands(commands) => commands.selected_index(),
+            ActiveResults::Calculator(_) => (self.model.result_limit() != 0).then_some(0),
         }
-        if self.is_calculator_mode() {
-            return (self.result_limit != 0).then_some(0);
-        }
-        self.model.selected_index()
     }
 
     pub fn visible_start(&self) -> usize {
-        if self.is_command_mode() {
-            self.command_visible_start
-        } else if self.is_calculator_mode() {
-            0
-        } else {
-            self.model.visible_start()
+        match &self.active {
+            ActiveResults::Applications => self.model.visible_start(),
+            ActiveResults::Commands(commands) => commands.visible_start(),
+            ActiveResults::Calculator(_) => 0,
         }
     }
 
     pub fn total_results(&self) -> usize {
-        if self.is_command_mode() {
-            self.command_results.len()
-        } else if self.is_calculator_mode() {
-            1
-        } else {
-            self.model.total_results()
+        match &self.active {
+            ActiveResults::Applications => self.model.total_results(),
+            ActiveResults::Commands(commands) => commands.total(),
+            ActiveResults::Calculator(_) => 1,
         }
     }
 
-    pub fn selected_entry(&self) -> Option<&ApplicationEntry> {
-        (!self.is_command_mode() && !self.is_calculator_mode())
-            .then(|| self.model.selected_entry())
-            .flatten()
-    }
-
-    pub fn selected_command(&self) -> Option<CommandId> {
-        self.is_command_mode()
-            .then(|| {
-                self.command_selected
-                    .and_then(|index| self.command_results.get(index))
-            })
-            .flatten()
-            .map(|entry| entry.id)
-    }
-
     pub fn selected_calculation(&self) -> Option<&Calculation> {
-        (self.is_calculator_mode() && self.result_limit != 0)
-            .then_some(self.calculation.as_ref())
-            .flatten()
+        match &self.active {
+            ActiveResults::Calculator(value) if self.model.result_limit() != 0 => {
+                Some(value)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn submission(&self) -> Option<SearchSubmission> {
+        match &self.active {
+            ActiveResults::Applications => self
+                .model
+                .selected_entry()
+                .cloned()
+                .map(SearchSubmission::Application),
+            ActiveResults::Commands(commands) => commands
+                .selected()
+                .map(|command| SearchSubmission::Command(command.id)),
+            ActiveResults::Calculator(_) => {
+                self.selected_calculation().map(|calculation| {
+                    SearchSubmission::Calculation(calculation.value.clone())
+                })
+            }
+        }
     }
 
     pub fn record_launch(&mut self, entry: &ApplicationEntry) -> bool {
@@ -240,72 +219,17 @@ impl SearchController {
         self.model.usage()
     }
 
-    fn refresh_commands(&mut self) {
-        let Some(query) = command_query(self.model.query()) else {
-            self.command_results.clear();
-            self.command_selected = None;
-            self.command_visible_start = 0;
-            return;
-        };
-
-        self.command_results = matching_commands(query, self.command_set);
-        self.command_selected =
-            (self.result_limit != 0 && !self.command_results.is_empty()).then_some(0);
-        self.command_visible_start = 0;
-    }
-
     fn refresh_special_results(&mut self) {
-        self.refresh_commands();
-        self.calculation = (!self.is_command_mode())
-            .then(|| calculate(self.model.query()))
-            .flatten();
-    }
-
-    fn move_command_selection(&mut self, direction: SelectionMove) {
-        if self.result_limit == 0 || self.command_results.is_empty() {
-            self.command_selected = None;
-            return;
-        }
-
-        let current = self.command_selected.unwrap_or(0);
-        self.command_selected = Some(match direction {
-            SelectionMove::Previous => current.saturating_sub(1),
-            SelectionMove::Next => current
-                .saturating_add(1)
-                .min(self.command_results.len() - 1),
-        });
-        self.ensure_command_visible();
-    }
-
-    fn select_command(&mut self, visible_index: usize) -> bool {
-        if visible_index >= self.commands().len() {
-            return false;
-        }
-        let Some(index) = self.command_visible_start.checked_add(visible_index) else {
-            return false;
+        let query = self.model.query();
+        self.active = if let Some(query) = command_query(query) {
+            let mut commands = ResultList::new(self.model.result_limit());
+            commands.replace(matching_commands(query, self.command_set));
+            ActiveResults::Commands(commands)
+        } else if let Some(value) = calculate(query) {
+            ActiveResults::Calculator(value)
+        } else {
+            ActiveResults::Applications
         };
-        if index >= self.command_results.len() || self.command_selected == Some(index) {
-            return false;
-        }
-
-        self.command_selected = Some(index);
-        self.ensure_command_visible();
-        true
-    }
-
-    fn ensure_command_visible(&mut self) {
-        let Some(selected) = self.command_selected else {
-            self.command_visible_start = 0;
-            return;
-        };
-        if self.result_limit == 0 {
-            self.command_visible_start = 0;
-        } else if selected < self.command_visible_start {
-            self.command_visible_start = selected;
-        } else if selected >= self.command_visible_start.saturating_add(self.result_limit) {
-            self.command_visible_start =
-                selected.saturating_add(1).saturating_sub(self.result_limit);
-        }
     }
 }
 

@@ -1,48 +1,40 @@
 use lotus_ui::frame::{FramePass, FrameTrigger};
-use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth, SurfaceError};
+use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth};
 
-use crate::app::modules::ModuleHost;
+use crate::app::modules::ShellRuntime;
 use crate::app::primary_dock::PrimaryDock;
 use crate::app::{AppError, DockRuntime};
 
-pub(super) fn flush_frame(
+pub(crate) fn flush_frame(
     primary_dock: &mut PrimaryDock,
     graphics: &mut DeviceState,
     dock_model: &mut DockRuntime,
-    auxiliary: &mut ModuleHost,
+    shell: &mut ShellRuntime,
     trigger: FrameTrigger,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     if graphics.health() == GraphicsDeviceHealth::Lost {
         primary_dock.window().set_animation_active(false)?;
-        return Ok(());
+        return Ok(false);
     }
     let mut pass = FramePass::new(trigger);
-    let device_generation = graphics.generation();
-    primary_dock.render_in_frame(&mut pass, graphics, dock_model)?;
-    match auxiliary.render_frames(&mut pass, graphics) {
-        Ok(()) => {}
-        Err(AppError::Surface(SurfaceError::DeviceLost(loss))) => {
-            graphics.mark_lost(loss);
-            primary_dock.window().set_animation_active(false)?;
-            return Ok(());
+    let result = primary_dock
+        .render_in_frame(&mut pass, dock_model)
+        .and_then(|()| shell.render_frames(&mut pass));
+    if let Err(error) = result {
+        if !error.defer_for_graphics_recovery(graphics) {
+            return Err(error);
         }
-        Err(error) => return Err(error),
+        shell.mark_presentations_unavailable();
+        primary_dock.window().set_animation_active(false)?;
+        return Ok(false);
     }
-
-    if graphics.generation() != device_generation {
-        primary_dock.invalidate();
-        auxiliary.invalidate_surfaces();
-        pass.request_next_frame();
-    }
-
     primary_dock
         .window()
         .set_animation_active(pass.animation_active())?;
-    let mascot_visible = (primary_dock.window().is_visible()
-        && !primary_dock.window().is_fullscreen_occluded())
-        || auxiliary.has_visible_monitor_dock();
-    primary_dock.window().set_mascot_animation_deadline(
-        dock_model.mascot_animation_deadline(mascot_visible),
+    crate::app::runtime::presentation::sync_mascot_deadline(
+        primary_dock,
+        dock_model,
+        shell,
     )?;
-    Ok(())
+    Ok(!pass.retry_pending())
 }

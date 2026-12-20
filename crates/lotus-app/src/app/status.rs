@@ -4,7 +4,7 @@ use lotus_core::settings::{DockSettings, DockZone};
 use lotus_media::MediaHitTarget;
 use lotus_ui::frame::FramePass;
 use lotus_windows::WindowHandle;
-use lotus_windows::graphics::{DeviceState, GraphicsDevice};
+use lotus_windows::graphics::{DeviceRecovery, DeviceState};
 use lotus_windows::window::{DockWindow, StatusEvent, StatusWindow};
 
 use self::zone::StatusZone;
@@ -150,13 +150,9 @@ impl StatusRuntime {
         zone.handle_event(event, dock, settings, media, graphics)
     }
 
-    pub(super) fn render_frame(
-        &mut self,
-        pass: &mut FramePass,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
+    pub(super) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
         for zone in &mut self.zones {
-            zone.render_frame(pass, graphics)?;
+            zone.render_frame(pass)?;
         }
         Ok(())
     }
@@ -169,7 +165,7 @@ impl StatusRuntime {
 
     pub(super) fn recover_surfaces(
         &mut self,
-        device: &GraphicsDevice,
+        device: &DeviceRecovery<'_>,
     ) -> Result<(), AppError> {
         for zone in &mut self.zones {
             zone.recover_surface(device)?;

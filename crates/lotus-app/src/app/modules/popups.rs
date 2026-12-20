@@ -5,13 +5,12 @@ use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::{DismissReason, PopupAlignment, SignedPoint};
 
-use super::ModuleHost;
+use super::ShellRuntime;
 use crate::app::AppError;
 use crate::app::context_menu::{AppMenuOptions, ContextMenuEventOutcome, PopupOwner};
 use crate::app::dock::DockRuntime;
-use crate::app::settings_persistence::SettingsPersistence;
 
-impl ModuleHost {
+impl ShellRuntime {
     pub(in crate::app) fn context_menu_is_visible(&self) -> bool {
         self.context_menu.is_visible()
     }
@@ -21,7 +20,6 @@ impl ModuleHost {
         owner: WindowHandle,
         graphics: &mut DeviceState,
         dock_model: &mut DockRuntime,
-        persistence: &SettingsPersistence,
         limit: usize,
     ) -> Result<usize, AppError> {
         let events = self.context_menu.drain_events_up_to(limit);
@@ -43,13 +41,8 @@ impl ModuleHost {
                     closed_owner,
                     action,
                 }) => {
-                    let result = self.execute_popup_action(
-                        action,
-                        owner,
-                        graphics,
-                        dock_model,
-                        persistence,
-                    );
+                    let result =
+                        self.execute_popup_action(action, owner, graphics, dock_model);
                     if closed_owner == Some(PopupOwner::Search) {
                         self.launcher.resume_after_child_popup_if_visible(true);
                     }
@@ -137,7 +130,7 @@ impl ModuleHost {
         &mut self,
         anchor: SignedPoint,
         source_index: usize,
-        dock_model: &mut DockRuntime,
+        dock_model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
         let foreground = lotus_windows::activation::foreground_window()
@@ -147,14 +140,14 @@ impl ModuleHost {
             return Ok(());
         };
         let identity = item.id.clone();
-        let style = dock_model.settings().window_picker_style;
+        let style = self.applied.window_picker_style;
         self.context_menu
             .open_picker(anchor, identity, style, entries, graphics)
     }
 
     pub(in crate::app) fn reconcile_visible_window_picker(
         &mut self,
-        dock_model: &mut DockRuntime,
+        dock_model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
         let Some(identity) = self.context_menu.picker_identity().map(str::to_owned) else {
@@ -177,7 +170,7 @@ impl ModuleHost {
                 "all window picker entries disappeared during snapshot reconciliation",
             );
         }
-        let style = dock_model.settings().window_picker_style;
+        let style = self.applied.window_picker_style;
         self.context_menu.replace_picker(style, windows, graphics)
     }
 }

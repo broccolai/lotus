@@ -2,7 +2,7 @@ mod tray_tips;
 
 use std::rc::Rc;
 
-use lotus_ui::geometry::NonZeroPhysicalSize;
+use lotus_ui::geometry::{NonZeroPhysicalSize, PhysicalRect};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -130,17 +130,24 @@ impl ContextMenuWindow {
         Ok(placement.dpi)
     }
 
-    pub fn update_tray_tips<Asset: Clone>(
+    pub fn update_tray_tips<I: Iterator<Item = (PhysicalRect, String)>>(
         &mut self,
-        scene: &lotus_dock::popup::DockPopup<Asset>,
+        dpi: u32,
+        view: Option<(usize, Option<usize>)>,
+        entries: impl FnOnce() -> I,
     ) {
-        let Some(view) = scene.tray_view() else {
+        let Some(view) = view else {
             self.tray_tips = None;
             return;
         };
-        if self.tray_tips.as_ref().is_none_or(|tips| tips.view != view) {
+        if self
+            .tray_tips
+            .as_ref()
+            .is_none_or(|tips| tips.view != view || tips.dpi != dpi)
+        {
             self.tray_tips = None;
-            self.tray_tips = tray_tips::TrayTips::new(self.window.hwnd(), scene, view);
+            self.tray_tips =
+                tray_tips::TrayTips::new(self.window.hwnd(), dpi, view, entries());
         }
     }
 

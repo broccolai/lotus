@@ -15,7 +15,6 @@ pub fn dock_gap(dpi: u32) -> i32 {
     DpiScale::from_system(dpi).physical_i32(6)
 }
 
-// Keep the notification registry's reported icon rectangle at this same size.
 const ICON_DIP: u32 = 20;
 const PADDING_DIP: u32 = 4;
 const GAP_DIP: u32 = 4;
@@ -94,7 +93,7 @@ pub enum PopupAction {
     },
     Tray {
         token: u64,
-        origin: PhysicalUnsignedPoint,
+        icon_bounds: PhysicalRect,
         gesture: TrayGesture,
     },
     Activate(TrackedWindowKey),

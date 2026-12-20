@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use lotus_core::search::ApplicationEntry;
@@ -72,9 +72,10 @@ impl LauncherAssets {
 
         self.visible = keys;
         self.generation = self.generation.wrapping_add(1);
+        let mut requested = BTreeSet::new();
         let requests = entries
             .zip(&self.visible)
-            .filter(|(_, key)| !self.retained.contains_key(*key))
+            .filter(|(_, key)| !self.retained.contains_key(*key) && requested.insert(*key))
             .map(|(entry, key)| LauncherIconRequest {
                 generation: self.generation,
                 identity: key.identity.clone(),

@@ -1,384 +1,21 @@
 use std::collections::HashMap;
-use std::path::Path;
 use std::time::Instant;
 
 use lotus_core::application::{
-    ApplicationCandidates, ApplicationKey, ApplicationPresentation,
+    ApplicationAssociations, ApplicationCatalogSnapshot, ApplicationPresentation,
     ApplicationPresentationIcon, ApplicationResolution, LaunchSpec, PinEligibility,
-    RegisteredApplication, ResolutionEvidence, WindowApplicationAssignments,
-    WindowApplicationFacts, application_provider_keys, is_reliable_registered_id,
-    is_shared_host_executable, normalized_executable_name, normalized_path,
-    normalized_value,
+    RegisteredApplication, WindowApplicationAssignments, WindowApplicationFacts,
+    application_provider_keys, normalized_path, normalized_value,
 };
-use lotus_core::search::InstalledLauncher;
-use lotus_core::settings::PinnedApp;
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
 
 use crate::launch::command_line_parameters;
 use crate::responsiveness::METRICS;
 
-#[derive(Clone, Debug, Default)]
-pub struct ApplicationCatalogIndex {
-    application_keys: HashMap<ApplicationKey, usize>,
-    application_ids: HashMap<String, CandidateSet>,
-    registered_ids: HashMap<String, CandidateSet>,
-    pin_launch_signatures: HashMap<String, CandidateSet>,
-    launch_signatures: HashMap<String, CandidateSet>,
-    provider_keys: HashMap<String, CandidateSet>,
-    executable_paths: HashMap<String, CandidateSet>,
-    executable_aliases: HashMap<String, CandidateSet>,
-    host_executable_paths: HashMap<String, CandidateSet>,
-    host_executable_aliases: HashMap<String, CandidateSet>,
-}
-
-type CandidateSet = ApplicationCandidates<usize>;
-
-#[derive(Clone, Debug)]
-pub struct ApplicationCatalogSnapshot {
-    pub generation: u64,
-    pub applications: Box<[RegisteredApplication]>,
-    pub launchers: Box<[InstalledLauncher]>,
-    index: ApplicationCatalogIndex,
-}
-
-impl ApplicationCatalogSnapshot {
-    #[must_use]
-    pub fn new(generation: u64, applications: Vec<RegisteredApplication>) -> Self {
-        Self::with_launchers(generation, applications, Vec::new())
-    }
-
-    #[must_use]
-    pub fn with_launchers(
-        generation: u64,
-        applications: Vec<RegisteredApplication>,
-        launchers: Vec<InstalledLauncher>,
-    ) -> Self {
-        let mut index = ApplicationCatalogIndex::default();
-        for (position, application) in applications.iter().enumerate() {
-            index
-                .application_keys
-                .insert(application.key.clone(), position);
-            insert(
-                &mut index.application_ids,
-                Some(application.id.clone()),
-                position,
-            );
-            if let Some(id) = application.app_user_model_id.as_deref() {
-                insert(&mut index.registered_ids, normalized_value(id), position);
-            }
-            for launch in
-                std::iter::once(&application.launch).chain(&application.launch_aliases)
-            {
-                insert(
-                    &mut index.pin_launch_signatures,
-                    Some(launch.signature()),
-                    position,
-                );
-                if runtime_launch_signature_is_safe(application, launch) {
-                    insert(
-                        &mut index.launch_signatures,
-                        Some(launch.signature()),
-                        position,
-                    );
-                }
-            }
-            for key in &application.provider_keys {
-                insert(&mut index.provider_keys, Some(key.clone()), position);
-            }
-            for path in &application.canonical_executables {
-                insert(&mut index.executable_paths, normalized_path(path), position);
-                if application.is_host_app {
-                    insert(
-                        &mut index.host_executable_paths,
-                        normalized_path(path),
-                        position,
-                    );
-                }
-            }
-            for alias in &application.executable_aliases {
-                insert(
-                    &mut index.executable_aliases,
-                    normalized_executable_name(alias),
-                    position,
-                );
-                if application.is_host_app {
-                    insert(
-                        &mut index.host_executable_aliases,
-                        normalized_executable_name(alias),
-                        position,
-                    );
-                }
-            }
-        }
-        Self {
-            generation,
-            applications: applications.into_boxed_slice(),
-            launchers: launchers.into_boxed_slice(),
-            index,
-        }
-    }
-
-    #[must_use]
-    pub fn application(&self, index: usize) -> Option<&RegisteredApplication> {
-        self.applications.get(index)
-    }
-
-    #[must_use]
-    pub fn application_index_for_key(&self, key: &ApplicationKey) -> Option<usize> {
-        self.index.application_keys.get(key).copied()
-    }
-
-    #[must_use]
-    pub fn key_for_external_identifier(&self, value: &str) -> Option<ApplicationKey> {
-        if let Lookup::Unique(index) = lookup(
-            &self.index.application_ids,
-            (!value.trim().is_empty()).then(|| value.trim().to_owned()),
-        ) {
-            return self
-                .application(index)
-                .map(|application| application.key.clone());
-        }
-        if is_reliable_registered_id(value) {
-            return match lookup(&self.index.registered_ids, normalized_value(value)) {
-                Lookup::Unique(index) => self
-                    .application(index)
-                    .map(|application| application.key.clone()),
-                Lookup::Ambiguous(_) => None,
-                Lookup::Missing => normalized_value(value).map(ApplicationKey::Registered),
-            };
-        }
-        if let Lookup::Unique(index) = self.safe_executable_lookup(
-            &self.index.executable_paths,
-            normalized_path(value),
-            true,
-        ) {
-            return self
-                .application(index)
-                .map(|application| application.key.clone());
-        }
-        let alias = normalized_executable_name(value)?;
-        if let Lookup::Unique(index) =
-            self.safe_executable_lookup(&self.index.executable_aliases, Some(alias), false)
-        {
-            return self
-                .application(index)
-                .map(|application| application.key.clone());
-        }
-        None
-    }
-
-    #[must_use]
-    pub fn key_for_pin(
-        &self,
-        id: &str,
-        app_user_model_id: Option<&str>,
-        launch: &LaunchSpec,
-        executable_aliases: &[String],
-    ) -> Option<ApplicationKey> {
-        if let Some(value) = app_user_model_id.filter(|id| is_reliable_registered_id(id)) {
-            if let Lookup::Unique(index) =
-                lookup(&self.index.registered_ids, normalized_value(value))
-            {
-                return self
-                    .application(index)
-                    .map(|application| application.key.clone());
-            }
-            return normalized_value(value).map(ApplicationKey::Registered);
-        }
-        if let Lookup::Unique(index) =
-            lookup(&self.index.registered_ids, normalized_value(id))
-        {
-            return self
-                .application(index)
-                .map(|application| application.key.clone());
-        }
-        if let Lookup::Unique(index) =
-            lookup(&self.index.pin_launch_signatures, Some(launch.signature()))
-        {
-            return self
-                .application(index)
-                .map(|application| application.key.clone());
-        }
-        for alias in executable_aliases {
-            if let Lookup::Unique(index) = self.safe_executable_lookup(
-                &self.index.executable_aliases,
-                normalized_executable_name(alias),
-                false,
-            ) {
-                return self
-                    .application(index)
-                    .map(|application| application.key.clone());
-            }
-        }
-        Some(ApplicationKey::from_launch_fallback(launch))
-    }
-
-    #[must_use]
-    pub fn safe_executable_aliases(
-        &self,
-        application: &RegisteredApplication,
-    ) -> Vec<String> {
-        application
-            .executable_aliases
-            .iter()
-            .filter(|alias| {
-                matches!(
-                    self.safe_executable_lookup(
-                        &self.index.executable_aliases,
-                        normalized_executable_name(alias),
-                        false
-                    ),
-                    Lookup::Unique(_)
-                )
-            })
-            .cloned()
-            .collect()
-    }
-
-    #[must_use]
-    pub fn is_safe_executable_alias(&self, alias: &str) -> bool {
-        matches!(
-            self.safe_executable_lookup(
-                &self.index.executable_aliases,
-                normalized_executable_name(alias),
-                false
-            ),
-            Lookup::Unique(_)
-        )
-    }
-
-    fn is_shared_executable(&self, executable: &str) -> bool {
-        let path = normalized_path(executable);
-        let alias = normalized_executable_name(executable);
-        alias.as_deref().is_some_and(is_shared_host_executable)
-            || !matches!(
-                lookup(&self.index.host_executable_paths, path.clone()),
-                Lookup::Missing
-            )
-            || !matches!(
-                lookup(&self.index.host_executable_aliases, alias.clone()),
-                Lookup::Missing
-            )
-            || matches!(
-                lookup(&self.index.executable_paths, path),
-                Lookup::Ambiguous(_)
-            )
-            || matches!(
-                lookup(&self.index.executable_aliases, alias),
-                Lookup::Ambiguous(_)
-            )
-    }
-
-    fn safe_executable_lookup(
-        &self,
-        index: &HashMap<String, CandidateSet>,
-        key: Option<String>,
-        path_evidence: bool,
-    ) -> Lookup {
-        let Some(key) = key else {
-            return Lookup::Missing;
-        };
-        if is_shared_host_executable(&key) {
-            return Lookup::Missing;
-        }
-        if path_evidence
-            && !matches!(
-                lookup(&self.index.host_executable_paths, Some(key.clone())),
-                Lookup::Missing
-            )
-        {
-            return Lookup::Missing;
-        }
-        if !path_evidence
-            && !matches!(
-                lookup(&self.index.host_executable_aliases, Some(key.clone())),
-                Lookup::Missing
-            )
-        {
-            return Lookup::Missing;
-        }
-        match lookup(index, Some(key)) {
-            Lookup::Ambiguous(_) => Lookup::Missing,
-            lookup => lookup,
-        }
-    }
-
-    fn resolve_safe_executable(
-        &self,
-        index: &HashMap<String, CandidateSet>,
-        key: Option<String>,
-        path_evidence: bool,
-        evidence: ResolutionEvidence,
-    ) -> Option<ApplicationResolution> {
-        let Lookup::Unique(index) = self.safe_executable_lookup(index, key, path_evidence)
-        else {
-            return None;
-        };
-        self.application(index)
-            .map(|application| ApplicationResolution::Resolved {
-                key: application.key.clone(),
-                registered_index: index,
-                evidence,
-            })
-    }
-}
-
-fn runtime_launch_signature_is_safe(
-    application: &RegisteredApplication,
-    launch: &LaunchSpec,
-) -> bool {
-    launch.arguments.is_some()
-        || !(application.is_host_app
-            || application
-                .canonical_executables
-                .iter()
-                .filter_map(|path| normalized_executable_name(path))
-                .any(|name| is_shared_host_executable(&name)))
-}
-
 #[derive(Default)]
 pub struct ApplicationResolver {
     cache: HashMap<TrackedWindowKey, CachedResolution>,
     associations: ApplicationAssociations,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct ApplicationAssociations {
-    executable_aliases: HashMap<String, AssociationCandidate>,
-}
-
-type AssociationCandidate = ApplicationCandidates<ApplicationKey>;
-
-impl ApplicationAssociations {
-    #[must_use]
-    pub fn from_pins(pins: &[PinnedApp], catalog: &ApplicationCatalogSnapshot) -> Self {
-        let mut executable_aliases = HashMap::new();
-        for pin in pins {
-            let Some(launch) =
-                LaunchSpec::new(&pin.launch_target, pin.arguments.as_deref())
-            else {
-                continue;
-            };
-            let Some(key) = catalog.key_for_pin(
-                &pin.id,
-                pin.app_user_model_id.as_deref(),
-                &launch,
-                &pin.match_executables,
-            ) else {
-                continue;
-            };
-            for alias in &pin.match_executables {
-                let Some(alias) = normalized_executable_name(alias) else {
-                    continue;
-                };
-                if !catalog.is_safe_executable_alias(&alias) {
-                    continue;
-                }
-                insert_association(&mut executable_aliases, alias, key.clone());
-            }
-        }
-        Self { executable_aliases }
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -402,11 +39,9 @@ struct CachedResolution {
 
 #[derive(Clone, Eq, PartialEq)]
 struct WindowIdentityFingerprint {
-    window_id: Option<String>,
-    process_id: Option<String>,
-    relaunch: Option<String>,
+    registered_id: Option<String>,
+    relaunch: Option<LaunchSpec>,
     executable: Option<String>,
-    prevent_pinning: bool,
 }
 
 impl ApplicationResolver {
@@ -423,8 +58,6 @@ impl ApplicationResolver {
             self.cache.clear();
             self.associations.clone_from(associations);
         }
-        self.cache
-            .retain(|key, _| windows.iter().any(|window| window.key() == *key));
         let mut by_window = HashMap::with_capacity(windows.len());
         let mut pin_eligibility_by_window = HashMap::with_capacity(windows.len());
         let mut presentation_by_window = HashMap::with_capacity(windows.len());
@@ -441,7 +74,12 @@ impl ApplicationResolver {
                 .map(|cached| cached.resolution.clone());
             let was_cached = cached.is_some();
             let resolution = cached.unwrap_or_else(|| {
-                let resolution = resolve_window(window, catalog, associations);
+                let resolution = catalog.resolve_window(window, associations, || {
+                    provider_keys(
+                        &window.application_facts,
+                        &window.executable_path.to_string_lossy(),
+                    )
+                });
                 self.cache.insert(
                     key,
                     CachedResolution {
@@ -465,6 +103,7 @@ impl ApplicationResolver {
             );
             presentation_by_window.insert(key, presentation);
         }
+        self.cache.retain(|key, _| by_window.contains_key(key));
         METRICS.record_application_resolution_batch(started.elapsed());
         WindowApplicationAssignments {
             catalog_generation: catalog.generation,
@@ -481,19 +120,14 @@ impl ApplicationResolver {
         catalog: &ApplicationCatalogSnapshot,
         associations: &ApplicationAssociations,
     ) -> ApplicationResolutionExplanation {
-        let resolution = resolve_window(window, catalog, associations);
-        let selected_application = match &resolution {
-            ApplicationResolution::Resolved {
-                registered_index, ..
-            } => catalog
-                .application(*registered_index)
-                .map(|application| application.name.clone()),
-            ApplicationResolution::Associated { key } => catalog
-                .application_index_for_key(key)
-                .and_then(|index| catalog.application(index))
-                .map(|application| application.name.clone()),
-            _ => None,
-        };
+        let resolution = catalog.resolve_window(window, associations, || {
+            provider_keys(
+                &window.application_facts,
+                &window.executable_path.to_string_lossy(),
+            )
+        });
+        let selected_application = registered_presentation(&resolution, catalog)
+            .map(|application| application.name.clone());
         ApplicationResolutionExplanation {
             tracked_key: window.key(),
             executable: window.executable_path.to_string_lossy().into_owned(),
@@ -532,21 +166,7 @@ fn application_presentation(
         };
     }
 
-    let executable_path = window.executable_path.to_string_lossy().into_owned();
-    let display_name = window
-        .application_facts
-        .display_name
-        .as_deref()
-        .and_then(nonblank)
-        .or_else(|| nonblank(&window.title))
-        .map_or_else(|| executable_stem(&window.executable_path), str::to_owned);
-    ApplicationPresentation {
-        display_name,
-        icon: ApplicationPresentationIcon::NativeWindow {
-            key: window.key(),
-            fallback_path: executable_path,
-        },
-    }
+    ApplicationPresentation::from_window(window)
 }
 
 fn registered_presentation<'a>(
@@ -555,143 +175,27 @@ fn registered_presentation<'a>(
 ) -> Option<&'a RegisteredApplication> {
     match resolution {
         ApplicationResolution::Resolved {
-            registered_index, ..
-        } => catalog.application(*registered_index),
-        ApplicationResolution::Associated { key } => catalog
-            .application_index_for_key(key)
-            .and_then(|index| catalog.application(index)),
+            registered_index,
+            key,
+            ..
+        } => catalog
+            .application(*registered_index)
+            .filter(|app| app.key == *key),
+        ApplicationResolution::Associated { key } => catalog.application_for_key(key),
         ApplicationResolution::Ambiguous { .. }
         | ApplicationResolution::Unregistered { .. } => None,
     }
-}
-
-fn nonblank(value: &str) -> Option<&str> {
-    let value = value.trim();
-    (!value.is_empty()).then_some(value)
-}
-
-fn executable_stem(path: &Path) -> String {
-    path.file_stem()
-        .and_then(|name| name.to_str())
-        .and_then(nonblank)
-        .unwrap_or("Application")
-        .to_owned()
 }
 
 impl WindowIdentityFingerprint {
     fn from_window(window: &WindowInfo) -> Self {
         let facts = &window.application_facts;
         Self {
-            window_id: reliable_id(facts.window_app_user_model_id.as_deref()),
-            process_id: reliable_id(facts.process_app_user_model_id.as_deref()),
-            relaunch: facts.relaunch.as_ref().map(LaunchSpec::signature),
+            registered_id: facts.reliable_id().and_then(normalized_value),
+            relaunch: facts.relaunch.clone(),
             executable: normalized_path(&window.executable_path.to_string_lossy()),
-            prevent_pinning: facts.prevent_pinning,
         }
     }
-}
-
-fn resolve_window(
-    window: &WindowInfo,
-    catalog: &ApplicationCatalogSnapshot,
-    associations: &ApplicationAssociations,
-) -> ApplicationResolution {
-    let facts = &window.application_facts;
-    let window_id = reliable_id(facts.window_app_user_model_id.as_deref());
-    let process_id = reliable_id(facts.process_app_user_model_id.as_deref());
-    if let Some(id) = window_id.as_deref().or(process_id.as_deref()) {
-        return resolve_lookup(
-            &catalog.index.registered_ids,
-            normalized_value(id),
-            catalog,
-            ResolutionEvidence::ExactRegisteredId,
-        )
-        .unwrap_or_else(|| ApplicationResolution::Unregistered {
-            key: ApplicationKey::Registered(id.to_owned()),
-            launch: facts.relaunch.clone(),
-        });
-    }
-    if let Some(relaunch) = facts.relaunch.as_ref()
-        && let Some(resolution) = resolve_lookup(
-            &catalog.index.launch_signatures,
-            Some(relaunch.signature()),
-            catalog,
-            ResolutionEvidence::ExactRelaunch,
-        )
-    {
-        return resolution;
-    }
-    for provider_key in provider_keys(facts, &window.executable_path.to_string_lossy()) {
-        if let Some(resolution) = resolve_lookup(
-            &catalog.index.provider_keys,
-            Some(provider_key),
-            catalog,
-            ResolutionEvidence::ExactProviderKey,
-        ) {
-            return resolution;
-        }
-    }
-    let executable_path = window.executable_path.to_string_lossy();
-    let shared = catalog.is_shared_executable(&executable_path);
-    if let Some(alias) = normalized_executable_name(&executable_path)
-        && !shared
-        && let Some(association) = associations.executable_aliases.get(&alias)
-    {
-        return match association.unique() {
-            Some(key) => ApplicationResolution::Associated { key: key.clone() },
-            None => ApplicationResolution::Ambiguous {
-                evidence: ResolutionEvidence::ExplicitAssociation,
-                candidate_count: association.count(),
-            },
-        };
-    }
-    let executable = normalized_path(&executable_path);
-    if !shared {
-        if let Some(resolution) = catalog.resolve_safe_executable(
-            &catalog.index.executable_paths,
-            executable.clone(),
-            true,
-            ResolutionEvidence::ExactExecutablePath,
-        ) {
-            return resolution;
-        }
-        if let Some(resolution) = catalog.resolve_safe_executable(
-            &catalog.index.executable_aliases,
-            executable.as_deref().and_then(normalized_executable_name),
-            false,
-            ResolutionEvidence::UniqueExecutableAlias,
-        ) {
-            return resolution;
-        }
-    }
-    ApplicationResolution::Unregistered {
-        key: facts.relaunch.as_ref().map_or_else(
-            || {
-                if shared {
-                    ApplicationKey::Ephemeral(window.key())
-                } else {
-                    executable.map_or_else(
-                        || ApplicationKey::Ephemeral(window.key()),
-                        ApplicationKey::ExecutablePath,
-                    )
-                }
-            },
-            |relaunch| {
-                if shared && relaunch.arguments.is_none() {
-                    ApplicationKey::Ephemeral(window.key())
-                } else {
-                    ApplicationKey::from_launch_fallback(relaunch)
-                }
-            },
-        ),
-        launch: facts.relaunch.clone(),
-    }
-}
-
-fn reliable_id(value: Option<&str>) -> Option<String> {
-    value
-        .filter(|value| is_reliable_registered_id(value))
-        .and_then(normalized_value)
 }
 
 fn provider_keys(facts: &WindowApplicationFacts, executable: &str) -> Vec<String> {
@@ -702,67 +206,4 @@ fn provider_keys(facts: &WindowApplicationFacts, executable: &str) -> Vec<String
         .map(command_line_parameters)
         .unwrap_or_default();
     application_provider_keys(facts.reliable_id(), Some(executable), &arguments)
-}
-
-enum Lookup {
-    Unique(usize),
-    Ambiguous(usize),
-    Missing,
-}
-
-fn lookup(index: &HashMap<String, CandidateSet>, key: Option<String>) -> Lookup {
-    key.and_then(|key| index.get(&key))
-        .map_or(Lookup::Missing, |set| match set.unique() {
-            Some(index) => Lookup::Unique(*index),
-            None => Lookup::Ambiguous(set.count()),
-        })
-}
-
-fn resolve_lookup(
-    index: &HashMap<String, CandidateSet>,
-    key: Option<String>,
-    catalog: &ApplicationCatalogSnapshot,
-    evidence: ResolutionEvidence,
-) -> Option<ApplicationResolution> {
-    match lookup(index, key) {
-        Lookup::Unique(index) => {
-            catalog
-                .application(index)
-                .map(|application| ApplicationResolution::Resolved {
-                    key: application.key.clone(),
-                    registered_index: index,
-                    evidence,
-                })
-        }
-        Lookup::Ambiguous(candidate_count) => Some(ApplicationResolution::Ambiguous {
-            evidence,
-            candidate_count,
-        }),
-        Lookup::Missing => None,
-    }
-}
-
-fn insert(index: &mut HashMap<String, CandidateSet>, key: Option<String>, position: usize) {
-    let Some(key) = key else {
-        return;
-    };
-    index
-        .entry(key)
-        .and_modify(|candidates| candidates.insert(position))
-        .or_insert_with(|| CandidateSet::new(position));
-}
-
-fn insert_association(
-    associations: &mut HashMap<String, AssociationCandidate>,
-    alias: String,
-    key: ApplicationKey,
-) {
-    match associations.entry(alias) {
-        std::collections::hash_map::Entry::Vacant(entry) => {
-            entry.insert(AssociationCandidate::new(key));
-        }
-        std::collections::hash_map::Entry::Occupied(mut entry) => {
-            entry.get_mut().insert(key);
-        }
-    }
 }

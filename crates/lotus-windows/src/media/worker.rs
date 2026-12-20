@@ -114,10 +114,6 @@ impl Drop for WorkerCompletion {
     }
 }
 
-pub const fn is_media_wake(message: u32) -> bool {
-    message == MEDIA_WAKE_MESSAGE
-}
-
 pub(super) fn current_thread_id() -> u32 {
     unsafe { GetCurrentThreadId() }
 }

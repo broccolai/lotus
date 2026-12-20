@@ -1,6 +1,6 @@
 use super::{
-    DockPopup, NonZeroPhysicalSize, PhysicalRect, PhysicalUnsignedPoint, PopupAction,
-    PopupEntry, PopupIcon, PopupKind, TrayGesture, TrayItem, physical_rect,
+    DockPopup, NonZeroPhysicalSize, PhysicalRect, PopupAction, PopupEntry, PopupIcon,
+    PopupKind, TrayGesture, TrayItem, physical_rect,
 };
 
 const COLUMNS: usize = 6;
@@ -54,7 +54,8 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub(super) fn tray_entries(&self, items: &[TrayItem<Asset>]) -> Vec<PopupEntry<Asset>> {
         let grid = self.tray_grid(items.len());
         let edge = grid.edge;
-        let inset = edge.saturating_sub(self.scale.physical(super::ICON_DIP)) / 2;
+        let icon_size = self.scale.physical(super::ICON_DIP);
+        let inset = edge.saturating_sub(icon_size) / 2;
         items
             .iter()
             .skip(self.offset)
@@ -67,7 +68,12 @@ impl<Asset: Clone> DockPopup<Asset> {
                 PopupEntry {
                     action: PopupAction::Tray {
                         token: item.token,
-                        origin: PhysicalUnsignedPoint::new(left + inset, top + inset),
+                        icon_bounds: physical_rect(
+                            left + inset,
+                            top + inset,
+                            icon_size,
+                            icon_size,
+                        ),
                         gesture: TrayGesture::Click,
                     },
                     label: item.title.clone(),

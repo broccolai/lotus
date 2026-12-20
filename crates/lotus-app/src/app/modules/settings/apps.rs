@@ -3,6 +3,7 @@ mod thumbnails;
 use std::path::Path;
 use std::sync::mpsc::TrySendError;
 
+use lotus_core::application::ApplicationCatalogSnapshot;
 use lotus_core::dock::DockItem;
 use lotus_core::settings::{
     ApplicationIconOverride, DockSettings, merge_application_icon_overrides,
@@ -16,7 +17,6 @@ use lotus_windows::diagnostics::record_message;
 use lotus_windows::icon_hydrator::{
     HydratedSettingsIcon, SettingsIconRequest, SettingsIconTarget,
 };
-use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 
 use self::thumbnails::ThumbnailBatch;
 use super::applications::{
@@ -82,7 +82,7 @@ impl AppDraft {
                 .iter()
                 .map(|(key, record)| self.row(*key, record))
                 .collect(),
-            dirty: self.draft != self.baseline,
+            dirty: self.dirty(),
             issue,
         }
     }
@@ -161,6 +161,10 @@ impl AppDraft {
 
     pub(super) fn drain_thumbnails(&mut self) -> Option<AppThumbnails> {
         self.thumbnails.drain()
+    }
+
+    pub(super) fn dirty(&self) -> bool {
+        self.draft != self.baseline
     }
 
     pub(super) fn merged(

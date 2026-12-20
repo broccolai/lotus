@@ -1,14 +1,9 @@
-use lotus_core::application::{
-    PinnedApplicationAssignment, RegisteredApplication, WindowApplicationAssignments,
-};
+use lotus_core::application::ApplicationCatalogSnapshot;
 use lotus_core::dock::DockItem;
 use lotus_core::settings::{DockSettings, DockZone};
-use lotus_core::window::WindowInfo;
-use lotus_dock::model::project_snapshot;
 use lotus_media::{MediaSessionId, MediaSnapshot};
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::icon::RasterIcon;
-use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 
 use super::SceneDockItem;
 use crate::app::AppError;
@@ -135,22 +130,6 @@ pub(in crate::app) fn status_items(
         ));
     }
     items
-}
-
-pub(in crate::app) fn projected_items(
-    settings: &DockSettings,
-    windows: &[WindowInfo],
-    assignments: &WindowApplicationAssignments,
-    applications: &[RegisteredApplication],
-    pinned_applications: &[PinnedApplicationAssignment],
-) -> Vec<DockItem> {
-    project_snapshot(
-        settings,
-        windows,
-        assignments,
-        applications,
-        pinned_applications,
-    )
 }
 
 pub(in crate::app) fn media_source_matches_item(

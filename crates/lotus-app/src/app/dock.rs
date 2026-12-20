@@ -8,32 +8,26 @@ mod projection;
 mod status_observation;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use assets::DockAssets;
-use lotus_core::application::{ApplicationKey, PinnedApplicationAssignment};
 use lotus_core::dock::DockItem;
-use lotus_core::settings::DockSettings;
+use lotus_core::settings::{DockSettings, SettingsChanges};
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
 use lotus_dock::interaction::DockInteraction;
-use lotus_dock::model::{DockModel, DockReorder, DockReorderRequest, SettingsImpact};
-use lotus_dock::scene::DockPresenter;
+use lotus_dock::model::{DockModel, DockReorder, DockReorderRequest};
 use lotus_media::{MediaSessionId, MediaSnapshot};
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_windows::WindowHandle;
 use lotus_windows::icon_hydrator::{DockIconClient, HydratedDockIcon};
-use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 use mascot::Mascot;
-use projection::projected_items;
 pub(super) use projection::{dock_anchor, metrics};
 pub(super) use status_observation::{docked_status_items, status_items};
 
 use crate::app::AppError;
 use crate::app::applications::ApplicationView;
-use crate::app::monitors::{
-    MonitorPresentationInput, MonitorReplicaInput, MonitorReplicaTarget,
-};
 use crate::app::theme::theme_for;
 use crate::app::visuals::{
     DockIcon, DockItem as SceneDockItem, DockMetrics, DockScene, MediaItem,
@@ -41,10 +35,9 @@ use crate::app::visuals::{
 
 const NATIVE_ICON_SAMPLE_SCALE: u32 = 2;
 
-pub(super) use lotus_dock::interaction::{DockInteractionIntent, DockInteractionOutcome};
-
 pub(super) struct DockRuntime {
     status_owner: WindowHandle,
+    settings: Rc<DockSettings>,
     model: DockModel,
     scene: DockScene,
     assets: DockAssets,
@@ -54,7 +47,6 @@ pub(super) struct DockRuntime {
     recent_windows: HashMap<String, Vec<TrackedWindowKey>>,
     revision: u64,
     interaction_revision: u64,
-    presenter: DockPresenter,
     mascot: Mascot,
     applications: Arc<ApplicationView>,
 }
@@ -62,28 +54,20 @@ pub(super) struct DockRuntime {
 impl DockRuntime {
     pub(super) fn new(
         status_owner: WindowHandle,
-        settings: DockSettings,
+        settings: Rc<DockSettings>,
         windows: &[WindowInfo],
         applications: Arc<ApplicationView>,
         dpi: u32,
         drag_threshold: (u32, u32),
     ) -> Result<Self, AppError> {
         let metrics = metrics(&settings)?;
-        let pinned_applications =
-            pinned_application_assignments(&settings, applications.catalog());
-        let items = projected_items(
-            &settings,
-            windows,
-            applications.assignments(),
-            &applications.catalog().applications,
-            &pinned_applications,
-        );
         let mut scene = Self::configured_scene(dpi, &settings, metrics)
             .ok_or(AppError::InvalidScene)?;
         scene.replace_status_items(docked_status_items(&settings, status_owner));
         let mut runtime = Self {
             status_owner,
-            model: DockModel::new(settings, items),
+            settings,
+            model: DockModel::default(),
             scene,
             assets: DockAssets::default(),
             interaction: DockInteraction::new(drag_threshold),
@@ -92,10 +76,10 @@ impl DockRuntime {
             recent_windows: HashMap::new(),
             revision: 0,
             interaction_revision: 0,
-            presenter: DockPresenter::default(),
             mascot: Mascot::default(),
             applications,
         };
+        runtime.model.rebuild(runtime.projected_items(windows));
         runtime.reset_mascot_animation();
         runtime.refresh_scene_items();
         Ok(runtime)
@@ -134,7 +118,7 @@ impl DockRuntime {
         }
         self.model.rebuild(items);
         self.retain_current_window_icons();
-        let final_items = self.scene_items();
+        let final_items = self.project_visible_items();
         self.scene.transition_items(final_items, Instant::now());
         self.mark_changed();
         self.request_native_window_icons();
@@ -146,29 +130,19 @@ impl DockRuntime {
     ) -> Option<lotus_core::application::RegisteredApplication> {
         self.applications
             .catalog()
-            .application_index_for_key(&item.application_key)
-            .and_then(|index| self.applications.catalog().application(index))
+            .application_for_key(&item.application_key)
             .cloned()
     }
 
     fn projected_items(&self, windows: &[WindowInfo]) -> Vec<DockItem> {
-        self.projected_items_for(self.model.projection_settings(), windows)
-    }
-
-    fn projected_items_for(
-        &self,
-        settings: &DockSettings,
-        windows: &[WindowInfo],
-    ) -> Vec<DockItem> {
-        let pinned_applications =
-            pinned_application_assignments(settings, self.applications.catalog());
+        let settings = &self.settings;
         let started = Instant::now();
-        let items = projected_items(
+        let items = self.model.project_snapshot(
             settings,
             windows,
             self.applications.assignments(),
             &self.applications.catalog().applications,
-            &pinned_applications,
+            self.applications.pinned_assignments(),
         );
         lotus_windows::responsiveness::METRICS.record_dock_projection(started.elapsed());
         items
@@ -208,7 +182,7 @@ impl DockRuntime {
                 projection::group_activity(
                     item,
                     &self.activity,
-                    self.model.settings().show_app_badges,
+                    self.settings.show_app_badges,
                 )
             })
         };
@@ -219,8 +193,8 @@ impl DockRuntime {
 
     pub(super) fn refresh_scene_items(&mut self) {
         self.retain_current_window_icons();
-        let scene_items = self.scene_items();
-        if self.model.settings().show_app_dock && self.scene.has_departures() {
+        let scene_items = self.project_visible_items();
+        if self.settings.show_app_dock && self.scene.has_departures() {
             self.scene.transition_items(scene_items, Instant::now());
         } else {
             self.scene.replace_items(scene_items);
@@ -229,38 +203,39 @@ impl DockRuntime {
         self.request_native_window_icons();
     }
 
-    pub(in crate::app) fn scene_items(&mut self) -> Vec<SceneDockItem> {
+    fn project_visible_items(&mut self) -> Vec<SceneDockItem> {
+        let items = self.scene_items();
+        // Hydration can insert or remove a hit target without changing the model.
+        let previous = self.scene.items().iter().filter(|item| !item.is_exiting());
+        if previous
+            .map(SceneDockItem::source_index)
+            .ne(items.iter().map(SceneDockItem::source_index))
+        {
+            self.invalidate_interaction();
+        }
+        items
+    }
+
+    fn scene_items(&self) -> Vec<SceneDockItem> {
         let pixel_size = self
             .scene
             .icon_size_pixels()
             .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
-        self.scene_items_at_size(pixel_size)
-    }
-
-    pub(in crate::app) fn scene_items_at_size(
-        &mut self,
-        pixel_size: u32,
-    ) -> Vec<SceneDockItem> {
-        if !self.model.settings().show_app_dock {
+        if !self.settings.show_app_dock {
             return Vec::new();
         }
-        let icons = self.assets.prepare_icons(
-            self.model.items(),
-            self.model.settings(),
-            pixel_size,
-        );
-        projection::scene_items(
-            self.model.items(),
-            &icons,
-            self.model.settings(),
-            &self.activity,
-        )
+        let icons =
+            self.assets
+                .prepare_icons(self.model.items(), &self.settings, pixel_size);
+        projection::scene_items(self.model.items(), &icons, &self.settings, &self.activity)
     }
 
     pub(super) fn advance_departure(&mut self, now: Instant) -> bool {
         if !self.scene.advance_departure(now) {
             return false;
         }
+        // Closing a gap changes hit targets even though source indices are stable.
+        self.invalidate_interaction();
         self.mark_changed();
         true
     }
@@ -295,47 +270,24 @@ impl DockRuntime {
         slots
     }
 
-    pub(super) fn prepare_monitor_presentation(
-        &mut self,
-        targets: Vec<MonitorReplicaTarget>,
-    ) -> Result<MonitorPresentationInput<'_>, AppError> {
-        let replicas = targets
-            .into_iter()
-            .map(|target| self.prepare_monitor_replica(target))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(MonitorPresentationInput {
-            settings: self.model.settings(),
-            revision: self.revision,
-            replicas,
-        })
-    }
-
-    fn prepare_monitor_replica(
-        &mut self,
-        target: MonitorReplicaTarget,
-    ) -> Result<MonitorReplicaInput, AppError> {
-        if target.dpi == 0 {
+    /// Share model order and artwork, never the primary window's pointer state.
+    pub(super) fn replica_scene(
+        &self,
+        owner: WindowHandle,
+        dpi: u32,
+    ) -> Result<DockScene, AppError> {
+        if dpi == 0 {
             return Err(AppError::InvalidScene);
         }
         let mut scene = self.scene.clone();
-        scene.set_dpi(target.dpi);
+        // Hydration samples the primary scene once. Scale that artwork with
+        // the replica layout instead of looking up an unrequested pixel size.
+        scene.set_dpi(dpi);
         scene.set_hovered(None);
         scene.set_pressed(None);
         scene.cancel_drag();
-        scene.set_mascot(self.mascot.icon());
-        // Media is already in the cloned scene. Only status depends on the monitor.
-        scene
-            .replace_status_items(docked_status_items(self.model.settings(), target.owner));
-        let icon_size = scene
-            .icon_size_pixels()
-            .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
-        scene.transition_items(self.scene_items_at_size(icon_size), Instant::now());
-        Ok(MonitorReplicaInput {
-            slots: self.button_slots(&scene),
-            owner: target.owner,
-            scene,
-            interaction_revision: self.interaction_revision,
-        })
+        scene.replace_status_items(docked_status_items(&self.settings, owner));
+        Ok(scene)
     }
 
     pub(super) const fn revision(&self) -> u64 {
@@ -346,30 +298,29 @@ impl DockRuntime {
         self.interaction_revision
     }
 
-    fn invalidate_interaction(&mut self) {
-        self.interaction.cancel(&mut self.scene);
+    pub(super) fn invalidate_interaction(&mut self) {
+        self.cancel_pointer();
         self.interaction_revision = self.interaction_revision.wrapping_add(1);
     }
 
     fn mark_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
-    pub(super) const fn settings(&self) -> &DockSettings {
-        self.model.settings()
-    }
-    pub(super) fn items(&self) -> &[DockItem] {
-        self.model.items()
+
+    pub(super) fn settings(&self) -> &DockSettings {
+        &self.settings
     }
 
-    pub(super) fn application_view(&self) -> &ApplicationView {
-        &self.applications
+    pub(super) fn items(&self) -> &[DockItem] {
+        self.model.items()
     }
 
     pub(in crate::app) fn prepare_reorder(
         &self,
         request: &DockReorderRequest,
     ) -> Option<DockReorder> {
-        self.model.prepare_reorder(request)
+        self.model
+            .prepare_reorder(&self.settings.item_order, request)
     }
 
     pub(in crate::app) fn preview_reorder(&mut self, reorder: DockReorder) {
@@ -378,14 +329,15 @@ impl DockRuntime {
         self.refresh_scene_items();
     }
 
-    pub(in crate::app) fn confirm_reorder(&mut self) {
+    pub(in crate::app) fn confirm_reorder(&mut self, settings: Rc<DockSettings>) {
         // The scene already has the right order. Keep icons, hover, and any
         // windows that appeared during the write instead of rebuilding them.
-        self.model.confirm_reorder();
+        self.settings = settings;
+        self.model.finish_reorder();
     }
 
     pub(in crate::app) fn rollback_reorder(&mut self, windows: &[WindowInfo]) {
-        self.model.discard_reorder();
+        self.model.finish_reorder();
         self.rebuild(windows, self.applications.clone());
     }
 
@@ -393,72 +345,54 @@ impl DockRuntime {
         &self.scene
     }
 
-    pub(super) fn presentation(
+    pub(super) fn apply_settings(
         &mut self,
-    ) -> (lotus_ui::presentation::Presentation<EmbeddedIcon>, bool) {
-        let size = self.scene.desired_size();
-        let departure_pending = self.scene.has_departures();
-        let (presentation, needs_animation) =
-            self.presenter
-                .present(&self.scene, size.width(), size.height());
-        (presentation, needs_animation || departure_pending)
-    }
-
-    pub(super) fn prepare_settings(
-        &self,
-        next: DockSettings,
-    ) -> Result<Option<DockSettings>, AppError> {
-        let next = next.normalized();
-        let _metrics = metrics(&next)?;
-        Ok(self
-            .model
-            .prepare_settings(next, self.model.items().to_vec())
-            .map(|change| change.settings().clone()))
-    }
-
-    pub(super) fn commit_persisted_settings(
-        &mut self,
-        next: DockSettings,
+        settings: Rc<DockSettings>,
+        changes: SettingsChanges,
         windows: &[WindowInfo],
         applications: Arc<ApplicationView>,
-    ) -> Result<SettingsImpact, AppError> {
-        let next = next.normalized();
-        let metrics = metrics(&next)?;
-        let dpi = self.scene.dpi();
-        let retained_items = self.model.items().to_vec();
-        let Some(change) = self.model.prepare_settings(next, retained_items) else {
-            return Ok(SettingsImpact { changed: false });
-        };
-        let impact = self.model.commit_settings(change);
-        if impact.changed {
-            self.invalidate_interaction();
+    ) -> Result<(), AppError> {
+        // Even a nonvisual change must survive the next pin or reorder.
+        self.settings = settings;
+        if changes.items {
             self.applications = applications;
-            let next_items = self.projected_items(windows);
-            self.model.rebuild(next_items);
-            self.assets.clear_custom_images();
-            if let Some(media) = &mut self.media {
-                media.show_metadata = self.model.settings().show_media_metadata;
-            }
-            let mut scene = Self::configured_scene(dpi, self.model.settings(), metrics)
-                .ok_or(AppError::InvalidScene)?;
-            if self.model.settings().show_media_controls
-                && self.model.settings().media_zone == self.model.settings().dock_zone
-            {
-                scene.replace_media(self.media.clone());
-            }
-            scene.replace_status_items(docked_status_items(
-                self.model.settings(),
-                self.status_owner,
-            ));
-            self.scene = scene;
-            self.reset_mascot_animation();
+            self.model.rebuild(self.projected_items(windows));
+        }
+        if changes.scene {
+            self.reconfigure_scene()?;
+        }
+        if changes.scene || changes.items {
+            self.invalidate_interaction();
+        }
+        if changes.scene || changes.items || changes.icons {
             self.refresh_scene_items();
         }
-        Ok(impact)
+        if changes.mascot {
+            self.reset_mascot_animation();
+            self.mark_changed();
+        }
+        Ok(())
+    }
+
+    fn reconfigure_scene(&mut self) -> Result<(), AppError> {
+        let settings = &self.settings;
+        let mut scene =
+            Self::configured_scene(self.scene.dpi(), settings, metrics(settings)?)
+                .ok_or(AppError::InvalidScene)?;
+        scene.set_mascot(self.mascot.icon());
+        if let Some(media) = &mut self.media {
+            media.show_metadata = settings.show_media_metadata;
+        }
+        if settings.show_media_controls && settings.media_zone == settings.dock_zone {
+            scene.replace_media(self.media.clone());
+        }
+        scene.replace_status_items(docked_status_items(settings, self.status_owner));
+        self.scene = scene;
+        Ok(())
     }
 
     pub(super) fn refresh_status(&mut self) -> bool {
-        let next = docked_status_items(self.model.settings(), self.status_owner);
+        let next = docked_status_items(&self.settings, self.status_owner);
         if self.scene.status_items() == next {
             return false;
         }
@@ -482,7 +416,7 @@ impl DockRuntime {
         if self.media == media {
             return false;
         }
-        let settings = self.model.settings();
+        let settings = &self.settings;
         if !settings.show_media_controls || settings.media_zone != settings.dock_zone {
             // An external strip owns its own hit targets. Playback there must
             // not cancel a drag on the app dock or rebuild every replica.
@@ -518,7 +452,8 @@ impl DockRuntime {
     }
 
     pub(super) fn mascot_animation_deadline(&mut self, visible: bool) -> Option<Instant> {
-        self.mascot.deadline(visible, Instant::now())
+        self.mascot
+            .deadline(visible && self.settings.show_app_dock, Instant::now())
     }
 
     pub(super) fn advance_mascot_animation(&mut self) -> bool {
@@ -531,18 +466,15 @@ impl DockRuntime {
     }
 
     fn reset_mascot_animation(&mut self) {
-        self.mascot = Mascot::load(self.model.settings().mascot_image_path.as_deref());
+        self.mascot = Mascot::load(self.settings.mascot_image_path.as_deref());
         self.scene.set_mascot(self.mascot.icon());
     }
 
-    fn media_item(
-        &mut self,
-        snapshot: &MediaSnapshot,
-        session: MediaSessionId,
-    ) -> MediaItem {
+    fn media_item(&self, snapshot: &MediaSnapshot, session: MediaSessionId) -> MediaItem {
         let artwork = self
             .assets
             .media_artwork(
+                &self.settings,
                 snapshot,
                 self.model.items(),
                 self.applications.catalog(),
@@ -555,7 +487,7 @@ impl DockRuntime {
             snapshot,
             session,
             artwork,
-            self.model.settings().show_media_metadata,
+            self.settings.show_media_metadata,
         )
     }
 
@@ -567,12 +499,9 @@ impl DockRuntime {
             .scene
             .icon_size_pixels()
             .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
-        let changed = self.assets.drain(
-            self.model.items(),
-            self.model.settings(),
-            icon_size,
-            results,
-        );
+        let changed =
+            self.assets
+                .drain(self.model.items(), &self.settings, icon_size, results);
         if changed {
             self.refresh_scene_items();
         }
@@ -585,7 +514,7 @@ impl DockRuntime {
             .icon_size_pixels()
             .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
         self.assets
-            .request(self.model.items(), self.model.settings(), pixel_size);
+            .request(self.model.items(), &self.settings, pixel_size);
     }
 
     fn retain_current_window_icons(&mut self) {
@@ -594,55 +523,11 @@ impl DockRuntime {
             .icon_size_pixels()
             .saturating_mul(NATIVE_ICON_SAMPLE_SCALE);
         self.assets
-            .retain(self.model.items(), self.model.settings(), pixel_size);
+            .retain(self.model.items(), &self.settings, pixel_size);
     }
 
     pub(in crate::app) fn attach_icon_hydrator(&mut self, icon_hydrator: DockIconClient) {
         self.assets.attach(icon_hydrator);
         self.request_native_window_icons();
     }
-}
-
-fn pinned_application_assignments(
-    settings: &DockSettings,
-    catalog: &ApplicationCatalogSnapshot,
-) -> Vec<PinnedApplicationAssignment> {
-    settings
-        .pinned_apps
-        .iter()
-        .map(|pin| {
-            lotus_core::application::LaunchSpec::new(
-                &pin.launch_target,
-                pin.arguments.as_deref(),
-            )
-            .and_then(|launch| {
-                catalog
-                    .key_for_pin(
-                        &pin.id,
-                        pin.app_user_model_id.as_deref(),
-                        &launch,
-                        &pin.match_executables,
-                    )
-                    .map(|key| PinnedApplicationAssignment {
-                        registered_index: catalog.application_index_for_key(&key),
-                        key,
-                    })
-            })
-            .unwrap_or_else(|| PinnedApplicationAssignment {
-                key: ApplicationKey::from_launch_fallback(
-                    &lotus_core::application::LaunchSpec::new(
-                        &pin.launch_target,
-                        pin.arguments.as_deref(),
-                    )
-                    .unwrap_or_else(|| {
-                        lotus_core::application::LaunchSpec {
-                            target: pin.launch_target.clone(),
-                            arguments: pin.arguments.clone(),
-                        }
-                    }),
-                ),
-                registered_index: None,
-            })
-        })
-        .collect()
 }

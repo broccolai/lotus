@@ -2,21 +2,18 @@ use std::time::Instant;
 
 use lotus_core::settings::DockSettings;
 use lotus_dock::auto_hide::{AutoHide, Reveal};
-use lotus_dock::interaction::{DockInteraction, DockInteractionIntent};
+use lotus_dock::interaction::DockInteraction;
 use lotus_dock::scene::DockPresenter;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
-use lotus_windows::graphics::{CompositionSurfaceState, DeviceState, GraphicsDevice};
-use lotus_windows::responsiveness::LayoutOperation;
-use lotus_windows::window::{
-    DockEvent, DockReplicaWindow, DockWindow, PointerEvent, SignedPoint,
-};
+use lotus_windows::graphics::{CompositionSurfaceState, DeviceRecovery, DeviceState};
+use lotus_windows::window::{DockEvent, DockReplicaWindow, DockWindow};
 
-use crate::app::AppError;
-use crate::app::monitors::DockAction;
+use crate::app::dock::pointer::{DockAction, DockSource};
 use crate::app::runtime::resize_surface;
-use crate::app::surface_render::frame_outcome;
-use crate::app::visuals::{DockScene, surface_size};
+use crate::app::surface_render::render_dock;
+use crate::app::visuals::{DockScene, DockSize, surface_size};
+use crate::app::{AppError, DockRuntime};
 
 pub(super) struct MonitorDock {
     hover: Option<lotus_windows::desktop::DragHover>,
@@ -30,29 +27,19 @@ pub(super) struct MonitorDock {
     deferred_display_refresh: bool,
 }
 
-pub(super) struct ReplicaEventDrain {
-    pub(super) actions: Vec<DockAction>,
-    pub(super) drained_events: usize,
-    pub(super) topology_refresh_requested: bool,
-}
-
 impl MonitorDock {
     pub(super) fn create(
         dock: &DockWindow,
         window: DockReplicaWindow,
-        input: super::MonitorReplicaInput,
-        settings: &DockSettings,
+        model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<Self, AppError> {
-        let super::MonitorReplicaInput {
-            scene,
-            interaction_revision,
-            slots,
-            ..
-        } = input;
+        let scene = model.replica_scene(window.handle(), window.dpi())?;
+        let settings = model.settings();
+        let interaction_revision = model.interaction_revision();
         let hover = lotus_windows::desktop::DragHover::register(window.handle());
         if let Some(target) = &hover {
-            target.update(slots);
+            target.update(model.button_slots(&scene));
         }
         let size = scene.desired_size();
         let physical = NonZeroPhysicalSize::new(size.width(), size.height())
@@ -62,11 +49,12 @@ impl MonitorDock {
         let device = graphics.ready().ok_or(AppError::GraphicsUnavailable)?;
         let surface =
             CompositionSurfaceState::create(device, window.handle(), surface_size(size))?;
+        let interaction = DockInteraction::new(window.surface().drag_threshold());
         Ok(Self {
             hover,
             window,
             surface: ScheduledSurface::new(surface),
-            interaction: DockInteraction::new(replica_threshold(dock, scene.dpi())),
+            interaction,
             scene,
             interaction_revision,
             presenter: DockPresenter::default(),
@@ -80,7 +68,15 @@ impl MonitorDock {
         dock: &DockWindow,
         settings: &DockSettings,
     ) -> Result<(), AppError> {
-        let size = self.scene.desired_size();
+        self.place(dock, settings, self.scene.desired_size())
+    }
+
+    fn place(
+        &mut self,
+        dock: &DockWindow,
+        settings: &DockSettings,
+        size: DockSize,
+    ) -> Result<(), AppError> {
         let physical = NonZeroPhysicalSize::new(size.width(), size.height())
             .ok_or(AppError::ZeroSizedSurface)?;
         dock.place_secondary_dock_window(&self.window, physical, settings)?;
@@ -94,7 +90,7 @@ impl MonitorDock {
         self.window.handle()
     }
 
-    pub(super) fn dpi(&self) -> u32 {
+    fn dpi(&self) -> u32 {
         if self.auto_hide.frame().sliding() {
             self.scene.dpi()
         } else {
@@ -107,11 +103,15 @@ impl MonitorDock {
     }
 
     pub(super) fn is_visible(&self) -> bool {
-        self.window.is_visible() && !self.window.is_fullscreen_occluded()
+        self.window.surface().can_animate()
     }
 
-    pub(super) fn diagnostic_surface_state(&self) -> (bool, bool) {
-        (self.surface.is_dirty(), self.surface.is_animating())
+    pub(super) fn diagnostic_surface_state(&self) -> (bool, bool, bool) {
+        (
+            self.surface.is_dirty(),
+            self.surface.is_animating(),
+            self.window.is_visible(),
+        )
     }
 
     pub(super) fn sync_visibility(
@@ -119,7 +119,11 @@ impl MonitorDock {
         fullscreen: Option<lotus_windows::window_tracker::FullscreenDisplay>,
     ) -> Result<(), AppError> {
         let occluded = fullscreen.is_some_and(|display| display.contains(&self.window));
-        self.window.set_fullscreen_occluded(occluded)?;
+        if self.window.set_fullscreen_occluded(occluded)? {
+            self.interaction.cancel(&mut self.scene);
+            self.window.discard_pending_input();
+            self.invalidate();
+        }
         if occluded {
             self.surface.stop_animation();
         }
@@ -157,42 +161,37 @@ impl MonitorDock {
     pub(super) fn refresh(
         &mut self,
         dock: &DockWindow,
-        input: super::MonitorReplicaInput,
-        settings: &DockSettings,
+        model: &DockRuntime,
         graphics: &mut DeviceState,
+        reposition: bool,
     ) -> Result<(), AppError> {
-        let super::MonitorReplicaInput {
-            mut scene,
-            interaction_revision,
-            slots,
-            ..
-        } = input;
+        let mut scene = model.replica_scene(self.handle(), self.dpi())?;
+        let settings = model.settings();
+        let interaction_revision = model.interaction_revision();
         let interaction_changed = self.interaction_revision != interaction_revision;
-        if !interaction_changed {
+        if interaction_changed {
+            // A bounded drain may leave raw input queued against the old scene.
+            self.window.discard_pending_input();
+        } else {
             scene.retain_interaction_from(&self.scene);
         }
         let size = scene.desired_size();
-        if interaction_changed
-            || self.scene.desired_size() != size
-            || self.scene.dpi() != scene.dpi()
-        {
-            let physical = NonZeroPhysicalSize::new(size.width(), size.height())
-                .ok_or(AppError::ZeroSizedSurface)?;
-            dock.place_secondary_dock_window(&self.window, physical, settings)?;
+        let size_changed = self.scene.desired_size() != size;
+        if reposition || size_changed || self.scene.dpi() != scene.dpi() {
+            self.place(dock, settings, size)?;
+        }
+        if size_changed {
             resize_surface(graphics, self.surface.value_mut(), surface_size(size))?;
         }
-        if interaction_changed {
-            lotus_windows::backdrop::apply_dock_settings(self.window.handle(), settings);
-        }
         if let Some(target) = &self.hover {
-            target.update(slots);
+            target.update(model.button_slots(&scene));
         }
         if scene.interaction().pressed.is_none() {
             self.interaction.release();
         }
         if self.scene.dpi() != scene.dpi() {
             self.interaction
-                .set_drag_threshold(replica_threshold(dock, scene.dpi()));
+                .set_drag_threshold(self.window.surface().drag_threshold());
         }
         self.scene = scene;
         self.interaction_revision = interaction_revision;
@@ -214,7 +213,7 @@ impl MonitorDock {
 
     pub(super) fn recover_surface(
         &mut self,
-        device: &GraphicsDevice,
+        device: &DeviceRecovery<'_>,
     ) -> Result<(), AppError> {
         self.surface.value_mut().recover(device)?;
         Ok(())
@@ -224,45 +223,37 @@ impl MonitorDock {
         &mut self,
         graphics: &mut DeviceState,
         limit: usize,
-    ) -> Result<ReplicaEventDrain, AppError> {
+        actions: &mut Vec<DockAction>,
+    ) -> Result<usize, AppError> {
         let events = self.window.drain_events_up_to(limit).collect::<Vec<_>>();
-        let mut actions = Vec::new();
-        let mut topology_refresh_requested = false;
+        let first_action = actions.len();
         for event in &events {
             match event {
-                DockEvent::Pointer(pointer) => {
-                    if let Some(action) = self.handle_pointer(*pointer) {
-                        actions.push(action);
+                DockEvent::Pointer(_) | DockEvent::ContextMenuRequested(_) => {
+                    if self.deferred_display_refresh {
+                        continue;
                     }
-                }
-                DockEvent::ContextMenuRequested(request) => {
-                    if let Some((target, anchor, alignment)) =
-                        crate::app::dock::pointer::popup_target_anchor(
-                            &self.scene,
-                            self.window.handle(),
-                            *request,
-                            LayoutOperation::MonitorPopup,
-                        )
-                    {
-                        if self.interaction.cancel(&mut self.scene) {
-                            self.surface.invalidate();
-                        }
-                        actions.push(DockAction::Context {
-                            interaction_revision: self.interaction_revision,
-                            target,
-                            anchor,
-                            alignment,
-                            shift_held: request.shift_held(),
-                        });
+                    let (changed, action) = DockSource::Replica.resolve(
+                        *event,
+                        &mut self.scene,
+                        &mut self.interaction,
+                        self.window.surface(),
+                        self.interaction_revision,
+                    );
+                    if changed {
+                        self.surface.invalidate();
                     }
+                    actions.extend(action);
                 }
                 DockEvent::DpiChanged { .. } => {
                     // Windows applied a suggested rectangle. Even a round trip
                     // back to the original DPI needs its resting bounds restored.
                     self.deferred_display_refresh = true;
-                }
-                DockEvent::PlacementRefreshRequested => {
-                    topology_refresh_requested = true;
+                    actions.truncate(first_action);
+                    self.window.discard_pending_input();
+                    if self.interaction.cancel(&mut self.scene) {
+                        self.invalidate();
+                    }
                 }
                 DockEvent::Resized { width, height } => {
                     // Ignore intermediate DPI suggestions queued before placement.
@@ -281,67 +272,16 @@ impl MonitorDock {
                 | DockEvent::StatusRefreshRequested => {}
             }
         }
-        Ok(ReplicaEventDrain {
-            drained_events: events.len(),
-            actions,
-            topology_refresh_requested,
-        })
+        Ok(events.len())
     }
 
-    pub(super) fn render_frame(
-        &mut self,
-        pass: &mut FramePass,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
-        let animation_allowed =
-            self.window.is_visible() && !self.window.is_fullscreen_occluded();
-        let size = self.scene.desired_size();
-        let (presentation, animating) =
-            self.presenter
-                .present(&self.scene, size.width(), size.height());
-        pass.render(&mut self.surface, |surface| {
-            frame_outcome(graphics, surface.render_scene(&presentation, animating))
-                .map(|frame| frame.with_animation_allowed(animation_allowed))
-        })
+    pub(super) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
+        render_dock(
+            pass,
+            self.window.surface(),
+            &mut self.surface,
+            &mut self.presenter,
+            &self.scene,
+        )
     }
-
-    fn handle_pointer(&mut self, event: PointerEvent) -> Option<DockAction> {
-        let outcome = crate::app::dock::pointer::dock_event(
-            &mut self.scene,
-            &mut self.interaction,
-            event,
-            LayoutOperation::MonitorHitTest,
-        );
-        if outcome.changed {
-            self.surface.invalidate();
-        }
-        let interaction_revision = self.interaction_revision;
-        match outcome.intent? {
-            DockInteractionIntent::Reorder(movement) => Some(DockAction::Reorder {
-                interaction_revision,
-                movement,
-            }),
-            DockInteractionIntent::Activate(target) => {
-                let PointerEvent::LeftButtonReleased { x, y } = event else {
-                    return None;
-                };
-                Some(DockAction::Activate {
-                    interaction_revision,
-                    target,
-                    owner: self.window.handle(),
-                    anchor: self.window.client_to_screen(SignedPoint { x, y }).ok(),
-                })
-            }
-        }
-    }
-}
-
-fn replica_threshold(dock: &DockWindow, dpi: u32) -> (u32, u32) {
-    let (x, y) = dock.drag_threshold();
-    let primary = u64::from(dock.dpi().max(1));
-    let scale = |value: u32| {
-        u32::try_from((u64::from(value) * u64::from(dpi) + primary / 2) / primary)
-            .unwrap_or(u32::MAX)
-    };
-    (scale(x), scale(y))
 }

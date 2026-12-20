@@ -1,8 +1,11 @@
+pub use lotus_core::launcher_model::{
+    CursorMove, QueryEdit as SearchEdit, SelectionMove as SelectionDirection,
+};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DockEvent {
     Resized { width: u32, height: u32 },
     DpiChanged { dpi: u32 },
-    PlacementRefreshRequested,
     Pointer(PointerEvent),
     ContextMenuRequested(DockContextRequest),
     AnimationFrame,
@@ -60,9 +63,7 @@ pub enum SearchEvent {
     Edit(SearchEdit),
     PasteRequested,
     MoveSelection(SelectionDirection),
-    PointerMoved { x: i32, y: i32 },
-    PointerLeft,
-    PointerReleased { x: i32, y: i32 },
+    Pointer(PointerEvent),
     ContextMenuRequested(DockContextRequest),
     DismissRequested(DismissRequest),
     SubmitRequested,
@@ -115,27 +116,4 @@ pub enum DismissReason {
 pub struct DismissRequest {
     pub reason: DismissReason,
     pub(super) generation: usize,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SearchEdit {
-    DeleteBackward,
-    DeletePreviousWord,
-    DeleteForward,
-    MoveCursor(CursorMove),
-    SelectAll,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CursorMove {
-    Home,
-    End,
-    Previous,
-    Next,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SelectionDirection {
-    Previous,
-    Next,
 }

@@ -6,9 +6,8 @@ use lotus_windows::window::DockEvent;
 use lotus_windows::window_tracker::{WindowTracker, WindowTrackerEvent};
 
 use super::dock_events;
-use crate::app::modules::ModuleHost;
+use crate::app::modules::ShellRuntime;
 use crate::app::primary_dock::PrimaryDock;
-use crate::app::settings_persistence::SettingsPersistence;
 use crate::app::{AppError, DockRuntime};
 
 pub(super) struct WindowDrainOutcome {
@@ -20,50 +19,55 @@ pub(super) fn drain_window_events(
     primary_dock: &mut PrimaryDock,
     graphics: &mut DeviceState,
     dock_model: &mut DockRuntime,
-    auxiliary: &mut ModuleHost,
-    settings_persistence: &SettingsPersistence,
+    shell: &mut ShellRuntime,
     limit: usize,
 ) -> Result<WindowDrainOutcome, AppError> {
     const SOURCE_QUANTUM: usize = 8;
 
-    let events = primary_dock.drain_events_up_to(limit.min(SOURCE_QUANTUM));
+    let events = primary_dock.drain_events_up_to(dock_model, limit.min(SOURCE_QUANTUM));
     let mut drained_events = events.len();
     let animation_tick = events
         .iter()
         .any(|event| matches!(event, DockEvent::AnimationFrame));
+    let revision = dock_model.interaction_revision();
     for event in events {
+        // A reorder or DPI change can invalidate the rest of this native batch.
+        if matches!(
+            event,
+            DockEvent::Pointer(_) | DockEvent::ContextMenuRequested(_)
+        ) && revision != dock_model.interaction_revision()
+        {
+            continue;
+        }
         complete_after_graphics_loss(
             dock_events::handle_window_event(
                 event,
                 primary_dock,
                 graphics,
                 dock_model,
-                auxiliary,
-                settings_persistence,
+                shell,
             ),
             graphics,
         )?;
     }
 
     let remaining = limit.saturating_sub(drained_events);
-    drained_events += auxiliary.drain_launcher_events_up_to(
+    drained_events += shell.drain_launcher_events_up_to(
         primary_dock.window(),
-        dock_model,
         graphics,
         remaining.min(SOURCE_QUANTUM),
     )?;
 
     let remaining = limit.saturating_sub(drained_events);
-    drained_events += auxiliary.drain_context_menu_events_up_to(
+    drained_events += shell.drain_context_menu_events_up_to(
         primary_dock.window().handle(),
         graphics,
         dock_model,
-        settings_persistence,
         remaining.min(SOURCE_QUANTUM),
     )?;
 
     let remaining = limit.saturating_sub(drained_events);
-    drained_events += auxiliary.drain_status_events_up_to(
+    drained_events += shell.drain_status_events_up_to(
         primary_dock.window(),
         dock_model,
         graphics,
@@ -91,7 +95,7 @@ pub(super) struct TrackerEventContext<'a> {
     pub(super) graphics: &'a mut DeviceState,
     pub(super) window_tracker: &'a mut WindowTracker,
     pub(super) dock_model: &'a mut DockRuntime,
-    pub(super) auxiliary: &'a mut ModuleHost,
+    pub(super) shell: &'a mut ShellRuntime,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -114,11 +118,9 @@ pub(super) fn drain_tracker_snapshot(
     let rebuild = (event == WindowTrackerEvent::SnapshotRefreshed).then(|| {
         let previous_size = context.dock_model.scene().desired_size();
         context.dock_model.prune_recent_windows(windows);
-        let applications = context.auxiliary.reconcile_application_view(
-            windows,
-            context.dock_model.settings(),
-            context.window_tracker.window_revision(),
-        );
+        let applications = context
+            .shell
+            .reconcile_application_view(context.window_tracker);
         (previous_size, applications)
     });
     measure_tracker_ui_phase(TrackerUiPhase::DockModelRebuildForegroundUpdate, || {
@@ -128,13 +130,13 @@ pub(super) fn drain_tracker_snapshot(
         let foreground = lotus_windows::activation::foreground_window();
         context.dock_model.record_foreground(foreground);
         context
-            .auxiliary
+            .shell
             .record_switcher_foreground(foreground, windows);
     });
     if let Some((previous_size, applications)) = rebuild {
         measure_tracker_ui_phase(TrackerUiPhase::SwitcherReconciliation, || {
             complete_after_graphics_loss(
-                context.auxiliary.reconcile_switcher_windows(
+                context.shell.reconcile_switcher_windows(
                     windows,
                     applications,
                     context.graphics,
@@ -145,7 +147,7 @@ pub(super) fn drain_tracker_snapshot(
         measure_tracker_ui_phase(TrackerUiPhase::VisiblePickerReconciliation, || {
             complete_after_graphics_loss(
                 context
-                    .auxiliary
+                    .shell
                     .reconcile_visible_window_picker(context.dock_model, context.graphics),
                 context.graphics,
             )

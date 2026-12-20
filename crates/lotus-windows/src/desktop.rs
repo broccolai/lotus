@@ -1,5 +1,7 @@
 use windows::Win32::System::Shutdown::LockWorkStation;
 
+mod command;
+pub use command::{SystemCommand, return_to_windows};
 mod hover;
 pub use hover::DragHover;
 pub mod host;

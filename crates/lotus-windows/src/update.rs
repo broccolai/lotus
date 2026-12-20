@@ -283,9 +283,6 @@ fn cleanup_staging_directory(path: &Path) -> Result<(), UpdateInstallError> {
             .map_err(std::io::Error::other)
     })
 }
-pub const fn is_update_wake(message: u32) -> bool {
-    message == UPDATE_WAKE_MESSAGE
-}
 
 fn local_app_data() -> Result<PathBuf, UpdateInstallError> {
     std::env::var_os("LOCALAPPDATA")

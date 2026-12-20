@@ -3,7 +3,7 @@ use lotus_search::scene::LauncherScene;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_windows::graphics::launcher_surface::LauncherCompositionSurfaceState;
-use lotus_windows::graphics::{DeviceState, GraphicsDevice, SurfaceError, SurfaceSize};
+use lotus_windows::graphics::{DeviceRecovery, DeviceState, SurfaceError, SurfaceSize};
 use lotus_windows::window::{DismissRequest, SearchEvent, SearchPlacement, SearchWindow};
 
 use crate::app::AppError;
@@ -187,7 +187,7 @@ impl LauncherSurface {
         self.last_applied_size = None;
     }
 
-    pub(super) fn recover(&mut self, device: &GraphicsDevice) -> Result<(), AppError> {
+    pub(super) fn recover(&mut self, device: &DeviceRecovery<'_>) -> Result<(), AppError> {
         self.presentation_ready = false;
         if let Some(surface) = &mut self.surface {
             surface.value_mut().recover(device)?;
@@ -198,7 +198,6 @@ impl LauncherSurface {
     pub(super) fn render_frame(
         &mut self,
         pass: &mut FramePass,
-        graphics: &mut DeviceState,
         scene: &LauncherScene<EmbeddedIcon>,
     ) -> Result<(), AppError> {
         let surface = self
@@ -214,11 +213,14 @@ impl LauncherSurface {
                 motion.opacity,
                 scene.needs_animation(),
             );
-            frame_outcome(graphics, result)
+            frame_outcome(result).map(|frame| frame.with_animation_allowed(self.visible))
         });
-        self.presentation_ready =
-            result.is_ok() && graphics.ready().is_some() && !surface.is_dirty();
+        self.presentation_ready = result.is_ok() && !surface.is_dirty();
         result
+    }
+
+    pub(super) fn discard_result_pointer(&self) {
+        self.window.discard_result_pointer();
     }
 
     pub(super) fn drain_events_up_to(

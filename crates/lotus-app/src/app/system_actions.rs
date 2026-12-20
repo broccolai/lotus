@@ -1,5 +1,5 @@
 use lotus_windows::WindowHandle;
-use lotus_windows::activation::{launch_target, request_screen_clip};
+use lotus_windows::desktop::SystemCommand;
 use lotus_windows::dialog::{confirm_restart, confirm_shutdown, show_error};
 use lotus_windows::interaction::request_exit;
 
@@ -36,92 +36,63 @@ pub(super) fn execute_system_action(
     action: SystemAction,
     owner: WindowHandle,
 ) -> SystemActionOutcome {
-    match action {
-        SystemAction::Snip => {
-            if let Err(error) = request_screen_clip() {
-                super::shell_launch::report_failure("screen snipping", &error);
-            }
-            SystemActionOutcome::default()
-        }
-        SystemAction::OpenFiles => {
-            run_launch(owner, "open your home folder", "%USERPROFILE%", None)
-        }
-        SystemAction::TaskManager => run_launch(
-            owner,
-            "open Task Manager",
-            r"%SystemRoot%\System32\Taskmgr.exe",
-            None,
-        ),
+    let (command, operation) = match action {
+        SystemAction::Snip => (SystemCommand::ScreenClip, "open screen snipping"),
+        SystemAction::OpenFiles => (SystemCommand::HomeFolder, "open your home folder"),
+        SystemAction::TaskManager => (SystemCommand::TaskManager, "open Task Manager"),
         SystemAction::OpenQuickSettings => {
-            run_launch(owner, "open Quick Settings", "ms-controlcenter:", None)
+            (SystemCommand::QuickSettings, "open Quick Settings")
         }
-        SystemAction::OpenAvailableNetworks => run_launch(
-            owner,
-            "show available networks",
-            "ms-availablenetworks:",
-            None,
-        ),
-        SystemAction::OpenVolumeMixer => run_launch(
-            owner,
-            "open the Windows volume mixer",
-            r"%SystemRoot%\System32\sndvol.exe",
-            None,
-        ),
+        SystemAction::OpenAvailableNetworks => {
+            (SystemCommand::AvailableNetworks, "show available networks")
+        }
+        SystemAction::OpenVolumeMixer => {
+            (SystemCommand::VolumeMixer, "open the Windows volume mixer")
+        }
+        SystemAction::OpenNetworkSettings => {
+            (SystemCommand::NetworkConnections, "open network settings")
+        }
+        SystemAction::OpenTimeSettings => {
+            (SystemCommand::DateTime, "open date and time settings")
+        }
         SystemAction::SignOut => {
             lotus_windows::desktop::confirm_sign_out(owner);
-            SystemActionOutcome::default()
+            return SystemActionOutcome::default();
         }
         SystemAction::LockComputer => {
-            show_result(owner, lotus_windows::desktop::lock(), "lock Windows")
+            return show_result(owner, lotus_windows::desktop::lock(), "lock Windows");
         }
         SystemAction::RestartComputer { confirmation } => {
             if matches!(confirmation, Confirmation::Required) && !confirm_restart(owner) {
                 return SystemActionOutcome::default();
             }
-            run_launch(owner, "restart Windows", "shutdown.exe", Some("/r /t 0"))
+            (SystemCommand::Restart, "restart Windows")
         }
         SystemAction::ShutDownComputer { confirmation } => {
             if matches!(confirmation, Confirmation::Required) && !confirm_shutdown(owner) {
                 return SystemActionOutcome::default();
             }
-            run_launch(owner, "shut down Windows", "shutdown.exe", Some("/s /t 0"))
+            (SystemCommand::ShutDown, "shut down Windows")
         }
         SystemAction::QuitLotus => {
             request_exit(0);
-            SystemActionOutcome::default()
+            return SystemActionOutcome::default();
         }
-        SystemAction::OpenNetworkSettings => run_launch(
-            owner,
-            "open network settings",
-            r"%SystemRoot%\System32\control.exe",
-            Some("ncpa.cpl"),
-        ),
-        SystemAction::OpenTimeSettings => run_launch(
-            owner,
-            "open date and time settings",
-            r"%SystemRoot%\System32\rundll32.exe",
-            Some("shell32.dll,Control_RunDLL timedate.cpl"),
-        ),
         SystemAction::ToggleAdvancedColor => {
-            match lotus_windows::advanced_color::toggle(owner) {
+            return match lotus_windows::advanced_color::toggle(owner) {
                 Ok(_) => SystemActionOutcome {
                     advanced_color_changed: true,
                 },
                 Err(error) => {
                     show_result::<(), _>(owner, Err(error), "open that system control")
                 }
-            }
+            };
         }
+    };
+    if let Err(error) = super::shell_launch::launch_system(command, operation) {
+        super::shell_launch::report_failure(operation, &error);
     }
-}
-
-fn run_launch(
-    owner: WindowHandle,
-    operation: &str,
-    target: &str,
-    arguments: Option<&str>,
-) -> SystemActionOutcome {
-    show_result(owner, launch_target(target, arguments), operation)
+    SystemActionOutcome::default()
 }
 
 fn show_result<T, E>(

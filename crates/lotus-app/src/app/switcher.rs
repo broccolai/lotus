@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use lotus_core::settings::DockSettings;
+use lotus_core::settings::{DockSettings, SettingsChanges};
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
 use lotus_switcher::model::{RecentOrder, ReconcileOutcome, SwitcherSession};
 use lotus_ui::frame::ScheduledSurface;
@@ -35,7 +36,7 @@ pub(super) struct SwitcherRuntime {
     scene: Option<SwitcherScene>,
     session: Option<SwitcherSession<WindowInfo>>,
     assets: SwitcherAssets,
-    settings: DockSettings,
+    settings: Rc<DockSettings>,
     applications: Arc<ApplicationView>,
     recent_windows: RecentOrder<TrackedWindowKey>,
     theme: Theme,
@@ -44,7 +45,7 @@ pub(super) struct SwitcherRuntime {
 impl SwitcherRuntime {
     pub(super) fn new(
         window: SwitcherWindow,
-        settings: &DockSettings,
+        settings: Rc<DockSettings>,
         theme: &Theme,
         icon_hydrator: SwitcherIconClient,
         applications: Arc<ApplicationView>,
@@ -56,7 +57,7 @@ impl SwitcherRuntime {
             scene: None,
             session: None,
             assets: SwitcherAssets::new(icon_hydrator),
-            settings: settings.clone(),
+            settings,
             applications,
             recent_windows: RecentOrder::default(),
             theme: theme.clone(),
@@ -86,29 +87,23 @@ impl SwitcherRuntime {
         }));
         let windows = self.recent_windows.arrange(windows, WindowInfo::key);
         let Some(session) = SwitcherSession::begin(windows, direction) else {
+            // An empty filtered list consumes the shortcut without activating a
+            // window left over from an earlier sequence.
+            self.hide();
             return Ok(());
         };
-        if self.surface.is_none() && graphics.ready().is_none() {
+        if graphics.ready().is_none() {
             return Err(AppError::GraphicsUnavailable);
         }
         self.applications = applications;
         self.session = Some(session);
-        self.rebuild_scene(self.window.dpi())?;
-        self.show_centered_for_scene(foreground, false)?;
-        self.ensure_surface(graphics)?;
-        self.request_visible_icons();
-        self.invalidate();
-        Ok(())
+        self.present_session(foreground, false, graphics)
     }
 
     pub(super) fn record_foreground(&mut self, foreground: Option<TrackedWindowKey>) {
         if let Some(foreground) = foreground {
             self.recent_windows.record(foreground);
         }
-    }
-
-    pub(super) fn owns_window(&self, window: lotus_windows::WindowHandle) -> bool {
-        self.window.handle() == window
     }
 
     pub(super) fn has_pending_events(&self) -> bool {
@@ -149,61 +144,70 @@ impl SwitcherRuntime {
                         "{removed} Alt+Tab entries disappeared during an active session"
                     ),
                 );
-                self.refresh_scene(graphics)?;
+                self.refresh_scene(true, graphics)?;
             }
             ReconcileOutcome::Unchanged | ReconcileOutcome::Refreshed => {
-                self.refresh_scene(graphics)?;
+                self.refresh_scene(true, graphics)?;
             }
         }
         Ok(())
     }
 
-    fn refresh_scene(&mut self, graphics: &mut DeviceState) -> Result<(), AppError> {
-        let preserve_input = self.rebuild_scene(self.window.dpi())?;
-        self.recenter_visible_window(preserve_input)?;
-        self.ensure_surface(graphics)?;
-        self.request_visible_icons();
-        self.invalidate();
-        Ok(())
+    fn refresh_scene(
+        &mut self,
+        preserve_input: bool,
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
+        self.present_session(
+            lotus_windows::activation::foreground_window(),
+            preserve_input,
+            graphics,
+        )
+        .inspect_err(|_| self.hide())
     }
 
-    fn recenter_visible_window(&mut self, preserve_input: bool) -> Result<(), AppError> {
-        let foreground = lotus_windows::activation::foreground_window();
-        self.show_centered_for_scene(foreground, preserve_input)
-    }
-
-    fn show_centered_for_scene(
+    fn present_session(
         &mut self,
         foreground: Option<lotus_core::window::WindowId>,
-        mut preserve_input: bool,
+        preserve_input: bool,
+        graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        let Some(session) = &self.session else {
+            return Ok(());
+        };
+        let placement = SwitcherPlacement::for_window(foreground).inspect_err(|_| {
+            self.window.invalidate_input();
+        })?;
+        let dpi = placement.dpi();
+        let sources = entries::EntrySources::new(&self.applications, &self.settings);
+        let items = self
+            .assets
+            .bind(session.items(), sampled_icon_size(dpi), &sources);
+        let mut scene = SwitcherScene::new(dpi, items, session.selected_index())
+            .ok_or(AppError::InvalidSwitcherScene)?;
+        scene.set_theme(self.theme.clone());
+        scene.set_available_size(Some(placement.maximum_size()));
+        let preserve_input = preserve_input
+            && self
+                .scene
+                .as_ref()
+                .is_some_and(|previous| scene.preserve_pointer_state_from(previous));
         if !preserve_input {
             self.window.invalidate_input();
+            scene.cancel_pointer_press();
         }
-        let placement = SwitcherPlacement::for_window(foreground).inspect_err(|_| {
-            if preserve_input {
-                self.window.invalidate_input();
-            }
-        })?;
-        let current_dpi = self
-            .scene
-            .as_ref()
-            .ok_or(AppError::InvalidSwitcherScene)?
-            .dpi();
-        if placement.dpi() != current_dpi {
-            self.rebuild_scene(placement.dpi())?;
-            preserve_input = false;
-        }
-        let scene = self.scene.as_mut().ok_or(AppError::InvalidSwitcherScene)?;
-        preserve_input &= !scene.set_available_size(Some(placement.maximum_size()));
+
+        let size = scene.desired_size();
+        self.ensure_surface(size, graphics)?;
         if preserve_input {
-            self.window
-                .refresh_centered(&placement, scene.desired_size())?;
+            self.window.refresh_centered(&placement, size)?;
         } else {
-            self.window
-                .show_centered(&placement, scene.desired_size())?;
+            self.window.show_centered(&placement, size)?;
         }
+        self.scene = Some(scene);
         self.reconcile_pointer();
+        self.request_visible_icons();
+        self.invalidate();
         Ok(())
     }
 
@@ -232,16 +236,21 @@ impl SwitcherRuntime {
             Some(point) => scene.pointer_move(point.x, point.y),
             None => scene.pointer_left(),
         };
+        self.update_pointer_cursor();
+        if changed {
+            self.invalidate();
+        }
+    }
+
+    fn update_pointer_cursor(&self) {
+        let hovered = self.scene.as_ref().and_then(SwitcherScene::hovered);
         self.window.set_pointer_cursor(
-            if matches!(scene.hovered(), Some(SwitcherHitTarget::Close(_))) {
+            if matches!(hovered, Some(SwitcherHitTarget::Close(_))) {
                 PointerCursor::Hand
             } else {
                 PointerCursor::Arrow
             },
         );
-        if changed {
-            self.invalidate();
-        }
     }
 
     pub(super) fn commit(&mut self) {
@@ -307,15 +316,8 @@ impl SwitcherRuntime {
                 let Some(scene) = &mut self.scene else {
                     return Ok(());
                 };
-                let target = scene.hit_test(x, y);
-                self.window.set_pointer_cursor(
-                    if matches!(target, Some(SwitcherHitTarget::Close(_))) {
-                        PointerCursor::Hand
-                    } else {
-                        PointerCursor::Arrow
-                    },
-                );
                 if scene.pointer_move(x, y) {
+                    self.update_pointer_cursor();
                     self.invalidate();
                 }
             }
@@ -372,53 +374,28 @@ impl SwitcherRuntime {
                     self.resize_surface(size, graphics)?;
                 }
             }
-            SwitcherEvent::DpiChanged { dpi } => {
-                self.rebuild_scene(dpi)?;
-                if self.scene.is_some() {
-                    self.recenter_visible_window(false)?;
-                    self.ensure_surface(graphics)?;
-                }
-                self.request_visible_icons();
-                self.invalidate();
+            SwitcherEvent::DpiChanged { .. } => {
+                self.refresh_scene(false, graphics)?;
             }
             SwitcherEvent::RenderRequested => self.invalidate(),
         }
         Ok(())
     }
 
-    pub(super) fn rebuild_scene(&mut self, dpi: u32) -> Result<bool, AppError> {
-        let Some(session) = &self.session else {
-            return Ok(false);
-        };
-        let sources = entries::EntrySources::new(&self.applications, &self.settings);
-        let items = self
-            .assets
-            .bind(session.items(), sampled_icon_size(dpi), &sources);
-        let mut next = SwitcherScene::new(dpi, items, session.selected_index());
-        let mut preserve_input = false;
-        if let Some(scene) = &mut next {
-            let _ = scene.set_theme(self.theme.clone());
-            if let Some(previous) = &self.scene {
-                scene.set_available_size(previous.available_size());
-                preserve_input = scene.preserve_pointer_state_from(previous);
-            }
-        }
-        self.scene = next;
-        if self.scene.is_none() {
-            return Err(AppError::InvalidSwitcherScene);
-        }
-        Ok(preserve_input)
-    }
-
     pub(super) fn apply_settings(
         &mut self,
-        settings: &DockSettings,
+        settings: &Rc<DockSettings>,
+        changes: SettingsChanges,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        self.theme = theme_for(settings);
-        self.settings.clone_from(settings);
-        self.assets.reset();
-        lotus_windows::backdrop::apply_popup_settings(self.window.handle(), settings);
+        self.settings = Rc::clone(settings);
+        if changes.appearance {
+            self.theme = theme_for(settings);
+            lotus_windows::backdrop::apply_popup_settings(self.window.handle(), settings);
+        }
+        if changes.icons {
+            self.assets.reset();
+        }
         if let Some(session) = &mut self.session {
             if matches!(
                 session.retain(|window| !executable_is_hidden(
@@ -429,7 +406,7 @@ impl SwitcherRuntime {
             ) {
                 self.hide();
             } else {
-                self.refresh_scene(graphics)?;
+                self.refresh_scene(true, graphics)?;
             }
         }
         Ok(())

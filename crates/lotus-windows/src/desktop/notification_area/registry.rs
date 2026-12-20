@@ -2,10 +2,9 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lotus_dock::popup::TrayGesture;
-use lotus_ui::geometry::{DpiScale, PhysicalUnsignedPoint};
+use lotus_ui::geometry::PhysicalRect;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
     NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIN_SELECT,
     NOTIFYICON_VERSION, NOTIFYICON_VERSION_4,
@@ -39,24 +38,24 @@ pub(super) struct Registry {
 struct Anchor {
     token: u64,
     origin: POINT,
-    edge: u32,
+    extent: u32,
 }
 
 impl Anchor {
-    fn from_popup(token: u64, popup: HWND, origin: PhysicalUnsignedPoint) -> Option<Self> {
+    fn from_popup(token: u64, popup: HWND, bounds: PhysicalRect) -> Option<Self> {
         let mut point = POINT {
-            x: i32::try_from(origin.x).ok()?,
-            y: i32::try_from(origin.y).ok()?,
+            x: i32::try_from(bounds.min_x()).ok()?,
+            y: i32::try_from(bounds.min_y()).ok()?,
         };
         if !unsafe { ClientToScreen(popup, &raw mut point) }.as_bool() {
             return None;
         }
-        let scale = DpiScale::new(unsafe { GetDpiForWindow(popup) })?;
+        let width = u16::try_from(bounds.width()).ok()?;
+        let height = u16::try_from(bounds.height()).ok()?;
         Some(Self {
             token,
             origin: point,
-            // Matches ICON_DIP in lotus_dock::popup.
-            edge: scale.physical(20),
+            extent: u32::from(width) | (u32::from(height) << 16),
         })
     }
 }
@@ -107,18 +106,18 @@ impl Registry {
         token: u64,
         gesture: TrayGesture,
         popup: crate::WindowHandle,
-        origin: PhysicalUnsignedPoint,
-    ) {
+        bounds: PhysicalRect,
+    ) -> Result<(), crate::NativeError> {
         let Some(entry) = self
             .entries
             .iter()
             .find(|item| item.token == token && !item.hidden && item.live())
         else {
-            return;
+            return Ok(());
         };
         // The popup closes before the client can query its rectangle. Keep the
         // actual drawn origin separate from the pointer used for mouse events.
-        let anchor = Anchor::from_popup(token, popup.raw(), origin);
+        let anchor = Anchor::from_popup(token, popup.raw(), bounds);
         self.anchor.set(anchor);
         let point = match gesture {
             TrayGesture::Click | TrayGesture::RightClick => {
@@ -131,9 +130,14 @@ impl Registry {
         }
         .or_else(|| anchor.map(|icon| icon.origin));
         // A failed conversion must never pass client coordinates as screen pixels.
-        if point.is_some() || entry.version != NOTIFYICON_VERSION_4 {
-            entry.invoke(gesture, point.unwrap_or_default());
+        if point.is_none() && entry.version == NOTIFYICON_VERSION_4 {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_FAIL,
+                "Could not locate the notification icon on screen.",
+            )
+            .into());
         }
+        entry.invoke(gesture, point.unwrap_or_default())
     }
 
     pub(super) fn geometry(&self, query: &GeometryQuery) -> Option<isize> {
@@ -151,7 +155,7 @@ impl Registry {
             return None;
         }
         let packed = if query.extent {
-            anchor.edge | (anchor.edge << 16)
+            anchor.extent
         } else {
             pack_point(anchor.origin)
         };
@@ -272,9 +276,9 @@ impl Registration {
         }
     }
 
-    fn invoke(&self, gesture: TrayGesture, point: POINT) {
+    fn invoke(&self, gesture: TrayGesture, point: POINT) -> Result<(), crate::NativeError> {
         if !(WM_USER..=0xffff).contains(&self.message) {
-            return;
+            return Ok(());
         }
         // Tray clients can require foreground activation to display their menus.
         // Only the selected, live owner receives the grant. Still deliver the
@@ -303,14 +307,15 @@ impl Registration {
                 (self.id, event)
             };
             // Never run application code synchronously on the Lotus event loop.
-            let _ = unsafe {
+            unsafe {
                 PostMessageW(
                     Some(self.owner),
                     self.message,
                     WPARAM(w as usize),
                     LPARAM((l as usize).cast_signed()),
-                )
-            };
+                )?;
+            }
         }
+        Ok(())
     }
 }

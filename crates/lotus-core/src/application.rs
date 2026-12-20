@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::window::TrackedWindowKey;
+use crate::window::{TrackedWindowKey, WindowInfo};
 
+mod catalog;
+pub use catalog::{ApplicationAssociations, ApplicationCatalogSnapshot};
 mod candidates;
 pub use candidates::ApplicationCandidates;
 mod facts;
@@ -46,6 +48,17 @@ impl LaunchSpec {
 }
 
 impl ApplicationKey {
+    /// Only stable identities can be used for saved overrides or pins.
+    #[must_use]
+    pub fn stable_id(&self) -> Option<&str> {
+        match self {
+            Self::Registered(value)
+            | Self::LaunchSignature(value)
+            | Self::ExecutablePath(value) => Some(value),
+            Self::Ephemeral(_) => None,
+        }
+    }
+
     #[must_use]
     pub fn from_launch_fallback(launch: &LaunchSpec) -> Self {
         let target = Path::new(&launch.target);
@@ -149,6 +162,32 @@ pub enum ApplicationPresentationIcon {
     },
 }
 
+impl ApplicationPresentation {
+    #[must_use]
+    pub fn from_window(window: &WindowInfo) -> Self {
+        let display_name = [
+            window.application_facts.display_name.as_deref(),
+            Some(window.title.as_str()),
+            window
+                .executable_path
+                .file_stem()
+                .and_then(|name| name.to_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .unwrap_or("Application");
+        Self {
+            display_name: display_name.to_owned(),
+            icon: ApplicationPresentationIcon::NativeWindow {
+                key: window.key(),
+                fallback_path: window.executable_path.to_string_lossy().into_owned(),
+            },
+        }
+    }
+}
+
 impl ApplicationPresentationIcon {
     #[must_use]
     pub fn fallback_path(&self) -> &str {
@@ -180,6 +219,32 @@ pub struct WindowApplicationAssignments {
 }
 
 impl WindowApplicationAssignments {
+    #[must_use]
+    pub fn presentation(
+        &self,
+        window: &WindowInfo,
+    ) -> std::borrow::Cow<'_, ApplicationPresentation> {
+        self.presentation_by_window.get(&window.key()).map_or_else(
+            || std::borrow::Cow::Owned(ApplicationPresentation::from_window(window)),
+            std::borrow::Cow::Borrowed,
+        )
+    }
+
+    /// Never let missing or ambiguous evidence group unrelated windows together.
+    #[must_use]
+    pub fn group_key(&self, window: TrackedWindowKey) -> ApplicationKey {
+        match self.by_window.get(&window) {
+            Some(
+                ApplicationResolution::Resolved { key, .. }
+                | ApplicationResolution::Associated { key }
+                | ApplicationResolution::Unregistered { key, .. },
+            ) => key.clone(),
+            Some(ApplicationResolution::Ambiguous { .. }) | None => {
+                ApplicationKey::Ephemeral(window)
+            }
+        }
+    }
+
     #[must_use]
     pub fn can_pin(&self, key: TrackedWindowKey) -> bool {
         self.pin_eligibility_by_window
@@ -214,6 +279,16 @@ pub struct RegisteredApplication {
 }
 
 impl RegisteredApplication {
+    #[must_use]
+    pub fn is_shared_host(&self) -> bool {
+        self.is_host_app
+            || is_shared_host_executable(&self.launch.target)
+            || self
+                .canonical_executables
+                .iter()
+                .any(|path| is_shared_host_executable(path))
+    }
+
     #[must_use]
     pub fn application_identity(&self) -> ApplicationIdentity {
         ApplicationIdentity::new(

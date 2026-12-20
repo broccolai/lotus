@@ -6,7 +6,6 @@ use std::path::PathBuf;
 
 use lotus_core::application::{
     ApplicationIdentity, ApplicationKey, ApplicationPresentationIcon,
-    ApplicationResolution, WindowApplicationAssignments,
 };
 use lotus_core::settings::DockSettings;
 use lotus_core::window::WindowInfo;
@@ -51,13 +50,12 @@ impl<'a> EntrySources<'a> {
 
     pub(super) fn resolve(&self, window: &WindowInfo) -> Entry {
         let assignments = self.applications.assignments();
-        let presentation = assignments.presentation_by_window.get(&window.key());
-        let mut title =
-            presentation.map_or("Application", |item| item.display_name.as_str());
+        let presentation = assignments.presentation(window);
+        let mut title = presentation.display_name.as_str();
         let mut custom_image_path = None;
 
         if !self.names.is_empty() || !self.settings.application_icon_overrides.is_empty() {
-            let key = window_application_key(window, assignments);
+            let key = assignments.group_key(window.key());
             if let Some(name) = self.names.get(&key) {
                 title = name;
             }
@@ -72,24 +70,8 @@ impl<'a> EntrySources<'a> {
         }
         Entry {
             title: title.to_owned(),
-            presentation_icon: presentation.map(|item| item.icon.clone()),
+            presentation_icon: Some(presentation.icon.clone()),
             custom_image_path,
-        }
-    }
-}
-
-fn window_application_key(
-    window: &WindowInfo,
-    assignments: &WindowApplicationAssignments,
-) -> ApplicationKey {
-    match assignments.by_window.get(&window.key()) {
-        Some(
-            ApplicationResolution::Resolved { key, .. }
-            | ApplicationResolution::Associated { key }
-            | ApplicationResolution::Unregistered { key, .. },
-        ) => key.clone(),
-        Some(ApplicationResolution::Ambiguous { .. }) | None => {
-            ApplicationKey::Ephemeral(window.key())
         }
     }
 }
@@ -99,22 +81,12 @@ fn window_override_identity(
     applications: &ApplicationView,
     key: &ApplicationKey,
 ) -> ApplicationIdentity {
-    if let Some(application) = applications
-        .catalog()
-        .application_index_for_key(key)
-        .and_then(|index| applications.catalog().application(index))
-    {
+    if let Some(application) = applications.catalog().application_for_key(key) {
         return application.application_identity();
     }
-    let stable_id = match key {
-        ApplicationKey::Registered(value)
-        | ApplicationKey::LaunchSignature(value)
-        | ApplicationKey::ExecutablePath(value) => Some(value.as_str()),
-        ApplicationKey::Ephemeral(_) => None,
-    };
     ApplicationIdentity::from_path(
         window.application_facts.reliable_id(),
-        stable_id,
+        key.stable_id(),
         Some(&window.executable_path),
         std::iter::empty(),
     )

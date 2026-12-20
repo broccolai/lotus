@@ -2,8 +2,7 @@ use std::rc::Rc;
 
 use lotus_core::settings::{DockSettings, DockZone};
 use lotus_ui::geometry::{DpiScale, NonZeroPhysicalSize};
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -83,21 +82,6 @@ impl StatusWindow {
 
     pub fn dpi(&self) -> u32 {
         self.surface.window.dpi().dpi()
-    }
-
-    pub fn client_to_screen(
-        &self,
-        point: super::SignedPoint,
-    ) -> Result<super::SignedPoint> {
-        let mut native = POINT {
-            x: point.x,
-            y: point.y,
-        };
-        unsafe { ClientToScreen(self.surface.window.hwnd(), &raw mut native) }.ok()?;
-        Ok(super::SignedPoint {
-            x: native.x,
-            y: native.y,
-        })
     }
 
     pub(super) fn place_aligned(
@@ -191,12 +175,10 @@ impl DockReplicaWindow {
     pub fn dpi(&self) -> u32 {
         self.0.dpi()
     }
-    pub fn client_to_screen(
-        &self,
-        point: super::SignedPoint,
-    ) -> Result<super::SignedPoint> {
-        self.0.client_to_screen(point)
+    pub fn discard_pending_input(&self) {
+        self.0.surface.window.state().discard_dock_input();
     }
+
     pub(super) fn place_replica(
         &self,
         source: (i32, u32),
@@ -210,14 +192,11 @@ impl DockReplicaWindow {
     pub fn set_visible(&self, visible: bool) {
         self.0.set_visible(visible);
     }
-    pub fn set_fullscreen_occluded(&self, occluded: bool) -> Result<()> {
-        self.0.set_fullscreen_occluded(occluded)
-    }
-    pub fn is_fullscreen_occluded(&self) -> bool {
-        self.0.is_fullscreen_occluded()
-    }
     pub fn is_visible(&self) -> bool {
         self.0.is_visible()
+    }
+    pub fn set_fullscreen_occluded(&self, occluded: bool) -> Result<bool> {
+        self.0.surface.set_occluded(occluded)
     }
     pub fn surface(&self) -> &DockSurface {
         self.0.surface()

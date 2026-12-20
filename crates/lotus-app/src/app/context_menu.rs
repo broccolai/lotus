@@ -1,7 +1,7 @@
 use lotus_core::settings::{DockSettings, WindowPickerStyle};
 use lotus_ui::frame::FramePass;
 use lotus_ui::theme::Theme;
-use lotus_windows::graphics::{DeviceState, GraphicsDevice};
+use lotus_windows::graphics::{DeviceRecovery, DeviceState};
 use lotus_windows::window::{
     ContextMenuEvent, ContextMenuWindow, DismissReason, PopupAlignment, SelectionDirection,
     SignedPoint,
@@ -314,20 +314,20 @@ impl ContextMenuRuntime {
         self.surface.invalidate();
     }
 
+    pub(super) fn discard_surface(&mut self) {
+        self.surface.discard();
+    }
+
     pub(super) fn recover_surface(
         &mut self,
-        device: &GraphicsDevice,
+        device: &DeviceRecovery<'_>,
     ) -> Result<(), AppError> {
         self.surface.recover(device)
     }
 
-    pub(super) fn render_frame(
-        &mut self,
-        pass: &mut FramePass,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
+    pub(super) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
         self.surface
-            .render_frame(pass, graphics, &self.scene, self.is_visible())
+            .render_frame(pass, &self.scene, self.is_visible())
     }
 
     pub(super) fn resize(&mut self, width: u32, height: u32) -> Result<(), AppError> {

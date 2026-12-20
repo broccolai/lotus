@@ -1,9 +1,11 @@
+mod changes;
 mod codec;
 mod compatibility;
 mod model;
 mod options;
 mod store;
 
+pub use changes::SettingsChanges;
 pub use codec::{SettingsDecodeError, decode_settings};
 pub use model::{
     ApplicationIconOverride, CURRENT_APPEARANCE_VERSION, CURRENT_ONBOARDING_VERSION,
@@ -14,5 +16,6 @@ pub use options::{
     GeneralOptions, SearchOptions, SetupOptions, StatusOptions, TaskbarOptions,
 };
 pub use store::{
-    SettingsLoad, SettingsLoadSource, SettingsReset, SettingsStore, SettingsStoreError,
+    PreparedSettings, SettingsLoad, SettingsLoadSource, SettingsReset, SettingsStore,
+    SettingsStoreError,
 };

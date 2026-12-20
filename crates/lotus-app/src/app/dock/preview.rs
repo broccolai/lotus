@@ -8,7 +8,7 @@ use lotus_media::{MediaControls, MediaSession, MediaSnapshot, PlaybackState};
 use lotus_settings_protocol::{DockPart, DockPreview, Reply};
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_windows::graphics::{GraphicsDevice, PreviewRenderer, SurfaceSize};
-use lotus_windows::native_icon::NativeIconCache;
+use lotus_windows::native_icon::{NativeIconCache, SystemIcon};
 
 use super::{DockIcon, DockRuntime, SceneDockItem, metrics, projection};
 
@@ -113,20 +113,16 @@ fn render(
 
 fn sample_apps(size: u32) -> Vec<SceneDockItem> {
     let mut icons = NativeIconCache::default();
-    let windows =
-        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default());
     [
-        ("explorer.exe", EmbeddedIcon::FluentOpen),
-        ("System32/notepad.exe", EmbeddedIcon::FluentSettings),
-        ("System32/Taskmgr.exe", EmbeddedIcon::FluentDesktop),
+        (SystemIcon::Explorer, EmbeddedIcon::FluentOpen),
+        (SystemIcon::Notepad, EmbeddedIcon::FluentSettings),
+        (SystemIcon::TaskManager, EmbeddedIcon::FluentDesktop),
     ]
     .into_iter()
     .enumerate()
-    .map(|(index, (file, fallback))| {
+    .map(|(index, (system_icon, fallback))| {
         let icon = icons
-            .icon(&windows.join(file), size * 2)
-            .ok()
-            .flatten()
+            .system_icon(system_icon, size * 2)
             .map_or(DockIcon::Embedded(fallback), DockIcon::Raster);
         let mut item = SceneDockItem::with_source_index(index, icon);
         item.set_running(index != 2);

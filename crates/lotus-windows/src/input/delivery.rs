@@ -148,9 +148,14 @@ fn sequence_is_current(shared: &Shared, decision: &DecisionState, sequence: u64)
 
 fn reject_sequence(shared: &Shared, sequence: u64) {
     let mut decision = lock_decision(shared);
-    decision.invalid_before = decision.invalid_before.max(sequence.saturating_add(1));
+    // Native preparation can fail after cleanup has already retired this
+    // receipt. Do not invalidate a newer sequence in response to that failure.
+    if sequence < decision.invalid_before {
+        return;
+    }
+    decision.invalid_before = sequence.saturating_add(1);
     decision.rejected_sequence = decision.rejected_sequence.max(sequence);
-    drop(decision);
     let _ = health::enter_fail_open(shared, InputFailOpenReason::RejectedSequence);
     let _ = health::request_cleanup_for_sequence(shared, sequence);
+    drop(decision);
 }

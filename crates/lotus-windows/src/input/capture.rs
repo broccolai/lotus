@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
-use lotus_switcher::model::Direction;
+use lotus_core::input::CycleDirection;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -344,7 +344,7 @@ fn accept_effect(state: &mut HookState, effect: SequenceEffect) -> bool {
         }
         SequenceEffect::Cycle(direction) => {
             let sequence = state.sequence.active_sequence();
-            let delta = if direction == Direction::Forward {
+            let delta = if direction == CycleDirection::Forward {
                 1
             } else {
                 -1

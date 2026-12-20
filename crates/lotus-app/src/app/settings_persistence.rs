@@ -1,10 +1,10 @@
+use std::cell::Cell;
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use lotus_core::settings::{DockSettings, SettingsReset, SettingsStore};
+use lotus_core::settings::{DockSettings, PreparedSettings, SettingsReset, SettingsStore};
 use lotus_windows::interaction::UiThreadWake;
 
 use crate::app::AppError;
@@ -26,7 +26,7 @@ pub(super) enum SettingsSaveReason {
 enum Write {
     Save {
         reason: SettingsSaveReason,
-        settings: Box<DockSettings>,
+        settings: PreparedSettings,
     },
     Reset(SettingsReplies),
 }
@@ -34,7 +34,7 @@ enum Write {
 pub(super) enum PersistenceCompletion {
     Saved {
         reason: SettingsSaveReason,
-        settings: Box<DockSettings>,
+        settings: PreparedSettings,
     },
     SaveFailed {
         reason: SettingsSaveReason,
@@ -49,7 +49,7 @@ pub(super) enum PersistenceCompletion {
 impl Write {
     fn execute(self, store: &SettingsStore) -> PersistenceCompletion {
         match self {
-            Self::Save { reason, settings } => match store.save(&settings) {
+            Self::Save { reason, settings } => match store.save_prepared(&settings) {
                 Ok(()) => PersistenceCompletion::Saved { reason, settings },
                 Err(error) => PersistenceCompletion::SaveFailed {
                     reason,
@@ -98,65 +98,60 @@ struct WorkerCompletion {
     outcome: PersistenceCompletion,
 }
 
-#[derive(Default)]
-struct Coordinator {
-    next_id: u64,
-    pending: Option<u64>,
-    reset_committed: bool,
+#[derive(Clone, Copy)]
+enum WriteState {
+    Idle,
+    Pending(u64),
+    RestartRequired,
 }
 
 /// Serializes Lotus's durable settings writes without making the UI wait for disk.
 pub(super) struct SettingsPersistence {
-    directory: std::path::PathBuf,
+    store: SettingsStore,
     commands: Sender<WorkerCommand>,
-    completions: Mutex<Receiver<WorkerCompletion>>,
-    coordinator: Mutex<Coordinator>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    completions: Receiver<WorkerCompletion>,
+    state: Cell<WriteState>,
+    next_id: Cell<u64>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl SettingsPersistence {
     pub(super) fn new(store: SettingsStore) -> Result<Self, AppError> {
-        let directory = store.directory().to_owned();
+        let worker_store = store.clone();
         let wake = UiThreadWake::settings_persistence();
         let (commands, command_receiver) = mpsc::channel();
         let (completion_sender, completions) = mpsc::channel();
         let worker = std::thread::Builder::new()
             .name("lotus-settings-persistence".into())
             .spawn(move || {
-                run_worker(&store, &command_receiver, &completion_sender, wake);
+                run_worker(&worker_store, &command_receiver, &completion_sender, wake);
             })
             .map_err(AppError::SettingsPersistenceWorker)?;
 
         Ok(Self {
-            directory,
+            store,
             commands,
-            completions: Mutex::new(completions),
-            coordinator: Mutex::new(Coordinator::default()),
-            worker: Mutex::new(Some(worker)),
+            completions,
+            state: Cell::new(WriteState::Idle),
+            next_id: Cell::new(0),
+            worker: Some(worker),
         })
     }
 
     pub(super) fn directory(&self) -> &Path {
-        &self.directory
+        self.store.directory()
     }
 
     pub(super) fn has_pending_operation(&self) -> bool {
-        self.coordinator
-            .lock()
-            .expect("settings persistence coordinator poisoned")
-            .pending
-            .is_some()
+        matches!(self.state.get(), WriteState::Pending(_))
     }
 
     pub(super) fn request_save(
         &self,
         reason: SettingsSaveReason,
-        settings: DockSettings,
+        settings: PreparedSettings,
     ) -> Result<(), PersistenceRequestError> {
-        self.request(Write::Save {
-            reason,
-            settings: Box::new(settings),
-        })
+        self.request(Write::Save { reason, settings })
     }
 
     pub(super) fn request_reset(
@@ -167,40 +162,28 @@ impl SettingsPersistence {
     }
 
     pub(super) fn restart_required(&self) -> bool {
-        self.coordinator
-            .lock()
-            .expect("settings persistence coordinator poisoned")
-            .reset_committed
+        matches!(self.state.get(), WriteState::RestartRequired)
     }
 
     pub(super) fn drain_completion(&self) -> Option<PersistenceCompletion> {
-        let completion = match self
-            .completions
-            .lock()
-            .expect("settings persistence completions poisoned")
-            .try_recv()
-        {
-            Ok(completion) => completion,
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => return None,
-        };
-        let mut coordinator = self
-            .coordinator
-            .lock()
-            .expect("settings persistence coordinator poisoned");
-        if coordinator.pending != Some(completion.id) {
+        let completion = self.completions.try_recv().ok()?;
+        if !matches!(self.state.get(), WriteState::Pending(id) if id == completion.id) {
             lotus_windows::diagnostics::record_message(
                 "settings.persistence_completion_mismatch",
                 "discarded an out-of-order settings persistence completion",
             );
             return None;
         }
-        coordinator.pending = None;
-        if matches!(
-            completion.outcome,
-            PersistenceCompletion::Reset { result: Ok(_), .. }
-        ) {
-            coordinator.reset_committed = true;
-        }
+        self.state.set(
+            if matches!(
+                completion.outcome,
+                PersistenceCompletion::Reset { result: Ok(_), .. }
+            ) {
+                WriteState::RestartRequired
+            } else {
+                WriteState::Idle
+            },
+        );
         lotus_windows::diagnostics::record_diagnostic(
             "settings.persistence_completion",
             &format!("operation_id={}", completion.id),
@@ -213,7 +196,7 @@ impl SettingsPersistence {
         settings: &DockSettings,
         destination: &Path,
     ) -> Result<(), AppError> {
-        SettingsStore::new(&self.directory).export(settings, destination)?;
+        self.store.export(settings, destination)?;
         Ok(())
     }
 
@@ -221,27 +204,22 @@ impl SettingsPersistence {
         &self,
         destination: &Path,
     ) -> Result<(), AppError> {
-        SettingsStore::new(&self.directory).validate_export_destination(destination)?;
+        self.store.validate_export_destination(destination)?;
         Ok(())
     }
 
     fn request(&self, operation: Write) -> Result<(), PersistenceRequestError> {
-        let mut coordinator = self
-            .coordinator
-            .lock()
-            .expect("settings persistence coordinator poisoned");
-        if coordinator.reset_committed {
+        if self.restart_required() {
             return Err(PersistenceRequestError::RestartRequired);
         }
-        if coordinator.pending.is_some() {
+        if self.has_pending_operation() {
             lotus_windows::diagnostics::record_message(
                 "settings.persistence_busy",
                 "rejected an overlapping durable settings mutation while another write was in flight",
             );
             return Err(PersistenceRequestError::Busy);
         }
-        coordinator.next_id = coordinator.next_id.wrapping_add(1);
-        let id = coordinator.next_id;
+        let id = self.next_id.get().wrapping_add(1);
         let command = WorkerCommand::Write { id, operation };
         if self.commands.send(command).is_err() {
             lotus_windows::diagnostics::record_message(
@@ -250,7 +228,8 @@ impl SettingsPersistence {
             );
             return Err(PersistenceRequestError::Unavailable);
         }
-        coordinator.pending = Some(id);
+        self.next_id.set(id);
+        self.state.set(WriteState::Pending(id));
         Ok(())
     }
 }
@@ -259,13 +238,7 @@ impl Drop for SettingsPersistence {
     fn drop(&mut self) {
         const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
-        let pending = self
-            .coordinator
-            .get_mut()
-            .expect("settings persistence coordinator poisoned")
-            .pending
-            .is_some();
-        if pending {
+        if self.has_pending_operation() {
             lotus_windows::diagnostics::record_message(
                 "settings.persistence_shutdown_pending",
                 "waiting briefly for an accepted settings write before Lotus exits",
@@ -282,11 +255,7 @@ impl Drop for SettingsPersistence {
                 "settings.persistence_shutdown_worker_unavailable",
                 "settings persistence worker was unavailable during shutdown",
             );
-            join_worker(
-                self.worker
-                    .get_mut()
-                    .expect("settings persistence worker handle poisoned"),
-            );
+            join_worker(&mut self.worker);
             return;
         }
         if acknowledged.recv_timeout(SHUTDOWN_WAIT).is_err() {
@@ -296,11 +265,7 @@ impl Drop for SettingsPersistence {
             );
             return;
         }
-        join_worker(
-            self.worker
-                .get_mut()
-                .expect("settings persistence worker handle poisoned"),
-        );
+        join_worker(&mut self.worker);
     }
 }
 
@@ -338,5 +303,105 @@ fn run_worker(
                 "settings persistence completed without a UI wake",
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    fn completion(worker: &SettingsPersistence) -> PersistenceCompletion {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(result) = worker.drain_completion() {
+                return result;
+            }
+            assert!(Instant::now() < deadline, "settings worker timed out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn writes_serialize_until_acknowledged_and_reset_blocks_until_restart() {
+        let directory = std::env::temp_dir().join(format!(
+            "lotus-persistence-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = SettingsStore::new(&directory);
+        let worker = SettingsPersistence::new(store.clone()).unwrap();
+        let (replies, _receiver) = mpsc::sync_channel(1);
+
+        // A file in place of the profile directory forces a real write failure.
+        std::fs::write(&directory, b"occupied").unwrap();
+        worker
+            .request_save(
+                SettingsSaveReason::Reorder,
+                PreparedSettings::new(DockSettings::default()),
+            )
+            .unwrap();
+        assert!(matches!(
+            completion(&worker),
+            PersistenceCompletion::SaveFailed {
+                reason: SettingsSaveReason::Reorder,
+                ..
+            }
+        ));
+        std::fs::remove_file(&directory).unwrap();
+
+        // A failed reset must release the slot without requiring a restart.
+        worker.request_reset(replies.clone()).unwrap();
+        assert!(matches!(
+            completion(&worker),
+            PersistenceCompletion::Reset { result: Err(_), .. }
+        ));
+
+        let candidate = PreparedSettings::new(DockSettings {
+            icon_size: u32::MAX,
+            ..DockSettings::default()
+        });
+        worker
+            .request_save(SettingsSaveReason::Pin, candidate)
+            .unwrap();
+        assert_eq!(
+            worker.request_reset(replies.clone()),
+            Err(PersistenceRequestError::Busy)
+        );
+        let PersistenceCompletion::Saved { settings, .. } = completion(&worker) else {
+            panic!("save failed");
+        };
+        assert_eq!(
+            settings.settings().icon_size,
+            lotus_core::settings::TaskbarOptions::ICON_SIZE.1
+        );
+        assert_eq!(&store.load().unwrap().settings, settings.settings());
+        let before = std::fs::read(store.settings_path()).unwrap();
+        worker.request_reset(replies.clone()).unwrap();
+        let PersistenceCompletion::Reset {
+            result: Ok(reset), ..
+        } = completion(&worker)
+        else {
+            panic!("reset failed");
+        };
+        assert_eq!(std::fs::read(reset.backup_path).unwrap(), before);
+        assert_eq!(
+            worker.request_save(SettingsSaveReason::Reorder, settings),
+            Err(PersistenceRequestError::RestartRequired)
+        );
+        drop(worker);
+
+        let restarted = SettingsPersistence::new(store.clone()).unwrap();
+        assert!(!restarted.restart_required());
+        assert_eq!(
+            store.load().unwrap().settings,
+            DockSettings::default().normalized()
+        );
+        drop(restarted);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

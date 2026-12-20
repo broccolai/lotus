@@ -81,7 +81,24 @@ impl Default for NativeIconCache {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum SystemIcon {
+    Explorer,
+    Notepad,
+    TaskManager,
+}
+
 impl NativeIconCache {
+    pub fn system_icon(&mut self, icon: SystemIcon, size: u32) -> Option<RasterIcon> {
+        let file = match icon {
+            SystemIcon::Explorer => "explorer.exe",
+            SystemIcon::Notepad => r"System32\notepad.exe",
+            SystemIcon::TaskManager => r"System32\Taskmgr.exe",
+        };
+        let windows = crate::desktop::host::windows_directory().ok()?;
+        self.icon(&windows.join(file), size).ok().flatten()
+    }
+
     pub fn icon(
         &mut self,
         path: &Path,

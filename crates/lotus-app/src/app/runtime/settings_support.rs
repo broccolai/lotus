@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use lotus_settings_protocol::{Reply, SupportAction, SupportOutcome};
 use lotus_windows::WindowHandle;
 
-use super::settings_commit::restart_current_process;
 use super::settings_events::SettingsEventContext;
 use crate::app::integration::{
     IntegrationRecoveryContext, IntegrationRecoveryOutcome, IntegrationRecoverySource,
@@ -42,7 +41,10 @@ fn export_file(
     }
     .map_err(|error| {
         lotus_windows::diagnostics::record_error(
-            &format!("{}.export_dialog_failed", kind.name()),
+            match kind {
+                ExportKind::Settings => "settings.export_dialog_failed",
+                ExportKind::Diagnostics => "diagnostics.export_dialog_failed",
+            },
             &error,
         );
         format!(
@@ -55,7 +57,8 @@ fn export_file(
     };
     let result = match report {
         Some(report) => context
-            .settings_persistence
+            .shell
+            .persistence
             .validate_export_destination(&destination)
             .map_err(|error| error.to_string())
             .and_then(|()| {
@@ -64,19 +67,26 @@ fn export_file(
                     .map_err(|error| error.to_string())
             }),
         None => context
-            .settings_persistence
-            .export(context.dock_model.settings(), &destination)
+            .shell
+            .persistence
+            .export(context.shell.preferences(), &destination)
             .map_err(|error| error.to_string()),
     };
     result.map_err(|error| {
         lotus_windows::diagnostics::record_message(
-            &format!("{}.export_failed", kind.name()),
+            match kind {
+                ExportKind::Settings => "settings.export_failed",
+                ExportKind::Diagnostics => "diagnostics.export_failed",
+            },
             &error,
         );
         format!("Lotus could not export {}.\n\n{error}", kind.name())
     })?;
     lotus_windows::diagnostics::record_diagnostic(
-        &format!("{}.exported", kind.name()),
+        match kind {
+            ExportKind::Settings => "settings.exported",
+            ExportKind::Diagnostics => "diagnostics.exported",
+        },
         "export completed",
     );
     Ok(Some(destination))
@@ -92,7 +102,7 @@ pub(super) fn restart_integration(
             graphics: context.graphics,
             window_tracker: context.window_tracker,
             dock_model: context.dock_model,
-            auxiliary: context.auxiliary,
+            shell: context.shell,
         },
     )
 }
@@ -112,10 +122,10 @@ fn support(
     replies: &SettingsReplies,
     context: &mut SettingsEventContext<'_>,
 ) -> Option<SupportOutcome> {
-    let Some(owner) = context.auxiliary.settings_foreground_owner() else {
+    let Some(owner) = context.shell.settings_foreground_owner() else {
         return Some(SupportOutcome::BringToFront);
     };
-    if context.settings_persistence.restart_required() {
+    if context.shell.persistence.restart_required() {
         return Some(if action == SupportAction::FinishReset {
             finish_reset(context)
         } else {
@@ -141,7 +151,7 @@ fn support(
             IntegrationRecoveryOutcome::Degraded => SupportOutcome::Degraded,
         },
         SupportAction::Reset => {
-            match context.settings_persistence.request_reset(replies.clone()) {
+            match context.shell.persistence.request_reset(replies.clone()) {
                 Ok(()) => return None,
                 Err(PersistenceRequestError::Busy) => SupportOutcome::Busy,
                 Err(PersistenceRequestError::Unavailable) => SupportOutcome::Failed,
@@ -176,7 +186,7 @@ pub(super) fn complete_reset_lotus(
 }
 
 fn finish_reset(context: &SettingsEventContext<'_>) -> SupportOutcome {
-    match restart_current_process(context.startup_mode) {
+    match context.shell.session.restart() {
         Ok(()) => SupportOutcome::Restarting,
         Err(error) => {
             lotus_windows::diagnostics::record_error(

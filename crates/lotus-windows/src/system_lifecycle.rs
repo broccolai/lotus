@@ -95,12 +95,15 @@ impl SystemLifecycleObserver {
         );
     }
 
-    pub const fn classify(
+    pub fn classify(
         &self,
-        message: u32,
-        parameter: usize,
+        message: &crate::interaction::NativeMessage,
     ) -> Option<SystemLifecycleEvent> {
-        match message {
+        if message.target_window() != Some(self.window) {
+            return None;
+        }
+        let parameter = message.parameter();
+        match message.id() {
             // The dock queues one notification after handling the sent broadcast.
             crate::messages::DISPLAY_REFRESH => Some(match parameter {
                 value if value == WM_DPICHANGED as usize => {

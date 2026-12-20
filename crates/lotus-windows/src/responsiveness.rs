@@ -238,22 +238,24 @@ pub struct FlyoutPhaseMetrics {
 }
 
 impl UiMessagePhase {
+    pub const ALL: [Self; UI_PHASES] = [
+        Self::Tracker,
+        Self::Dispatch,
+        Self::WindowDrain,
+        Self::SettingsDrain,
+        Self::SwitcherDrain,
+        Self::MonitorDrain,
+        Self::Wake,
+        Self::MonitorSync,
+        Self::Frame,
+        Self::Integration,
+        Self::GraphicsRecovery,
+        Self::Persistence,
+        Self::Asset,
+    ];
+
     pub const fn index(self) -> usize {
-        match self {
-            Self::Tracker => 0,
-            Self::Dispatch => 1,
-            Self::WindowDrain => 2,
-            Self::SettingsDrain => 3,
-            Self::SwitcherDrain => 4,
-            Self::MonitorDrain => 5,
-            Self::Wake => 6,
-            Self::MonitorSync => 7,
-            Self::Frame => 8,
-            Self::Integration => 9,
-            Self::GraphicsRecovery => 10,
-            Self::Persistence => 11,
-            Self::Asset => 12,
-        }
+        self as usize
     }
 
     pub const fn name(self) -> &'static str {
@@ -314,7 +316,7 @@ pub struct SlowUiEvent {
     pub category: &'static str,
     pub total_us: u64,
     pub accounted_us: u64,
-    pub slowest_phase: &'static str,
+    pub slowest_phase: UiMessagePhase,
     pub slowest_phase_us: u64,
     pub window_count: usize,
     pub monitor_replica_count: usize,

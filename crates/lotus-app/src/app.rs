@@ -12,6 +12,7 @@ mod monitors;
 mod primary_dock;
 mod runtime;
 mod search_usage;
+mod session;
 mod settings_persistence;
 mod shell_launch;
 mod startup;
@@ -39,20 +40,22 @@ impl PresentationSurface {
     }
 }
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use applications::ApplicationServices;
 use dock::DockRuntime;
-use lotus_core::settings::{DockSettings, SettingsDecodeError, SettingsStoreError};
+use lotus_core::settings::{SettingsDecodeError, SettingsStoreError};
 use lotus_windows::dpi::enable_per_monitor_v2;
 use lotus_windows::graphics::{DeviceState, GraphicsDeviceHealth, SurfaceError};
-use lotus_windows::startup::{RestartWaitError, StartupArgsError, StartupMode};
+use lotus_windows::startup::{RestartWaitError, StartupArgsError};
 use lotus_windows::window::DockWindow;
 use lotus_windows::window_tracker::WindowTracker;
-use modules::{ModuleHost, ModuleHostServices};
+use modules::{ShellRuntime, ShellServices};
 use primary_dock::PrimaryDock;
 use runtime::{flush_frame, run_message_loop};
 use search_usage::SearchUsageStore;
+use session::Session;
 use settings_persistence::SettingsPersistence;
 use thiserror::Error;
 
@@ -146,36 +149,9 @@ enum RestartError {
     Start(#[from] std::io::Error),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Session {
-    Preview,
-    Shell,
-}
-
-impl Session {
-    const fn new(mode: StartupMode) -> Self {
-        if matches!(mode, StartupMode::StandaloneShell) {
-            Self::Shell
-        } else {
-            Self::Preview
-        }
-    }
-
-    const fn integrates_shell(self) -> bool {
-        matches!(self, Self::Shell)
-    }
-
-    fn auto_hide(self, settings: &DockSettings) -> bool {
-        self.integrates_shell() && settings.auto_hide_dock
-    }
-}
-
 struct RuntimeServices<'a> {
     open_onboarding: bool,
-    settings_persistence: SettingsPersistence,
     post_install_health: Option<lotus_windows::update::PostInstallHealthCheck>,
-    session: Session,
-    startup_mode: StartupMode,
     integration: &'a mut integration::IntegrationRecovery,
 }
 
@@ -184,7 +160,7 @@ struct InitialWindows<'a> {
     dock_model: &'a mut DockRuntime,
     graphics: &'a mut DeviceState,
     window_tracker: &'a WindowTracker,
-    auxiliary: &'a mut ModuleHost,
+    shell: &'a mut ShellRuntime,
 }
 
 struct StartupPhases {
@@ -255,7 +231,6 @@ pub fn run() -> Result<(), AppError> {
     enable_per_monitor_v2()?;
     let Some(startup::Launch {
         instance: _instance,
-        mode: startup_mode,
         session,
         open_settings,
         open_onboarding,
@@ -278,45 +253,43 @@ pub fn run() -> Result<(), AppError> {
     let window = DockWindow::create(&settings)?;
     let mut primary_dock;
     startup_phases.graphics_window = startup_phases.complete();
-    let mut window_tracker = WindowTracker::start(startup_mode)?;
+    let mut window_tracker = WindowTracker::start(session.mode())?;
     startup_phases.initial_window_tracking = startup_phases.complete();
-    let applications = ApplicationServices::new(
-        window_tracker.current_windows(),
-        &settings,
-        window_tracker.window_revision(),
-    )?;
+    let applications = ApplicationServices::new(&window_tracker, &settings)?;
+    let settings = Rc::new(settings);
     let mut dock_model = DockRuntime::new(
         window.handle(),
-        settings,
+        Rc::clone(&settings),
         window_tracker.current_windows(),
         applications.view(),
         window.dpi(),
-        window.drag_threshold(),
+        window.surface().drag_threshold(),
     )?;
     startup_phases.dock_model = startup_phases.complete();
 
     primary_dock = PrimaryDock::create(&graphics, window, &dock_model)?;
     let surface_creation = startup_phases.complete();
     startup_phases.graphics_window += surface_creation;
-    let mut auxiliary = ModuleHost::create(
+    dock_model.attach_icon_hydrator(applications.dock_icon_client());
+    let mut shell = ShellRuntime::create(
         primary_dock.window(),
-        &mut dock_model,
-        ModuleHostServices {
+        ShellServices {
+            persistence: settings_persistence,
+            settings,
             usage,
             usage_store,
             applications,
         },
         session,
-        startup_mode.allows_update_operations() && lotus_windows::update::live_install(),
     )?;
     startup_phases.auxiliary_windows = startup_phases.complete();
     lotus_windows::diagnostics::record_diagnostic(
         "startup.integration",
         "acquiring work area",
     );
-    let work_areas = if session.integrates_shell() {
+    let work_areas = if shell.session.profile.integrates_shell() {
         lotus_windows::desktop::WorkAreas::acquire(
-            dock_model.settings(),
+            shell.preferences(),
             primary_dock.window(),
         )
     } else {
@@ -327,8 +300,11 @@ pub fn run() -> Result<(), AppError> {
         "startup.integration",
         "registering lifecycle",
     );
-    let mut integration =
-        integration::IntegrationRecovery::new(work_areas, primary_dock.window(), session);
+    let mut integration = integration::IntegrationRecovery::new(
+        work_areas,
+        primary_dock.window(),
+        shell.session.profile,
+    );
     startup_phases.lifecycle_registration = startup_phases.complete();
 
     // Initial placement reads the foreground display directly. There is no
@@ -338,14 +314,14 @@ pub fn run() -> Result<(), AppError> {
         dock_model: &mut dock_model,
         graphics: &mut graphics,
         window_tracker: &window_tracker,
-        auxiliary: &mut auxiliary,
+        shell: &mut shell,
     };
 
-    prepare_initial_windows(open_settings, session, &mut initial_windows)?;
+    prepare_initial_windows(open_settings, &mut initial_windows)?;
     startup_phases.placement = startup_phases.complete();
-    auxiliary.prepare_input_presentations(
+    shell.prepare_input_presentations(
         primary_dock.window(),
-        &dock_model,
+        dock_model.items(),
         &mut graphics,
     );
     startup_phases.input_surfaces = startup_phases.complete();
@@ -354,16 +330,13 @@ pub fn run() -> Result<(), AppError> {
         &mut primary_dock,
         &mut graphics,
         &mut dock_model,
-        &mut auxiliary,
+        &mut shell,
         lotus_ui::frame::FrameTrigger::Changes,
     )?;
     startup_phases.record_after_first_frame(first_frame_started.elapsed());
     let mut runtime = RuntimeServices {
         open_onboarding,
-        settings_persistence,
         post_install_health,
-        session,
-        startup_mode,
         integration: &mut integration,
     };
     let result = run_message_loop(
@@ -372,7 +345,7 @@ pub fn run() -> Result<(), AppError> {
         &mut graphics,
         &mut window_tracker,
         &mut dock_model,
-        &mut auxiliary,
+        &mut shell,
     );
     lotus_windows::responsiveness::METRICS.capture_process_resources();
     result
@@ -380,31 +353,30 @@ pub fn run() -> Result<(), AppError> {
 
 fn prepare_initial_windows(
     open_settings: bool,
-    session: Session,
     windows: &mut InitialWindows<'_>,
 ) -> Result<(), AppError> {
-    windows.auxiliary.sync_status(
+    windows.shell.sync_status(
         windows.primary_dock.window(),
         windows.dock_model,
         windows.graphics,
     )?;
-    windows.auxiliary.sync_monitor_docks(
+    windows.shell.sync_monitor_docks(
         windows.primary_dock.window(),
         windows.dock_model,
         windows.graphics,
         windows.window_tracker,
     )?;
 
-    if session.integrates_shell() {
+    if windows.shell.session.profile.integrates_shell() {
         runtime::apply_fullscreen_visibility(
             windows.primary_dock,
-            windows.window_tracker,
             windows.dock_model,
-            windows.auxiliary,
+            windows.window_tracker,
+            windows.shell,
         )?;
     }
     if open_settings {
-        windows.auxiliary.open_settings(windows.dock_model);
+        windows.shell.open_settings();
     }
     Ok(())
 }

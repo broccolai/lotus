@@ -1,3 +1,4 @@
+use lotus_dock::scene::DockPresenter;
 use lotus_ui::frame::ScheduledSurface;
 use lotus_windows::graphics::{CompositionSurfaceState, DeviceState, SurfaceSize};
 use lotus_windows::window::{DockEvent, DockWindow};
@@ -5,17 +6,18 @@ use lotus_windows::window::{DockEvent, DockWindow};
 use crate::app::AppError;
 use crate::app::dock::DockRuntime;
 use crate::app::runtime::resize_surface;
-use crate::app::surface_render::frame_outcome;
+use crate::app::surface_render::render_dock;
 use crate::app::visuals::surface_size;
 
 /// Owns the native primary dock window and its matching composition surface.
 ///
-/// The dock model remains separate: this type applies native layout, surface, and
-/// frame effects for the model's already-computed presentation.
+/// Animation history stays with this window, just as it does for each replica.
 pub(super) struct PrimaryDock {
     window: DockWindow,
     surface: ScheduledSurface<CompositionSurfaceState>,
+    presenter: DockPresenter,
     presentation_ready: bool,
+    input_revision: u64,
 }
 
 impl PrimaryDock {
@@ -31,7 +33,9 @@ impl PrimaryDock {
         Ok(Self {
             window,
             surface: ScheduledSurface::new(surface),
+            presenter: DockPresenter::default(),
             presentation_ready: false,
+            input_revision: model.interaction_revision(),
         })
     }
 
@@ -39,7 +43,23 @@ impl PrimaryDock {
         &self.window
     }
 
-    pub(super) fn drain_events_up_to(&mut self, limit: usize) -> Vec<DockEvent> {
+    // An input batch can span multiple passes. Discard only pointer requests
+    // from the previous layout, preserving pending resize and animation events.
+    fn sync_input(&mut self, model: &mut DockRuntime) {
+        if self.input_revision != model.interaction_revision() {
+            self.input_revision = model.interaction_revision();
+            if self.window.discard_pending_input() && model.cancel_pointer() {
+                self.invalidate();
+            }
+        }
+    }
+
+    pub(super) fn drain_events_up_to(
+        &mut self,
+        model: &mut DockRuntime,
+        limit: usize,
+    ) -> Vec<DockEvent> {
+        self.sync_input(model);
         self.window.drain_events_up_to(limit).collect()
     }
 
@@ -83,20 +103,17 @@ impl PrimaryDock {
     pub(super) fn render_in_frame(
         &mut self,
         pass: &mut lotus_ui::frame::FramePass,
-        graphics: &mut DeviceState,
         model: &mut DockRuntime,
     ) -> Result<(), AppError> {
-        let animation_allowed =
-            self.window.is_visible() && !self.window.is_fullscreen_occluded();
-        pass.render(&mut self.surface, |surface| {
-            let (presentation, needs_animation) = model.presentation();
-            frame_outcome(
-                graphics,
-                surface.render_scene(&presentation, needs_animation),
-            )
-            .map(|outcome| outcome.with_animation_allowed(animation_allowed))
-        })?;
-        self.presentation_ready = graphics.ready().is_some() && !self.surface.is_dirty();
+        self.sync_input(model);
+        render_dock(
+            pass,
+            self.window.surface(),
+            &mut self.surface,
+            &mut self.presenter,
+            model.scene(),
+        )?;
+        self.presentation_ready = !self.surface.is_dirty();
         Ok(())
     }
 
@@ -122,7 +139,7 @@ impl PrimaryDock {
 
     pub(super) fn recover_surface(
         &mut self,
-        device: &lotus_windows::graphics::GraphicsDevice,
+        device: &lotus_windows::graphics::DeviceRecovery<'_>,
     ) -> Result<(), AppError> {
         self.presentation_ready = false;
         self.surface.value_mut().recover(device)?;

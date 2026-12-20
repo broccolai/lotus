@@ -6,7 +6,7 @@ use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_windows::dwm_thumbnail::DwmThumbnailHost;
 use lotus_windows::graphics::context_menu_surface::ContextMenuCompositionSurfaceState;
 use lotus_windows::graphics::surface::FrameResult;
-use lotus_windows::graphics::{DeviceState, GraphicsDevice};
+use lotus_windows::graphics::{DeviceRecovery, DeviceState};
 use lotus_windows::window::{
     ContextMenuEvent, ContextMenuWindow, DismissRequest, PopupAlignment, SignedPoint,
 };
@@ -106,7 +106,11 @@ impl ContextMenuSurface {
         }
     }
 
-    pub(super) fn recover(&mut self, device: &GraphicsDevice) -> Result<(), AppError> {
+    pub(super) fn discard(&mut self) {
+        self.surface = None;
+    }
+
+    pub(super) fn recover(&mut self, device: &DeviceRecovery<'_>) -> Result<(), AppError> {
         if let Some(surface) = &mut self.surface {
             surface.value_mut().recover(device)?;
         }
@@ -116,7 +120,6 @@ impl ContextMenuSurface {
     pub(super) fn render_frame(
         &mut self,
         pass: &mut FramePass,
-        graphics: &mut DeviceState,
         scene: &ContextMenuScene,
         visible: bool,
     ) -> Result<(), AppError> {
@@ -125,7 +128,13 @@ impl ContextMenuSurface {
             return Ok(());
         }
 
-        self.window.update_tray_tips(scene);
+        self.window
+            .update_tray_tips(scene.dpi(), scene.tray_view(), || {
+                scene
+                    .entries()
+                    .into_iter()
+                    .map(|entry| (entry.bounds, entry.label))
+            });
         let surface = self
             .surface
             .as_mut()
@@ -136,7 +145,7 @@ impl ContextMenuSurface {
             if matches!(&result, Ok(FrameResult::Presented { .. })) {
                 self.thumbnails.reconcile(&scene.picker_previews());
             }
-            frame_outcome(graphics, result).map(|frame| frame.with_animation_allowed(false))
+            frame_outcome(result).map(|frame| frame.with_animation_allowed(false))
         })
     }
 

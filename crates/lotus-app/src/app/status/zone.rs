@@ -4,7 +4,7 @@ use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_windows::WindowHandle;
-use lotus_windows::graphics::{CompositionSurfaceState, DeviceState, GraphicsDevice};
+use lotus_windows::graphics::{CompositionSurfaceState, DeviceRecovery, DeviceState};
 use lotus_windows::responsiveness::LayoutOperation;
 use lotus_windows::window::{DockWindow, StatusEvent, StatusWindow};
 
@@ -12,7 +12,7 @@ use crate::app::AppError;
 use crate::app::dock::{dock_anchor, metrics, status_items};
 use crate::app::runtime::resize_surface;
 use crate::app::status::ZoneAction;
-use crate::app::surface_render::frame_outcome;
+use crate::app::surface_render::render_dock;
 use crate::app::theme::theme_for;
 use crate::app::visuals::{
     DockHitTarget, DockIcon, DockScene, MediaItem, SystemStatusItem, surface_size,
@@ -50,7 +50,7 @@ impl StatusZone {
         (
             surface.is_some_and(ScheduledSurface::is_dirty),
             surface.is_some_and(ScheduledSurface::is_animating),
-            self.zone.is_some(),
+            self.window.is_visible(),
         )
     }
 
@@ -176,7 +176,11 @@ impl StatusZone {
         occluded: bool,
     ) -> Result<(), AppError> {
         if self.zone.is_some() {
+            let changed = self.window.is_fullscreen_occluded() != occluded;
             self.window.set_fullscreen_occluded(occluded)?;
+            if changed {
+                self.invalidate();
+            }
             if occluded && let Some(surface) = &mut self.surface {
                 surface.stop_animation();
             }
@@ -248,25 +252,18 @@ impl StatusZone {
             .map(|action| (action, self.window.handle())))
     }
 
-    pub(super) fn render_frame(
-        &mut self,
-        pass: &mut FramePass,
-        graphics: &mut DeviceState,
-    ) -> Result<(), AppError> {
+    pub(super) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
         let Some(surface) = &mut self.surface else {
             return Ok(());
         };
 
-        let animation_allowed =
-            self.window.is_visible() && !self.window.is_fullscreen_occluded();
-        let size = self.scene.desired_size();
-        let (presentation, animating) =
-            self.presenter
-                .present(&self.scene, size.width(), size.height());
-        pass.render(surface, |surface| {
-            frame_outcome(graphics, surface.render_scene(&presentation, animating))
-                .map(|frame| frame.with_animation_allowed(animation_allowed))
-        })
+        render_dock(
+            pass,
+            self.window.surface(),
+            surface,
+            &mut self.presenter,
+            &self.scene,
+        )
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -277,7 +274,7 @@ impl StatusZone {
 
     pub(super) fn recover_surface(
         &mut self,
-        device: &GraphicsDevice,
+        device: &DeviceRecovery<'_>,
     ) -> Result<(), AppError> {
         if let Some(surface) = &mut self.surface {
             surface.value_mut().recover(device)?;

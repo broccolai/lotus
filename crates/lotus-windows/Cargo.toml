@@ -18,7 +18,6 @@ lotus-framework-core.workspace = true
 lotus-framework-storage.workspace = true
 lotus-framework-update.workspace = true
 lotus-media.workspace = true
-lotus-switcher.workspace = true
 lotus-ui.workspace = true
 lotus-update.workspace = true
 image.workspace = true

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod apps;
+mod draft;
 
 use std::io::{self, BufRead, Read, Write};
 
@@ -10,6 +11,7 @@ pub use apps::{
     APP_QUERY_LIMIT, APP_THUMBNAIL_SIDE, AppIssue, AppPage, AppRequest, AppRow,
     AppThumbnail, AppThumbnails,
 };
+pub use draft::DraftError;
 pub use lotus_core::settings::{
     DockZone, GeneralOptions, InterfaceFont, SearchOptions, SetupOptions, StatusOptions,
     TaskbarOptions, UpdateChannel,

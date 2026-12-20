@@ -19,23 +19,25 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     pub fn desired_size(&self) -> DockSize {
-        let metrics = self.scaled_metrics();
+        self.measured_size(&self.scaled_metrics(), self.media_layout().as_ref())
+    }
+
+    fn media_layout(&self) -> Option<MediaWidgetLayout> {
+        let media = self.media.as_ref()?;
+        MediaWidgetLayout::new(self.dpi(), self.desired_height_dips(), media.show_metadata)
+    }
+
+    fn measured_size(
+        &self,
+        metrics: &ScaledMetrics,
+        widget: Option<&MediaWidgetLayout>,
+    ) -> DockSize {
         let item_count = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
         let slot_width = metrics
             .icon_size
             .saturating_add(metrics.spacing.saturating_mul(2));
         let item_strip_width = item_count.saturating_mul(slot_width);
-        let media_width = self
-            .media
-            .as_ref()
-            .and_then(|media| {
-                MediaWidgetLayout::new(
-                    self.dpi(),
-                    self.desired_height_dips(),
-                    media.show_metadata,
-                )
-            })
-            .map_or(0, |layout| layout.width);
+        let media_width = widget.map_or(0, |layout| layout.width);
         let show_desktop_width = self
             .show_desktop_button
             .then_some(metrics.show_desktop_width);
@@ -48,9 +50,10 @@ impl<Asset: Clone> DockScene<Asset> {
                 | SystemStatusKind::BackgroundApps => metrics.status_icon_slot_width,
             })
         });
-        let media_chrome_width = self.segment_chrome_width(self.media_separator_visible());
+        let media_chrome_width =
+            metrics.segment_chrome_width(self.media_separator_visible());
         let status_chrome_width =
-            self.segment_chrome_width(self.status_separator_visible());
+            metrics.segment_chrome_width(self.status_separator_visible());
         let launcher_width = self.launcher_button_visible.then_some(
             slot_width
                 .saturating_add(metrics.spacing)
@@ -75,7 +78,8 @@ impl<Asset: Clone> DockScene<Asset> {
 
     pub fn layout(&self, surface_width: u32, surface_height: u32) -> DockLayout<Asset> {
         let metrics = self.scaled_metrics();
-        let desired = self.desired_size();
+        let widget = self.media_layout();
+        let desired = self.measured_size(&metrics, widget.as_ref());
         let content_left = surface_width.saturating_sub(desired.width()) / 2;
         let content_top = surface_height.saturating_sub(desired.height()) / 2;
         let icon_top = content_top.saturating_add(metrics.vertical_padding);
@@ -137,8 +141,13 @@ impl<Asset: Clone> DockScene<Asset> {
                 laid_out
             })
             .collect();
-        let (media_divider, media) =
-            self.layout_media(&mut cursor, content_top, surface_height, desired, &metrics);
+        let (media_divider, media) = self.layout_media(
+            &mut cursor,
+            content_top,
+            surface_height,
+            widget.as_ref(),
+            &metrics,
+        );
         let (status_divider, status_items) = self.layout_status_items(
             &mut cursor,
             content_top,
@@ -173,10 +182,10 @@ impl<Asset: Clone> DockScene<Asset> {
         cursor: &mut u32,
         content_top: u32,
         surface_height: u32,
-        desired: DockSize,
+        widget: Option<&MediaWidgetLayout>,
         metrics: &ScaledMetrics,
     ) -> (Option<PixelRect>, Option<LaidOutMedia<Asset>>) {
-        let Some(media) = &self.media else {
+        let (Some(media), Some(widget)) = (&self.media, widget) else {
             return (None, None);
         };
 
@@ -188,12 +197,6 @@ impl<Asset: Clone> DockScene<Asset> {
                 .saturating_add(metrics.spacing);
             divider
         });
-        let widget = MediaWidgetLayout::new(
-            self.dpi(),
-            self.desired_height_dips(),
-            media.show_metadata,
-        )
-        .expect("the scene has a nonzero DPI");
         let translated = |bounds: lotus_ui::geometry::PhysicalRect| PixelRect {
             left: cursor.saturating_add(bounds.origin.x),
             top: content_top.saturating_add(bounds.origin.y),
@@ -236,7 +239,7 @@ impl<Asset: Clone> DockScene<Asset> {
             ],
         };
         *cursor = cursor.saturating_add(widget.width);
-        debug_assert_eq!(desired.height(), widget.height);
+        debug_assert_eq!(metrics.height, widget.height);
         (divider, Some(laid_out))
     }
 
@@ -263,18 +266,6 @@ impl<Asset: Clone> DockScene<Asset> {
             .collect();
 
         (divider, items)
-    }
-
-    fn segment_chrome_width(&self, visible: bool) -> u32 {
-        let metrics = self.scaled_metrics();
-        if visible {
-            metrics
-                .spacing
-                .saturating_add(metrics.divider_width)
-                .saturating_add(metrics.spacing)
-        } else {
-            0
-        }
     }
 
     fn status_separator_visible(&self) -> bool {
@@ -369,6 +360,18 @@ struct ScaledMetrics {
     status_icon_size: u32,
     status_icon_slot_width: u32,
     status_clock_width: u32,
+}
+
+impl ScaledMetrics {
+    fn segment_chrome_width(&self, visible: bool) -> u32 {
+        if visible {
+            self.spacing
+                .saturating_add(self.divider_width)
+                .saturating_add(self.spacing)
+        } else {
+            0
+        }
+    }
 }
 
 fn segment_divider(cursor: u32, surface_height: u32, metrics: &ScaledMetrics) -> PixelRect {

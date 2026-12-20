@@ -1,15 +1,14 @@
 use std::time::Instant;
 
-use lotus_core::launcher_model::{CursorMove as ModelCursorMove, QueryEdit, SelectionMove};
+use lotus_core::launcher_model::{QueryEdit, SelectionMove};
 use lotus_windows::clock::local_time;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::responsiveness::{LayoutOperation, METRICS};
 use lotus_windows::window::{
-    CursorMove as WindowCursorMove, DockContextRequest, DockWindow, SearchEdit,
-    SearchEvent, SelectionDirection, SignedPoint,
+    DockContextRequest, DockWindow, PointerEvent, SearchEvent, SignedPoint,
 };
 
-use super::{LauncherEventOutcome, LauncherRuntime, LauncherSubmission};
+use super::{LauncherEventOutcome, LauncherRuntime, SearchMode};
 use crate::app::AppError;
 
 impl LauncherRuntime {
@@ -56,17 +55,39 @@ impl LauncherRuntime {
                 false
             }
             SearchEvent::RenderRequested => true,
-            SearchEvent::PointerMoved { x, y } => {
-                self.set_hovered_result(self.result_at(x, y))
-            }
-            SearchEvent::PointerLeft => self.set_hovered_result(None),
-            SearchEvent::PointerReleased { x, y } => {
-                if let Some(index) = self.result_at(x, y) {
-                    let _ = self.controller.select_index(index);
-                    return Ok(self.submit());
+            SearchEvent::Pointer(event) => match event {
+                PointerEvent::Moved { x, y } => {
+                    self.set_hovered_result(self.result_at(x, y))
                 }
-                false
-            }
+                PointerEvent::Left => self.set_hovered_result(None),
+                PointerEvent::LeftButtonPressed { x, y } => {
+                    let row = self.result_at(x, y);
+                    if let Some(scene) = &mut self.scene {
+                        scene.press_result(row);
+                    }
+                    false
+                }
+                PointerEvent::Cancelled => {
+                    if let Some(scene) = &mut self.scene {
+                        scene.press_result(None);
+                    }
+                    false
+                }
+                PointerEvent::LeftButtonReleased { x, y } => {
+                    let row = self.result_at(x, y);
+                    if let Some(index) = self
+                        .scene
+                        .as_mut()
+                        .and_then(|scene| scene.release_result(row))
+                    {
+                        self.controller.select_index(index);
+                        if self.controller.selected_index() == Some(index) {
+                            return Ok(self.submit());
+                        }
+                    }
+                    false
+                }
+            },
             SearchEvent::ContextMenuRequested(request) => {
                 return Ok(self.file_location_context(request).map_or(
                     LauncherEventOutcome::None,
@@ -86,11 +107,10 @@ impl LauncherRuntime {
 
     fn edit_query(
         &mut self,
-        edit: SearchEdit,
+        edit: QueryEdit,
         dock: &DockWindow,
         graphics: &mut DeviceState,
     ) -> Result<bool, AppError> {
-        let edit = model_query_edit(edit);
         if !self.controller.edit_query(edit) {
             return Ok(false);
         }
@@ -104,12 +124,9 @@ impl LauncherRuntime {
         Ok(false)
     }
 
-    fn move_selection(&mut self, direction: SelectionDirection) -> Result<bool, AppError> {
+    fn move_selection(&mut self, direction: SelectionMove) -> Result<bool, AppError> {
         let start = self.controller.visible_start();
-        self.controller.move_selection(match direction {
-            SelectionDirection::Previous => SelectionMove::Previous,
-            SelectionDirection::Next => SelectionMove::Next,
-        });
+        self.controller.move_selection(direction);
         if start != self.controller.visible_start() {
             self.rebuild_scene(self.surface.dpi())?;
             return Ok(true);
@@ -145,7 +162,7 @@ impl LauncherRuntime {
         let DockContextRequest::Pointer { screen, client, .. } = request else {
             return None;
         };
-        if self.controller.is_command_mode() || self.controller.is_calculator_mode() {
+        if self.controller.mode() != SearchMode::Applications {
             return None;
         }
         let index = self.result_at(client.x, client.y)?;
@@ -177,37 +194,10 @@ impl LauncherRuntime {
     }
 
     fn submit(&mut self) -> LauncherEventOutcome {
-        let submission = self
-            .controller
-            .selected_command()
-            .map(LauncherSubmission::Command)
-            .or_else(|| {
-                self.controller.selected_calculation().map(|calculation| {
-                    LauncherSubmission::Calculation(calculation.value.clone())
-                })
-            })
-            .or_else(|| {
-                self.controller
-                    .selected_entry()
-                    .cloned()
-                    .map(LauncherSubmission::Application)
-            });
+        let Some(submission) = self.controller.submission() else {
+            return LauncherEventOutcome::None;
+        };
         self.hide();
-        submission.map_or(LauncherEventOutcome::None, LauncherEventOutcome::Submission)
-    }
-}
-
-const fn model_query_edit(edit: SearchEdit) -> QueryEdit {
-    match edit {
-        SearchEdit::DeleteBackward => QueryEdit::DeleteBackward,
-        SearchEdit::DeletePreviousWord => QueryEdit::DeletePreviousWord,
-        SearchEdit::DeleteForward => QueryEdit::DeleteForward,
-        SearchEdit::MoveCursor(movement) => QueryEdit::MoveCursor(match movement {
-            WindowCursorMove::Home => ModelCursorMove::Home,
-            WindowCursorMove::End => ModelCursorMove::End,
-            WindowCursorMove::Previous => ModelCursorMove::Previous,
-            WindowCursorMove::Next => ModelCursorMove::Next,
-        }),
-        SearchEdit::SelectAll => QueryEdit::SelectAll,
+        LauncherEventOutcome::Submission(submission)
     }
 }

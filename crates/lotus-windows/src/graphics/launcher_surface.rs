@@ -7,7 +7,7 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::core::Error as WindowsError;
 
 use super::composition_surface::{CompositionSurfaceCore, RecoverableSurface};
-use super::device::{DeviceLost, GraphicsDevice};
+use super::device::{DeviceLost, DeviceRecovery, GraphicsDevice};
 use super::presentation_renderer::{PresentationRenderer, PresentationRendererError};
 use super::surface::{FrameResult, SurfaceError, SurfaceSize};
 use crate::WindowHandle;
@@ -65,10 +65,6 @@ impl LauncherCompositionSurface {
         }
         self.core
             .render(&mut self.renderer, presentation, needs_animation)
-    }
-
-    fn commit(&self) -> Result<(), WindowsError> {
-        self.core.commit()
     }
 }
 
@@ -128,14 +124,12 @@ impl LauncherCompositionSurfaceState {
         }
     }
 
-    pub fn recover(&mut self, graphics: &GraphicsDevice) -> Result<(), SurfaceError> {
-        let Some((hwnd, size)) = self.0.recovery_target() else {
-            return Ok(());
-        };
-        let surface = LauncherCompositionSurface::create(graphics, hwnd, size)?;
-        surface.commit()?;
-        self.0.replace(surface);
-        Ok(())
+    pub fn recover(&mut self, recovery: &DeviceRecovery<'_>) -> Result<(), SurfaceError> {
+        self.0.recover(
+            recovery,
+            |surface| &surface.core,
+            LauncherCompositionSurface::create,
+        )
     }
 
     pub const fn loss(&self) -> Option<DeviceLost> {

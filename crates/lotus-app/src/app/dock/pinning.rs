@@ -1,5 +1,6 @@
 use lotus_core::application::is_shared_host_executable;
 use lotus_core::dock::DockItem;
+use lotus_core::settings::PreparedSettings;
 use lotus_core::window::TrackedWindowKey;
 use lotus_dock::model::PinMetadata;
 
@@ -10,7 +11,7 @@ impl DockRuntime {
         &self,
         source_index: usize,
         pinned: bool,
-    ) -> Option<lotus_core::settings::DockSettings> {
+    ) -> Option<PreparedSettings> {
         let item = self.item(source_index)?;
         if item.is_pinned == pinned || (pinned && !item.pin_eligible) {
             return None;
@@ -33,7 +34,8 @@ impl DockRuntime {
                 match_executables,
             })
         };
-        self.model.prepare_pinned(source_index, pinned, metadata)
+        self.model
+            .prepare_pinned(&self.settings, source_index, pinned, metadata)
     }
 
     fn window_pin_metadata(

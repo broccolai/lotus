@@ -16,7 +16,7 @@ use windows::core::Error as WindowsError;
 
 use super::assets::AssetError;
 use super::composition_surface::{CompositionSurfaceCore, RecoverableSurface};
-use super::device::{DeviceLost, GraphicsDevice};
+use super::device::{DeviceLost, DeviceRecovery, GraphicsDevice};
 use super::presentation_renderer::{PresentationRenderer, PresentationRendererError};
 use crate::{NativeError, WindowHandle};
 
@@ -45,6 +45,12 @@ impl SurfaceSize {
 
     pub const fn height(self) -> u32 {
         self.height.get()
+    }
+}
+
+impl From<lotus_ui::geometry::NonZeroPhysicalSize> for SurfaceSize {
+    fn from(size: lotus_ui::geometry::NonZeroPhysicalSize) -> Self {
+        Self::new(size.width(), size.height()).expect("physical size is nonzero")
     }
 }
 
@@ -90,6 +96,38 @@ impl CompositionSurface {
     }
 }
 
+/// Static content uses the same swap chain and renderer as the dock.
+pub struct PopupSurface(CompositionSurfaceState);
+
+impl PopupSurface {
+    pub fn create(
+        graphics: &GraphicsDevice,
+        window: WindowHandle,
+        size: impl Into<SurfaceSize>,
+    ) -> Result<Self, SurfaceError> {
+        CompositionSurfaceState::create(graphics, window, size.into()).map(Self)
+    }
+
+    pub fn resize(&mut self, size: impl Into<SurfaceSize>) -> Result<(), SurfaceError> {
+        self.0.resize(size.into())
+    }
+
+    pub fn render_scene(
+        &mut self,
+        presentation: &Presentation<EmbeddedIcon>,
+    ) -> Result<FrameResult, SurfaceError> {
+        self.0.render_scene(presentation, false)
+    }
+
+    pub fn recover(&mut self, recovery: &DeviceRecovery<'_>) -> Result<(), SurfaceError> {
+        self.0.recover(recovery)
+    }
+
+    pub const fn loss(&self) -> Option<DeviceLost> {
+        self.0.loss()
+    }
+}
+
 pub struct CompositionSurfaceState(RecoverableSurface<CompositionSurface>);
 
 impl CompositionSurfaceState {
@@ -111,12 +149,12 @@ impl CompositionSurfaceState {
         self.0.loss()
     }
 
+    pub fn size(&self) -> SurfaceSize {
+        self.0.target(|surface| &surface.core).1
+    }
+
     pub fn window_dpi(&self) -> Result<u32, SurfaceError> {
-        let hwnd = self.0.get().map_or_else(
-            || self.0.recovery_target().expect("surface exists").0,
-            |surface| surface.core.hwnd(),
-        );
-        window_dpi(hwnd)
+        window_dpi(self.0.target(|surface| &surface.core).0)
     }
 
     pub fn resize(&mut self, size: SurfaceSize) -> Result<(), SurfaceError> {
@@ -184,13 +222,12 @@ impl CompositionSurfaceState {
         Ok(())
     }
 
-    pub fn recover(&mut self, graphics: &GraphicsDevice) -> Result<(), SurfaceError> {
-        let Some((hwnd, size)) = self.0.recovery_target() else {
-            return Ok(());
-        };
-        let surface = CompositionSurface::create(graphics, hwnd, size)?;
-        self.0.replace(surface);
-        Ok(())
+    pub fn recover(&mut self, recovery: &DeviceRecovery<'_>) -> Result<(), SurfaceError> {
+        self.0.recover(
+            recovery,
+            |surface| &surface.core,
+            CompositionSurface::create,
+        )
     }
 }
 

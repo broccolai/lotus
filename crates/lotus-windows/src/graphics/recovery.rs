@@ -6,6 +6,7 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
+use crate::interaction::NativeMessage;
 use crate::messages::GRAPHICS_RECOVERY_WAKE;
 
 const RETRY_DELAY: Duration = Duration::from_millis(250);
@@ -40,12 +41,12 @@ impl GraphicsRecoveryScheduler {
         }
     }
 
-    pub const fn is_wake(&self, message: u32) -> bool {
-        message == GRAPHICS_RECOVERY_WAKE
+    pub const fn is_wake(&self, message: &NativeMessage) -> bool {
+        message.is_thread_message() && message.id() == GRAPHICS_RECOVERY_WAKE
     }
 
-    pub fn take_wake(&mut self, wake: usize) -> bool {
-        if self.pending_wake != Some(wake) {
+    pub fn take_wake(&mut self, message: &NativeMessage) -> bool {
+        if !self.is_wake(message) || self.pending_wake != Some(message.parameter()) {
             return false;
         }
         self.pending_wake = None;
@@ -95,6 +96,14 @@ impl GraphicsRecoveryScheduler {
             return GraphicsRecoverySchedule::Unavailable;
         }
         GraphicsRecoverySchedule::Scheduled { attempt }
+    }
+
+    pub fn finish_recovery(&mut self) -> bool {
+        if self.attempts == 0 {
+            return false;
+        }
+        self.reset();
+        true
     }
 
     pub fn reset(&mut self) {

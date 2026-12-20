@@ -1,9 +1,9 @@
 use lotus_windows::graphics::{DeviceState, SurfaceError, SurfaceSize};
 use lotus_windows::window_tracker::{FullscreenDisplay, WindowTracker};
 
-use crate::app::modules::ModuleHost;
+use crate::app::modules::ShellRuntime;
 use crate::app::primary_dock::PrimaryDock;
-use crate::app::{AppError, DockRuntime, Session};
+use crate::app::{AppError, DockRuntime};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct MonitorPresentationKey {
@@ -16,68 +16,73 @@ pub(super) struct MonitorPresentationKey {
 pub(super) fn monitor_presentation_key(
     window_tracker: &WindowTracker,
     dock_model: &DockRuntime,
-    auxiliary: &ModuleHost,
+    shell: &ShellRuntime,
 ) -> MonitorPresentationKey {
     MonitorPresentationKey {
         tracker: window_tracker.presentation_revision(),
         dock: dock_model.revision(),
-        topology: auxiliary.monitor_topology_generation(),
-        launcher_visible: auxiliary.launcher_is_visible(),
+        topology: shell.monitor_topology_generation(),
+        launcher_visible: shell.launcher_is_visible(),
     }
 }
 
 pub(super) fn sync_monitor_presentation(
-    session: Session,
     primary_dock: &mut PrimaryDock,
     graphics: &mut DeviceState,
     window_tracker: &WindowTracker,
     dock_model: &mut DockRuntime,
-    auxiliary: &mut ModuleHost,
+    shell: &mut ShellRuntime,
 ) -> Result<(), AppError> {
-    auxiliary.sync_monitor_docks(
+    shell.sync_monitor_docks(
         primary_dock.window(),
         dock_model,
         graphics,
         window_tracker,
     )?;
-    if !session.integrates_shell() {
-        let _changed = primary_dock.window().set_fullscreen_occluded(false)?;
-        auxiliary.set_status_fullscreen_occluded(false)?;
-        primary_dock.window().set_mascot_animation_deadline(
-            dock_model.mascot_animation_deadline(primary_dock.window().is_visible()),
-        )?;
-        return Ok(());
+    if shell.session.profile.integrates_shell() {
+        apply_fullscreen_visibility(primary_dock, dock_model, window_tracker, shell)?;
+    } else {
+        primary_dock.window().set_fullscreen_occluded(false)?;
+        shell.set_status_fullscreen_occluded(false)?;
     }
-    apply_fullscreen_visibility(primary_dock, window_tracker, dock_model, auxiliary)?;
-    let mascot_visible = (primary_dock.window().is_visible()
-        && !primary_dock.window().is_fullscreen_occluded())
-        || auxiliary.has_visible_monitor_dock();
-    primary_dock.window().set_mascot_animation_deadline(
-        dock_model.mascot_animation_deadline(mascot_visible),
-    )?;
+    sync_mascot_deadline(primary_dock, dock_model, shell)
+}
+
+pub(super) fn sync_mascot_deadline(
+    primary_dock: &PrimaryDock,
+    dock_model: &mut DockRuntime,
+    shell: &ShellRuntime,
+) -> Result<(), AppError> {
+    let visible =
+        primary_dock.window().surface().can_animate() || shell.has_visible_monitor_dock();
+    primary_dock
+        .window()
+        .set_mascot_animation_deadline(dock_model.mascot_animation_deadline(visible))?;
     Ok(())
 }
 
 pub(crate) fn apply_fullscreen_visibility(
     primary_dock: &mut PrimaryDock,
+    dock_model: &mut DockRuntime,
     tracker: &WindowTracker,
-    model: &DockRuntime,
-    auxiliary: &mut ModuleHost,
+    shell: &mut ShellRuntime,
 ) -> Result<(), AppError> {
     let fullscreen_present = tracker
         .fullscreen_display()
         .is_some_and(FullscreenDisplay::primary);
-    let temporarily_revealed = auxiliary.launcher_is_visible();
-    let occluded = !dock_visible(
-        model.settings().hide_when_fullscreen,
-        fullscreen_present && !temporarily_revealed,
-    );
+    let temporarily_revealed = shell.launcher_is_visible();
+    let occluded = shell.preferences().hide_when_fullscreen
+        && fullscreen_present
+        && !temporarily_revealed;
     if occluded {
-        auxiliary.hide_launcher();
+        shell.hide_launcher();
         primary_dock.stop_animation();
     }
     let changed = primary_dock.window().set_fullscreen_occluded(occluded)?;
     if changed {
+        primary_dock.window().discard_pending_input();
+        dock_model.cancel_pointer();
+        primary_dock.invalidate();
         lotus_windows::diagnostics::record_state(
             "dock.visibility",
             &[
@@ -91,12 +96,8 @@ pub(crate) fn apply_fullscreen_visibility(
             ],
         );
     }
-    auxiliary.set_status_fullscreen_occluded(occluded)?;
+    shell.set_status_fullscreen_occluded(occluded)?;
     Ok(())
-}
-
-const fn dock_visible(hide_when_fullscreen: bool, fullscreen_present: bool) -> bool {
-    !hide_when_fullscreen || !fullscreen_present
 }
 
 pub(crate) fn resize_surface(
@@ -117,7 +118,7 @@ pub(crate) fn resize_surface(
 pub(crate) fn present_dock_change(
     primary_dock: &mut PrimaryDock,
     graphics: &mut DeviceState,
-    host: &mut ModuleHost,
+    host: &mut ShellRuntime,
     model: &mut DockRuntime,
 ) -> Result<(), AppError> {
     primary_dock.resize_for_model(graphics, model)?;

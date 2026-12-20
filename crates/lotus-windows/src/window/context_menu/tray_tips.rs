@@ -1,6 +1,5 @@
 //! Native tools follow the popup's current row viewport and keyboard focus.
-use lotus_dock::popup::DockPopup;
-use lotus_ui::geometry::DpiScale;
+use lotus_ui::geometry::{DpiScale, PhysicalRect};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Controls::{
@@ -16,18 +15,20 @@ use windows::core::PWSTR;
 
 pub(super) struct TrayTips {
     hwnd: HWND,
+    pub(super) dpi: u32,
     pub(super) view: (usize, Option<usize>),
     // Keep the UTF-16 buffers alive until the tool window is destroyed.
     labels: Vec<Vec<u16>>,
 }
 
 impl TrayTips {
-    pub(super) fn new<Asset: Clone>(
+    pub(super) fn new(
         owner: HWND,
-        scene: &DockPopup<Asset>,
+        dpi: u32,
         view: (usize, Option<usize>),
+        entries: impl Iterator<Item = (PhysicalRect, String)>,
     ) -> Option<Self> {
-        let scale = DpiScale::from_system(scene.dpi());
+        let scale = DpiScale::from_system(dpi);
         let hwnd = unsafe {
             InitCommonControlsEx(&INITCOMMONCONTROLSEX {
                 dwSize: u32::try_from(size_of::<INITCOMMONCONTROLSEX>()).ok()?,
@@ -53,6 +54,7 @@ impl TrayTips {
         };
         let mut tips = Self {
             hwnd,
+            dpi,
             view,
             labels: Vec::new(),
         };
@@ -64,11 +66,9 @@ impl TrayTips {
                 Some(LPARAM(scale.physical_i32(320) as isize)),
             );
         }
-        for (slot, entry) in scene.entries().into_iter().enumerate() {
-            let bounds = entry.bounds;
+        for (slot, (bounds, text)) in entries.enumerate() {
             let focused = view.1 == Some(view.0 + slot);
-            tips.labels
-                .push(entry.label.encode_utf16().chain([0]).collect());
+            tips.labels.push(text.encode_utf16().chain([0]).collect());
             let label = tips.labels.last_mut()?;
             let tool = TTTOOLINFOW {
                 cbSize: u32::try_from(size_of::<TTTOOLINFOW>()).ok()?,

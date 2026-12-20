@@ -4,10 +4,11 @@ use lotus_windows::responsiveness::{METRICS, SlowUiEvent, UiMessagePhase};
 use super::MessageLoop;
 use crate::app::PresentationSurface;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct MessageTiming {
-    phase_us: [u64; 13],
-    pub(super) accounted_us: u64,
+    phase_us: [u64; UiMessagePhase::ALL.len()],
+    accounted_us: u64,
+    pub(super) graphics_recovered: bool,
 }
 
 impl MessageTiming {
@@ -17,44 +18,39 @@ impl MessageTiming {
         self.accounted_us = self.accounted_us.saturating_add(micros);
     }
 
-    fn slowest(self) -> (UiMessagePhase, u64) {
-        [
-            UiMessagePhase::Tracker,
-            UiMessagePhase::Dispatch,
-            UiMessagePhase::WindowDrain,
-            UiMessagePhase::SettingsDrain,
-            UiMessagePhase::SwitcherDrain,
-            UiMessagePhase::MonitorDrain,
-            UiMessagePhase::Wake,
-            UiMessagePhase::MonitorSync,
-            UiMessagePhase::Frame,
-            UiMessagePhase::Integration,
-            UiMessagePhase::GraphicsRecovery,
-            UiMessagePhase::Persistence,
-            UiMessagePhase::Asset,
-        ]
-        .into_iter()
-        .map(|phase| (phase, self.phase_us[phase.index()]))
-        .max_by_key(|(_, micros)| *micros)
-        .unwrap_or((UiMessagePhase::Dispatch, 0))
+    pub(super) fn measure<T>(
+        &mut self,
+        phase: UiMessagePhase,
+        work: impl FnOnce() -> T,
+    ) -> T {
+        let started = std::time::Instant::now();
+        let result = work();
+        self.record(phase, started.elapsed());
+        result
+    }
+
+    fn slowest(&self) -> (UiMessagePhase, u64) {
+        UiMessagePhase::ALL
+            .into_iter()
+            .map(|phase| (phase, self.phase_us[phase.index()]))
+            .max_by_key(|(_, micros)| *micros)
+            .unwrap_or((UiMessagePhase::Dispatch, 0))
     }
 }
 
 impl MessageLoop<'_, '_> {
-    pub(super) fn record_slow_message(
+    pub(super) fn record_message_timing(
         &self,
         message: &NativeMessage,
         total: std::time::Duration,
-        timing: MessageTiming,
-        graphics_generation: u64,
+        timing: &MessageTiming,
     ) {
-        let total_us = duration_micros(total);
-        if total_us < 50_000 {
+        let Some(total_us) = METRICS.record_ui_message(total) else {
             return;
-        }
+        };
         let (phase, phase_us) = timing.slowest();
         let (aux_dirty, aux_animating, visible_features) =
-            self.auxiliary.diagnostic_surface_masks();
+            self.shell.diagnostic_surface_masks();
         let dirty_surface_mask = aux_dirty
             | (u32::from(self.primary_dock.is_dirty()) * PresentationSurface::Dock.bit());
         let animating_surface_mask = aux_animating
@@ -70,22 +66,18 @@ impl MessageLoop<'_, '_> {
             },
             total_us,
             accounted_us: timing.accounted_us,
-            slowest_phase: phase.name(),
+            slowest_phase: phase,
             slowest_phase_us: phase_us,
             window_count: self.window_tracker.current_windows().len(),
-            monitor_replica_count: self.auxiliary.monitor_replica_count(),
+            monitor_replica_count: self.shell.monitor_replica_count(),
             dirty_surface_mask,
             animating_surface_mask,
             graphics_generation: self.graphics.generation(),
-            graphics_recovered: graphics_generation != self.graphics.generation(),
+            graphics_recovered: timing.graphics_recovered,
             visible_feature_mask: visible_features
                 | (u32::from(self.primary_dock.window().is_visible())
                     * PresentationSurface::Dock.bit()),
-            input_fail_open: !self.auxiliary.input_healthy(),
+            input_fail_open: !self.shell.input_healthy(),
         });
     }
-}
-
-pub(super) fn duration_micros(duration: std::time::Duration) -> u64 {
-    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }

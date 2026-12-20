@@ -1,4 +1,5 @@
 use lotus_core::dock::DockItem;
+use lotus_core::window::WindowInfo;
 
 use crate::model::DockReorderRequest;
 use crate::scene::{DockHitTarget, DockScene};
@@ -72,7 +73,7 @@ impl DockInteraction {
         self.threshold = threshold.into();
     }
 
-    /// Cancel index-based input when the applications or launches behind those indices change.
+    /// Cancel indexed input when an application, launch or tracked window changes.
     /// Presentation-only updates keep a held click or drag intact.
     pub fn reconcile_sources<Asset: Clone>(
         &mut self,
@@ -85,6 +86,9 @@ impl DockInteraction {
                 previous.id.eq_ignore_ascii_case(&current.id)
                     && previous.application_key == current.application_key
                     && previous.launch == current.launch
+                    // A recycled HWND can belong to a different window of the same app.
+                    && previous.windows.iter().map(WindowInfo::key)
+                        .eq(current.windows.iter().map(WindowInfo::key))
             });
         if unchanged {
             return false;

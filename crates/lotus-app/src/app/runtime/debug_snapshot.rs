@@ -3,32 +3,33 @@ use std::fmt::Write;
 use lotus_windows::diagnostics::{SupportReport, capture_support_report};
 
 use super::settings_events::SettingsEventContext;
+use crate::app::applications::ApplicationView;
 
 pub(super) fn capture(context: &SettingsEventContext<'_>) -> SupportReport {
     let integration = context
         .integration
-        .diagnostic_snapshot(context.graphics, context.auxiliary);
-    let runtime = runtime_state(context);
+        .diagnostic_snapshot(context.graphics, context.shell);
+    let view = context.shell.application_view();
+    let runtime = runtime_state(context, &view);
 
     capture_support_report(
-        context.dock_model.settings(),
+        context.shell.preferences(),
         &integration,
         context.window_tracker,
         context.dock_model.items(),
-        context.dock_model.application_view().assignments(),
+        view.assignments(),
         &runtime,
     )
 }
 
-fn runtime_state(context: &SettingsEventContext<'_>) -> String {
+fn runtime_state(context: &SettingsEventContext<'_>, view: &ApplicationView) -> String {
     const MAX_SCENE_ROWS: usize = 512;
 
     let dock = &context.primary_dock;
     let model = &context.dock_model;
-    let view = model.application_view();
     let scene = model.scene();
     let size = scene.desired_size();
-    let (dirty, animating, visible) = context.auxiliary.diagnostic_surface_masks();
+    let (dirty, animating, visible) = context.shell.diagnostic_surface_masks();
     let mut output = format!(
         "startup_mode={:?}\n\
          graphics_generation={}\n\
@@ -36,7 +37,7 @@ fn runtime_state(context: &SettingsEventContext<'_>) -> String {
          auxiliary_dirty_mask={} auxiliary_animating_mask={} auxiliary_visible_mask={}\n\
          dock_revision={} application_window_revision={} application_binding_revision={}\n\
          scene_width={} scene_height={} scene_items={} scene_truncated={}\n",
-        context.startup_mode,
+        context.shell.session.mode(),
         context.graphics.generation(),
         dock.window().is_visible(),
         dock.window().is_fullscreen_occluded(),

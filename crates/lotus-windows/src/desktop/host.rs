@@ -105,7 +105,7 @@ pub(super) fn competing_desktop() -> bool {
             .is_some_and(|parent| parent.sign_in && parent.pid == owner)
 }
 
-pub fn desktop_present() -> bool {
+pub(super) fn desktop_present() -> bool {
     !unsafe { windows::Win32::UI::WindowsAndMessaging::GetShellWindow() }.is_invalid()
 }
 
@@ -448,7 +448,7 @@ pub fn finish_desktop_switch() {
     }
 }
 
-pub fn windows_directory() -> std::io::Result<std::path::PathBuf> {
+pub(crate) fn windows_directory() -> std::io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
 
     use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;

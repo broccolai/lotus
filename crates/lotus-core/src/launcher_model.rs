@@ -2,6 +2,9 @@ use std::ops::Range;
 
 use crate::search::{ApplicationEntry, SearchCatalog, SearchUsage, application_identity};
 
+mod results;
+pub use results::ResultList;
+
 pub const DEFAULT_VISIBLE_RESULT_LIMIT: usize = 5;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,10 +34,7 @@ pub enum QueryEdit {
 pub struct LauncherModel {
     catalog: SearchCatalog,
     query: String,
-    results: Vec<usize>,
-    selected: Option<usize>,
-    result_limit: usize,
-    visible_start: usize,
+    results: ResultList<usize>,
     cursor: usize,
     selection_anchor: Option<usize>,
     usage: SearchUsage,
@@ -45,10 +45,7 @@ impl LauncherModel {
         Self {
             catalog: SearchCatalog::default(),
             query: String::new(),
-            results: Vec::new(),
-            selected: None,
-            result_limit,
-            visible_start: 0,
+            results: ResultList::new(result_limit),
             cursor: 0,
             selection_anchor: None,
             usage: SearchUsage::default(),
@@ -70,39 +67,38 @@ impl LauncherModel {
 
     pub fn reset_query(&mut self) {
         self.query.clear();
-        self.selected = None;
         self.cursor = 0;
         self.selection_anchor = None;
         self.refresh_results();
     }
 
     pub fn replace_catalog(&mut self, catalog: SearchCatalog) {
-        let selected = self.selected_entry().map(application_identity);
+        let selected = self
+            .results
+            .current()
+            .map(|&ordinal| application_identity(self.catalog.entry(ordinal)));
         self.catalog = catalog;
         self.catalog.update_usage(&self.usage);
-        self.refresh_results();
-        if let Some(identity) = selected
-            && let Some(index) = self.results.iter().position(|&ordinal| {
-                application_identity(self.catalog.entry(ordinal)) == identity
-            })
-        {
-            self.selected = Some(index);
-            self.ensure_selected_visible();
-        }
+        let ranked = self.catalog.ranked_indices(&self.query);
+        // If a target vanished, wait for explicit navigation. A queued
+        // Enter must not submit a different launch at the same position.
+        let position = selected.map_or_else(
+            || (self.results.total() == 0).then_some(0),
+            |identity| {
+                ranked.iter().position(|&ordinal| {
+                    application_identity(self.catalog.entry(ordinal)) == identity
+                })
+            },
+        );
+        self.results.replace_at(ranked, position);
     }
 
     pub fn set_result_limit(&mut self, result_limit: usize) -> bool {
-        if self.result_limit == result_limit {
-            return false;
-        }
-        self.result_limit = result_limit;
-        self.selected = if result_limit == 0 || self.results.is_empty() {
-            None
-        } else {
-            Some(self.selected.unwrap_or(0))
-        };
-        self.ensure_selected_visible();
-        true
+        self.results.set_limit(result_limit)
+    }
+
+    pub const fn result_limit(&self) -> usize {
+        self.results.limit
     }
 
     pub fn query(&self) -> &str {
@@ -121,42 +117,36 @@ impl LauncherModel {
     }
 
     pub fn results(&self) -> impl ExactSizeIterator<Item = &ApplicationEntry> + Clone {
-        let end = self
-            .visible_start
-            .saturating_add(self.result_limit)
-            .min(self.results.len());
-        self.results[self.visible_start.min(end)..end]
+        self.results
+            .visible()
             .iter()
             .map(|&ordinal| self.catalog.entry(ordinal))
     }
 
     pub fn selected_index(&self) -> Option<usize> {
-        self.selected
-            .and_then(|index| index.checked_sub(self.visible_start))
-            .filter(|index| *index < self.results().len())
+        self.results.selected_index()
     }
 
     pub const fn visible_start(&self) -> usize {
-        self.visible_start
+        self.results.visible_start()
     }
 
     pub const fn total_results(&self) -> usize {
-        self.results.len()
+        self.results.total()
     }
 
     pub fn selected_entry(&self) -> Option<&ApplicationEntry> {
-        self.selected
-            .and_then(|index| self.results.get(index))
+        self.results
+            .selected()
             .map(|&ordinal| self.catalog.entry(ordinal))
     }
 
     pub fn record_launch(&mut self, entry: &ApplicationEntry) -> bool {
         let changed = self.usage.record_launch(entry);
         if changed {
+            // Completions can arrive after Search has reopened. Update the
+            // next ranking without changing the rows already on screen.
             self.catalog.update_usage(&self.usage);
-            if self.query.is_empty() {
-                self.refresh_results();
-            }
         }
         changed
     }
@@ -194,53 +184,16 @@ impl LauncherModel {
     }
 
     pub fn move_selection(&mut self, movement: SelectionMove) {
-        if self.result_limit == 0 || self.results.is_empty() {
-            self.selected = None;
-            return;
-        }
-
-        let current = self.selected.unwrap_or(0);
-        self.selected = Some(match movement {
-            SelectionMove::Previous => current.saturating_sub(1),
-            SelectionMove::Next => current.saturating_add(1).min(self.results.len() - 1),
-        });
-        self.ensure_selected_visible();
+        self.results.move_selection(movement);
     }
 
     pub fn select_index(&mut self, index: usize) -> bool {
-        if index >= self.results().len() {
-            return false;
-        }
-        let Some(index) = self.visible_start.checked_add(index) else {
-            return false;
-        };
-        if index >= self.results.len() || self.selected == Some(index) {
-            return false;
-        }
-        self.selected = Some(index);
-        self.ensure_selected_visible();
-        true
+        self.results.select_index(index)
     }
 
     fn refresh_results(&mut self) {
-        self.results = self.catalog.ranked_indices(&self.query);
-        self.visible_start = 0;
-        self.selected = (self.result_limit != 0 && !self.results.is_empty()).then_some(0);
-    }
-
-    fn ensure_selected_visible(&mut self) {
-        let Some(selected) = self.selected else {
-            self.visible_start = 0;
-            return;
-        };
-        if self.result_limit == 0 {
-            self.visible_start = 0;
-        } else if selected < self.visible_start {
-            self.visible_start = selected;
-        } else if selected >= self.visible_start.saturating_add(self.result_limit) {
-            self.visible_start =
-                selected.saturating_add(1).saturating_sub(self.result_limit);
-        }
+        self.results
+            .replace(self.catalog.ranked_indices(&self.query));
     }
 
     fn delete_backward(&mut self) -> bool {

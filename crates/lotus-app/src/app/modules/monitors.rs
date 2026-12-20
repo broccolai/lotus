@@ -2,12 +2,12 @@ use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::DockWindow;
 use lotus_windows::window_tracker::WindowTracker;
 
-use super::ModuleHost;
+use super::ShellRuntime;
 use crate::app::AppError;
 use crate::app::dock::DockRuntime;
 use crate::app::monitors::{MonitorDockEventDrain, MonitorIntegrationHealth};
 
-impl ModuleHost {
+impl ShellRuntime {
     pub(in crate::app) fn sync_status(
         &mut self,
         dock: &DockWindow,
@@ -15,7 +15,7 @@ impl ModuleHost {
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
         self.status
-            .sync(dock, dock_model.settings(), dock_model.media(), graphics)
+            .sync(dock, &self.applied, dock_model.media(), graphics)
     }
 
     pub(in crate::app) fn refresh_placement(
@@ -35,7 +35,7 @@ impl ModuleHost {
     pub(in crate::app) fn sync_monitor_docks(
         &mut self,
         dock: &DockWindow,
-        dock_model: &mut DockRuntime,
+        dock_model: &DockRuntime,
         graphics: &mut DeviceState,
         window_tracker: &WindowTracker,
     ) -> Result<(), AppError> {
@@ -45,7 +45,7 @@ impl ModuleHost {
             let windows = dock_model
                 .items()
                 .iter()
-                .filter(|_| dock_model.settings().show_app_dock)
+                .filter(|_| self.applied.show_app_dock)
                 .flat_map(|app| app.windows.iter());
             tray.sync_buttons(dock.handle(), dock_model.revision(), windows, || {
                 let slots = dock_model.button_slots(dock_model.scene());
@@ -55,18 +55,8 @@ impl ModuleHost {
                 slots
             });
         }
-        let mut request =
-            self.monitors
-                .begin_sync(dock, dock_model.settings(), dock_model.revision())?;
-        let input = match dock_model.prepare_monitor_presentation(request.take_targets()) {
-            Ok(input) => input,
-            Err(error) => {
-                self.monitors.abort_sync(&request, &error);
-                return Err(error);
-            }
-        };
         self.monitors
-            .finish_sync(dock, request, input, graphics, window_tracker)
+            .sync(dock, dock_model, graphics, window_tracker)
     }
 
     pub(in crate::app) fn drain_monitor_dock_events_up_to(
@@ -104,12 +94,5 @@ impl ModuleHost {
         tick: &crate::app::auto_hide::AutoHideTick<'_>,
     ) -> Result<bool, AppError> {
         self.monitors.sync_auto_hide(tick)
-    }
-
-    pub(in crate::app) fn monitor_docks_own_window(
-        &self,
-        window: lotus_windows::WindowHandle,
-    ) -> bool {
-        self.monitors.owns_window(window)
     }
 }

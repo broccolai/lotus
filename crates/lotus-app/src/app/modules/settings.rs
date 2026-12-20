@@ -7,19 +7,17 @@ mod updates;
 mod window;
 
 use applications::SettingsApplicationRecord;
-use draft::settings_snapshot;
+use lotus_core::dock::DockItem;
 use lotus_core::settings::DockSettings;
 use lotus_settings_protocol::{Reply, Request, SetupOptions, SetupOutcome, SupportAction};
 use lotus_windows::WindowHandle;
 use lotus_windows::icon_hydrator::{HydratedSettingsIcon, SettingsIconClient};
-use lotus_windows::startup::StartupMode;
 use updates::SettingsUpdates;
 pub(in crate::app) use window::SettingsReplies;
 use window::SettingsWindow;
 
-use super::ModuleHost;
-use crate::app::settings_persistence::SettingsPersistence;
-use crate::app::{AppError, DockRuntime};
+use super::ShellRuntime;
+use crate::app::AppError;
 
 /// Only actions that need desktop integration or process restart leave this module.
 pub(in crate::app) enum SettingsEvent {
@@ -109,41 +107,27 @@ impl SettingsRuntime {
     }
 }
 
-impl ModuleHost {
-    pub(in crate::app) fn open_settings(&mut self, dock_model: &DockRuntime) {
-        self.settings.open(dock_model.settings(), None);
+impl ShellRuntime {
+    pub(in crate::app) fn open_settings(&mut self) {
+        self.settings.open(&self.applied, None);
     }
 
-    pub(in crate::app) fn open_onboarding(
-        &mut self,
-        applied: &DockSettings,
-    ) -> Result<(), AppError> {
-        self.settings.open_onboarding(applied)
+    pub(in crate::app) fn open_onboarding(&mut self) -> Result<(), AppError> {
+        self.settings.open_onboarding(&self.applied)
     }
 
-    pub(in crate::app) fn open_application_icon_manager(
-        &mut self,
-        dock_model: &DockRuntime,
-        source_index: usize,
-    ) {
-        let Some(item) = dock_model.item(source_index) else {
-            return;
-        };
+    pub(in crate::app) fn open_application_icon_manager(&mut self, item: &DockItem) {
         let application_catalog = self.applications.snapshot();
         let record = application_catalog
-            .application_index_for_key(&item.application_key)
-            .and_then(|index| application_catalog.applications.get(index))
+            .application_for_key(&item.application_key)
             .map_or_else(
-                || SettingsApplicationRecord::from_dock(item, dock_model.settings()),
+                || SettingsApplicationRecord::from_dock(item, &self.applied),
                 |application| {
-                    SettingsApplicationRecord::from_registered(
-                        application,
-                        dock_model.settings(),
-                    )
+                    SettingsApplicationRecord::from_registered(application, &self.applied)
                 },
             );
 
-        self.settings.open(dock_model.settings(), Some(&record));
+        self.settings.open(&self.applied, Some(&record));
     }
 
     pub(in crate::app) fn handle_settings_disconnect(&mut self) {
@@ -151,7 +135,9 @@ impl ModuleHost {
     }
 
     pub(in crate::app) fn drain_update_results(&mut self) {
-        self.settings.updates.drain_results(&self.settings.window);
+        self.settings
+            .updates
+            .drain_results(&self.settings.window, &self.session);
     }
 
     pub(in crate::app) fn settings_owner(&self) -> WindowHandle {
@@ -167,10 +153,11 @@ impl ModuleHost {
         &mut self,
         generation: u64,
         replies: &SettingsReplies,
-        applied: &DockSettings,
     ) {
-        self.settings.window.app_icons_saved(generation, applied);
-        let _ = replies.try_send(Reply::Applied(settings_snapshot(applied)));
+        self.settings
+            .window
+            .app_icons_saved(generation, &self.applied);
+        let _ = replies.try_send(Reply::Applied(self.applied.as_ref().into()));
     }
 
     pub(in crate::app) fn has_pending_settings_events(&self) -> bool {
@@ -179,10 +166,9 @@ impl ModuleHost {
 
     pub(in crate::app) fn dispatch_settings_request(
         &mut self,
-        dock: &DockRuntime,
-        persistence: &SettingsPersistence,
-        mode: StartupMode,
+        items: &[DockItem],
     ) -> Option<SettingsEvent> {
+        let persistence = &self.persistence;
         let window = &mut self.settings.window;
         let (generation, request, replies) = window.next()?;
         if window.first_run() && !matches!(request, Request::Setup(_)) {
@@ -190,9 +176,14 @@ impl ModuleHost {
             return Some(SettingsEvent::Handled);
         }
         let reply = match request {
-            Request::Apply(change) => {
-                window.apply(generation, &change, &replies, dock, persistence, mode)
-            }
+            Request::Apply(change) => window.apply(
+                generation,
+                &change,
+                &replies,
+                &self.applied,
+                persistence,
+                self.session.profile,
+            ),
             Request::ChooseMascot => Some(Reply::MascotPicked(
                 window.pick_mascot(persistence.directory()),
             )),
@@ -200,9 +191,9 @@ impl ModuleHost {
                 let catalog = self.applications.snapshot();
                 let (page, icons) = window.app_request(
                     request,
-                    dock.settings(),
+                    &self.applied,
                     &catalog,
-                    dock.items(),
+                    items,
                     persistence.directory(),
                 );
                 self.settings.icon_hydrator.request_settings(icons);
@@ -212,8 +203,8 @@ impl ModuleHost {
                 self.settings.updates.handle_action(
                     window,
                     action,
-                    dock.settings().update_channel,
-                    mode,
+                    self.applied.update_channel,
+                    &self.session,
                 );
                 None
             }
@@ -221,7 +212,12 @@ impl ModuleHost {
                 return Some(SettingsEvent::Support(action, replies));
             }
             Request::Setup(action) => {
-                return Some(window.handle_setup(action, &replies, dock, persistence));
+                return Some(window.handle_setup(
+                    action,
+                    &replies,
+                    &self.applied,
+                    persistence,
+                ));
             }
         };
         if let Some(reply) = reply {

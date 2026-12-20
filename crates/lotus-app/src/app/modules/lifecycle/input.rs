@@ -1,12 +1,11 @@
 use std::time::{Duration, Instant};
 
-use lotus_core::module::{ModuleId, ModuleSet};
+use lotus_core::module::ModuleSet;
+use lotus_core::session::SessionProfile;
 use lotus_core::settings::DockSettings;
 use lotus_windows::input::{
     InputActionBatch, InputConfig, InputController, InputReadiness,
 };
-
-use crate::app::Session;
 
 const WORKER_RETRY: Duration = Duration::from_secs(5);
 const PRESENTATION_RETRY: Duration = Duration::from_secs(2);
@@ -21,28 +20,27 @@ pub(in crate::app::modules) struct InputRuntime {
 }
 
 fn requested_shortcuts(
-    session: Session,
+    profile: SessionProfile,
     settings: &DockSettings,
     modules: ModuleSet,
 ) -> InputConfig {
-    if !session.integrates_shell() {
+    if !profile.integrates_shell() {
         return InputConfig::default();
     }
     InputConfig {
-        windows_key_search: modules.contains(ModuleId::Search)
-            && settings.search_open_with_windows_key,
-        custom_alt_tab: modules.contains(ModuleId::AltTab),
+        windows_key_search: modules.search && settings.search_open_with_windows_key,
+        custom_alt_tab: modules.alt_tab,
     }
 }
 
 impl InputRuntime {
     pub(super) fn configure(
         &mut self,
-        session: Session,
+        profile: SessionProfile,
         settings: &DockSettings,
         modules: ModuleSet,
     ) -> bool {
-        let requested = requested_shortcuts(session, settings, modules);
+        let requested = requested_shortcuts(profile, settings, modules);
         let changed = self.requested != requested;
         if changed {
             self.requested = requested;

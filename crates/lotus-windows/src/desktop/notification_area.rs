@@ -8,7 +8,7 @@ mod wire;
 use std::cell::{Cell, RefCell};
 
 use lotus_dock::popup::TrayGesture;
-use lotus_ui::geometry::PhysicalUnsignedPoint;
+use lotus_ui::geometry::PhysicalRect;
 use lotus_ui::icon::RasterIcon;
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromWindow};
@@ -162,13 +162,13 @@ impl NotificationArea {
         token: u64,
         gesture: TrayGesture,
         popup: crate::WindowHandle,
-        origin: PhysicalUnsignedPoint,
-    ) {
+        bounds: PhysicalRect,
+    ) -> Result<(), NativeError> {
         self.window
             .state()
             .registry
             .borrow()
-            .activate(token, gesture, popup, origin);
+            .activate(token, gesture, popup, bounds)
     }
 
     pub fn dock_anchor(owner: crate::WindowHandle) -> Result<SignedPoint, NativeError> {

@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use lotus_core::application::ApplicationCatalogSnapshot;
 use lotus_core::dock::DockItem;
 use lotus_core::settings::DockSettings;
 use lotus_settings_protocol::{
@@ -18,11 +19,9 @@ use lotus_windows::icon_hydrator::{
     HydratedSettingsIcon, SettingsIconRequest, SettingsIconTarget,
 };
 use lotus_windows::interaction::UiThreadWake;
-use lotus_windows::search_catalog::ApplicationCatalogSnapshot;
 
 use super::applications::SettingsApplicationRecord;
 use super::apps::AppDraft;
-use super::draft::{mascot_selection, settings_snapshot};
 
 pub(in crate::app) type SettingsReplies = SyncSender<Reply>;
 type Inbox = Arc<Mutex<Option<Request>>>;
@@ -50,8 +49,7 @@ impl SettingsWindow {
             return Ok(true);
         }
         self.close();
-        let mut session =
-            Session::start(settings_snapshot(settings), updates, desktop_mode, setup)?;
+        let mut session = Session::start(settings.into(), updates, desktop_mode, setup)?;
         if focus.is_some() && !session.activate(focus) {
             return Ok(false);
         }
@@ -117,7 +115,7 @@ impl SettingsWindow {
         };
         match super::pickers::pick_mascot_image(owner, directory) {
             Ok(Some(path)) => {
-                let selection = mascot_selection(&path);
+                let selection = protocol::MascotSelection::custom(&path);
                 session.imported_mascot = Some(path);
                 MascotPick::Selected(selection)
             }
@@ -175,8 +173,16 @@ impl SettingsWindow {
         }
     }
 
+    pub(super) fn icons_dirty(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.apps.dirty())
+    }
+
     pub(super) fn merge_app_icons(&self, candidate: &mut DockSettings) {
-        if let Some(session) = &self.session {
+        if let Some(session) = &self.session
+            && session.apps.dirty()
+        {
             candidate.application_icon_overrides =
                 session.apps.merged(&candidate.application_icon_overrides);
         }
@@ -185,6 +191,7 @@ impl SettingsWindow {
     pub(super) fn app_icons_saved(&mut self, generation: u64, applied: &DockSettings) {
         if generation == self.generation
             && let Some(session) = &mut self.session
+            && session.apps.dirty()
         {
             session.apps.saved(&applied.application_icon_overrides);
         }

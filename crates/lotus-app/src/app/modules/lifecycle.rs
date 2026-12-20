@@ -1,17 +1,18 @@
 mod input;
 
+use std::rc::Rc;
+
 use input::InputRuntime;
-use lotus_core::module::{ModuleId, ModuleSet};
+use lotus_core::module::ModuleSet;
 use lotus_core::search::SearchUsage;
-use lotus_core::settings::DockSettings;
+use lotus_core::settings::{DockSettings, SettingsChanges};
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::DockWindow;
 
-use super::ModuleHost;
+use super::ShellRuntime;
 use super::settings::SettingsRuntime;
 use crate::app::applications::ApplicationServices;
 use crate::app::context_menu::ContextMenuRuntime;
-use crate::app::dock::DockRuntime;
 use crate::app::launcher::LauncherRuntime;
 use crate::app::media::MediaRuntime;
 use crate::app::monitors::MonitorDocks;
@@ -19,35 +20,35 @@ use crate::app::search_usage::SearchUsageStore;
 use crate::app::status::StatusRuntime;
 use crate::app::switcher::SwitcherRuntime;
 use crate::app::theme::theme_for;
-use crate::app::{AppError, Session};
+use crate::app::{AppError, Session, SettingsPersistence};
 
-pub(in crate::app) struct ModuleHostServices {
+pub(in crate::app) struct ShellServices {
+    pub(in crate::app) persistence: SettingsPersistence,
+    pub(in crate::app) settings: Rc<DockSettings>,
     pub(in crate::app) usage: SearchUsage,
     pub(in crate::app) usage_store: SearchUsageStore,
     pub(in crate::app) applications: ApplicationServices,
 }
 
-impl ModuleHost {
+impl ShellRuntime {
     pub(in crate::app) fn create(
         dock: &DockWindow,
-        dock_model: &mut DockRuntime,
-        services: ModuleHostServices,
+        services: ShellServices,
         session: Session,
-        updates_allowed: bool,
     ) -> Result<Self, AppError> {
-        let shell_effects_allowed = session.integrates_shell();
-        let desktop = super::desktop::DesktopServices::create(session)?;
+        let shell_effects_allowed = session.profile.integrates_shell();
+        let desktop = super::desktop::DesktopServices::create(session.profile)?;
+        let updates_allowed = session.mode().allows_update_operations()
+            && lotus_windows::update::live_install();
+        let applied = services.settings;
+        let theme = theme_for(&applied);
         let mut search_window = dock.create_search_window()?;
         search_window.set_outside_click_allowed(shell_effects_allowed);
-        dock_model.attach_icon_hydrator(services.applications.dock_icon_client());
-        lotus_windows::backdrop::apply_popup_settings(
-            search_window.handle(),
-            dock_model.settings(),
-        );
+        lotus_windows::backdrop::apply_popup_settings(search_window.handle(), &applied);
         let launcher = LauncherRuntime::new(
             search_window,
-            dock_model.settings().clone(),
-            &theme_for(dock_model.settings()),
+            Rc::clone(&applied),
+            &theme,
             services.usage,
             services.usage_store,
             services.applications.launcher_icon_client(),
@@ -62,31 +63,28 @@ impl ModuleHost {
         let context_menu_window = dock.create_context_menu_window()?;
         lotus_windows::backdrop::apply_context_menu_settings(
             context_menu_window.handle(),
-            dock_model.settings(),
+            &applied,
         );
-        let context_menu = ContextMenuRuntime::new(
-            context_menu_window,
-            &theme_for(dock_model.settings()),
-        )?;
+        let context_menu = ContextMenuRuntime::new(context_menu_window, &theme)?;
         let switcher_window = dock.create_switcher_window()?;
-        lotus_windows::backdrop::apply_popup_settings(
-            switcher_window.handle(),
-            dock_model.settings(),
-        );
+        lotus_windows::backdrop::apply_popup_settings(switcher_window.handle(), &applied);
         let switcher = SwitcherRuntime::new(
             switcher_window,
-            dock_model.settings(),
-            &theme_for(dock_model.settings()),
+            Rc::clone(&applied),
+            &theme,
             services.applications.switcher_icon_client(),
             services.applications.view(),
         );
         let status = StatusRuntime::new(
             [dock.create_status_window()?, dock.create_status_window()?],
-            dock_model.settings(),
+            &applied,
         )?;
 
         let mut host = Self {
-            lifecycle: ModuleLifecycle::new(session),
+            persistence: services.persistence,
+            session,
+            applied,
+            lifecycle: ModuleLifecycle::default(),
             desktop,
             applications: services.applications,
             launcher,
@@ -97,94 +95,65 @@ impl ModuleHost {
             monitors: MonitorDocks::new(shell_effects_allowed),
             switcher,
         };
-        host.reconcile(dock, dock_model.settings())?;
+        host.reconcile(dock)?;
         Ok(host)
     }
 
-    pub(in crate::app) fn reconcile(
-        &mut self,
-        dock: &DockWindow,
-        settings: &DockSettings,
-    ) -> Result<(), AppError> {
-        let transition = self.lifecycle.transition(settings);
+    pub(in crate::app) fn reconcile(&mut self, dock: &DockWindow) -> Result<(), AppError> {
+        let previous = self.lifecycle.enabled;
+        let next = ModuleSet::from_settings(&self.applied);
 
-        if transition.disabled(ModuleId::Search) {
+        if previous.search && !next.search {
             self.hide_launcher();
         }
-        if transition.disabled(ModuleId::AltTab) {
+        if previous.alt_tab && !next.alt_tab {
             self.abandon_switcher();
         }
-        if transition.disabled(ModuleId::Status) {
+        if previous.status && !next.status {
             self.status.set_visible(false);
         }
 
-        self.media.set_enabled(transition.enabled(ModuleId::Media));
-        dock.set_status_refresh_active(
-            transition.enabled(ModuleId::Status) && settings.show_date_time_status,
-        )?;
+        let settings = &self.applied;
+        if previous.media != next.media {
+            self.media.set_enabled(next.media);
+        }
         if self
             .lifecycle
             .input
-            .configure(self.lifecycle.session, settings, transition.next)
-            && transition.enabled(ModuleId::AltTab)
+            .configure(self.session.profile, settings, next)
+            && next.alt_tab
         {
             self.switcher.hide();
         }
-        self.lifecycle.enabled = transition.next;
+        self.lifecycle.enabled = next;
+        dock.set_status_refresh_active(next.status && settings.show_date_time_status)?;
         Ok(())
     }
 
     pub(in crate::app) fn propagate_settings(
         &mut self,
-        settings: &DockSettings,
+        changes: SettingsChanges,
         dock: &DockWindow,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        self.launcher.apply_settings(settings, dock, graphics)?;
-        self.context_menu.apply_settings(settings);
-        self.switcher.apply_settings(settings, graphics)?;
+        let settings = &self.applied;
+        self.monitors.apply_settings(settings, changes);
+        if changes.appearance {
+            self.context_menu.apply_settings(settings);
+        }
+        if changes.launcher {
+            self.launcher
+                .apply_settings(settings, changes, dock, graphics)?;
+        }
+        if changes.switcher {
+            self.switcher.apply_settings(settings, changes, graphics)?;
+        }
         Ok(())
     }
 }
 
+#[derive(Default)]
 pub(super) struct ModuleLifecycle {
-    session: Session,
-    enabled: ModuleSet,
+    pub(super) enabled: ModuleSet,
     pub(super) input: InputRuntime,
-}
-
-struct LifecycleTransition {
-    previous: ModuleSet,
-    next: ModuleSet,
-}
-
-impl LifecycleTransition {
-    const fn disabled(&self, module: ModuleId) -> bool {
-        self.previous.contains(module) && !self.next.contains(module)
-    }
-
-    const fn enabled(&self, module: ModuleId) -> bool {
-        self.next.contains(module)
-    }
-}
-
-impl ModuleLifecycle {
-    fn new(session: Session) -> Self {
-        Self {
-            session,
-            enabled: ModuleSet::default(),
-            input: InputRuntime::default(),
-        }
-    }
-
-    fn transition(&self, settings: &DockSettings) -> LifecycleTransition {
-        LifecycleTransition {
-            previous: self.enabled,
-            next: ModuleSet::from_settings(settings),
-        }
-    }
-
-    pub(super) const fn is_enabled(&self, module: ModuleId) -> bool {
-        self.enabled.contains(module)
-    }
 }

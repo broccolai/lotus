@@ -1,18 +1,13 @@
 use lotus_core::window::{WindowId, WindowInfo};
-use lotus_windows::WindowHandle;
 use lotus_windows::graphics::DeviceState;
 
-use super::ModuleHost;
+use super::ShellRuntime;
 use crate::app::AppError;
 
-impl ModuleHost {
+impl ShellRuntime {
     pub(super) fn abandon_switcher(&mut self) {
         self.lifecycle.input.lose_switcher();
         self.switcher.abandon();
-    }
-
-    pub(in crate::app) fn switcher_owns_window(&self, window: WindowHandle) -> bool {
-        self.switcher.owns_window(window)
     }
 
     pub(in crate::app) fn record_switcher_foreground(

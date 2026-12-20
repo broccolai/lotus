@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::{Error as WindowsError, Interface};
 
-use super::device::{DeviceLost, GraphicsDevice};
+use super::device::{DeviceLost, DeviceRecovery, GraphicsDevice};
 use super::presentation_renderer::{
     PresentationDrawResult, PresentationRenderer, PresentationRendererError,
 };
@@ -200,15 +200,35 @@ impl<Surface> RecoverableSurface<Surface> {
         true
     }
 
-    pub(super) const fn recovery_target(&self) -> Option<(HWND, SurfaceSize)> {
+    pub(super) fn target(
+        &self,
+        core: impl FnOnce(&Surface) -> &CompositionSurfaceCore,
+    ) -> (HWND, SurfaceSize) {
         match self {
-            Self::Ready(_) => None,
-            Self::Lost { hwnd, size, .. } => Some((*hwnd, *size)),
+            Self::Ready(surface) => {
+                let core = core(surface);
+                (core.hwnd(), core.size())
+            }
+            Self::Lost { hwnd, size, .. } => (*hwnd, *size),
         }
     }
 
-    pub(super) fn replace(&mut self, surface: Surface) {
-        *self = Self::ready(surface);
+    pub(super) fn recover(
+        &mut self,
+        recovery: &DeviceRecovery<'_>,
+        core: impl FnOnce(&Surface) -> &CompositionSurfaceCore,
+        create: impl FnOnce(&GraphicsDevice, HWND, SurfaceSize) -> Result<Surface, SurfaceError>,
+    ) -> Result<(), SurfaceError> {
+        // A sibling or a device poll may have detected loss first. Release
+        // this HWND's old composition target before binding its replacement.
+        let (hwnd, size) = self.target(core);
+        *self = Self::Lost {
+            hwnd,
+            size,
+            reason: recovery.loss,
+        };
+        *self = Self::ready(create(recovery.graphics, hwnd, size)?);
+        Ok(())
     }
 
     pub(super) fn fail<T>(

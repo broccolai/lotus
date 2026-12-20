@@ -26,8 +26,10 @@ pub struct UiHeartbeatTimer {
 }
 
 impl UiHeartbeatTimer {
-    pub fn matches(&self, message: u32, parameter: usize) -> bool {
-        message == WM_TIMER && self.timer == Some(parameter)
+    pub fn matches(&self, message: &crate::interaction::NativeMessage) -> bool {
+        message.is_thread_message()
+            && message.id() == WM_TIMER
+            && self.timer == Some(message.parameter())
     }
 
     pub fn due(&self) -> bool {

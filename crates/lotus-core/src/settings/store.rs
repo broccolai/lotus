@@ -11,6 +11,24 @@ use super::codec::{
 };
 use super::model::DockSettings;
 
+/// The worker writes this exact value. Only a successful write may be published.
+#[derive(Debug)]
+pub struct PreparedSettings(Box<DockSettings>);
+
+impl PreparedSettings {
+    pub fn new(settings: DockSettings) -> Self {
+        Self(Box::new(settings.normalized()))
+    }
+
+    pub fn settings(&self) -> &DockSettings {
+        &self.0
+    }
+
+    pub fn into_settings(self) -> DockSettings {
+        *self.0
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SettingsStoreError {
     #[error("could not {operation} `{path}`: {source}")]
@@ -90,19 +108,24 @@ impl SettingsStore {
 
         let source_bytes = fs::read(&path)
             .map_err(|error| store_io("read settings from", &path, error))?;
-        let source =
-            String::from_utf8(source_bytes.clone()).map_err(SettingsDecodeError::from);
+        let source = std::str::from_utf8(&source_bytes).map_err(SettingsDecodeError::from);
 
-        match source.and_then(|source| decode_settings_document(&source)) {
+        match source.and_then(decode_settings_document) {
             Ok(decoded) => self.finish_valid_load(&source_bytes, decoded),
             Err(error) => self.recover_invalid(&source_bytes, error),
         }
     }
 
     pub fn save(&self, settings: &DockSettings) -> Result<(), SettingsStoreError> {
+        self.save_prepared(&PreparedSettings::new(settings.clone()))
+    }
+
+    pub fn save_prepared(
+        &self,
+        prepared: &PreparedSettings,
+    ) -> Result<(), SettingsStoreError> {
         self.ensure_directory()?;
-        let path = self.settings_path();
-        Self::write_settings(&path, settings, "settings")
+        Self::write_settings(&self.settings_path(), prepared.settings(), "settings")
     }
 
     pub fn export(
@@ -112,7 +135,11 @@ impl SettingsStore {
     ) -> Result<(), SettingsStoreError> {
         self.validate_export_destination(destination)?;
 
-        Self::write_settings(destination, settings, "exported settings")
+        Self::write_settings(
+            destination,
+            &settings.clone().normalized(),
+            "exported settings",
+        )
     }
 
     pub fn validate_export_destination(
@@ -146,7 +173,7 @@ impl SettingsStore {
 
     fn create_defaults(&self) -> Result<SettingsLoad, SettingsStoreError> {
         let settings = DockSettings::default().normalized();
-        self.save(&settings)?;
+        Self::write_settings(&self.settings_path(), &settings, "settings")?;
 
         Ok(SettingsLoad {
             settings,
@@ -165,7 +192,7 @@ impl SettingsStore {
             let to_version = decoded.settings.schema_version;
             let backup_path = self.pre_migration_backup_path(from_version, to_version);
             write_atomic_bytes(&backup_path, source, "pre-migration backup")?;
-            self.save(&decoded.settings)?;
+            Self::write_settings(&self.settings_path(), &decoded.settings, "settings")?;
 
             return Ok(SettingsLoad {
                 settings: decoded.settings,
@@ -192,7 +219,7 @@ impl SettingsStore {
         write_atomic_bytes(&backup_path, source, "back up invalid settings to")?;
 
         let settings = DockSettings::default().normalized();
-        self.save(&settings)?;
+        Self::write_settings(&self.settings_path(), &settings, "settings")?;
 
         Ok(SettingsLoad {
             settings,
@@ -217,9 +244,8 @@ impl SettingsStore {
         settings: &DockSettings,
         description: &'static str,
     ) -> Result<(), SettingsStoreError> {
-        let settings = settings.clone().normalized();
         JsonFile::new(path)
-            .write(&settings, JsonFormat::PrettyLine, WriteMode::Replace)
+            .write(settings, JsonFormat::PrettyLine, WriteMode::Replace)
             .map_err(|error| match error {
                 JsonError::Io(error) => store_io(description, path, error),
                 JsonError::Json(error) => SettingsStoreError::Encode(error),
@@ -297,5 +323,47 @@ fn store_io(operation: &'static str, path: &Path, source: io::Error) -> Settings
         operation,
         path: path.to_owned(),
         source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_and_recovery_back_up_original_bytes_and_reload_cleanly() {
+        let directory = std::env::temp_dir().join(format!(
+            "lotus-migration-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = SettingsStore::new(&directory);
+        fs::create_dir(&directory).unwrap();
+        let legacy = br#"{ "IconSize": 12, "myExtension": true, }"#;
+        fs::write(store.settings_path(), legacy).unwrap();
+        let migrated = store.load().unwrap();
+        let SettingsLoadSource::Migrated { backup_path, .. } = migrated.source else {
+            panic!("expected legacy migration");
+        };
+        assert_eq!(fs::read(backup_path).unwrap(), legacy);
+        assert_eq!(migrated.settings.extra_fields["myExtension"], true);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.source, SettingsLoadSource::Existing);
+        assert_eq!(loaded.settings, migrated.settings);
+
+        let invalid = [0xff, 0xfe, 0x00];
+        fs::write(store.settings_path(), invalid).unwrap();
+        let recovered = store.load().unwrap();
+        let SettingsLoadSource::RecoveredInvalid { backup_path, .. } = recovered.source
+        else {
+            panic!("expected invalid file recovery");
+        };
+        assert_eq!(fs::read(backup_path).unwrap(), invalid);
+        assert_eq!(recovered.settings, DockSettings::default().normalized());
+        assert_eq!(store.load().unwrap().settings, recovered.settings);
+        fs::remove_dir_all(directory).unwrap();
     }
 }
