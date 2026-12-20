@@ -84,8 +84,7 @@ pub(super) fn input_thread(
     let thread_id = unsafe { GetCurrentThreadId() };
     shared.worker_thread.store(thread_id, Ordering::Release);
 
-    #[cfg(feature = "shortcut-lab")]
-    let (config, _tap_lease) = crate::desktop::host::shortcut_lab::configure(config);
+    let (config, mut tap_lease) = crate::desktop::host::start_route::configure(config);
     let hook = match install_hook() {
         Ok(hook) => hook,
         Err(error) => {
@@ -144,6 +143,15 @@ pub(super) fn input_thread(
         }
         if message.message == WM_TIMER && message.wParam.0 == watchdog {
             health::watchdog_tick();
+            if let Some(lease) = &mut tap_lease {
+                let ready =
+                    InputReadiness::from_bits(shared.readiness.load(Ordering::Acquire));
+                if !lease.refresh(ready.search && !shared.fail_open.load(Ordering::Acquire))
+                {
+                    // Retire this sequence before negotiating with a replacement desktop.
+                    break;
+                }
+            }
         }
     }
 

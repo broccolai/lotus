@@ -128,10 +128,6 @@ impl Targets {
     }
 
     pub(super) fn app_command(message: u32, w: WPARAM) -> bool {
-        #[cfg(feature = "shortcut-lab")]
-        if w.0 == 7 && message != 0 && MESSAGE.get() == Some(&message) {
-            crate::desktop::host::shortcut_lab::note("taskman start");
-        }
         w.0 == HSHELL_APPCOMMAND as usize && message != 0 && MESSAGE.get() == Some(&message)
     }
 

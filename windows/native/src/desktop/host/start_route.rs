@@ -1,6 +1,5 @@
-//! Disposable 26H2 experiment. No input recording or registration changes.
-//! See docs/research/shortcut-routing.md for the inspected message layout.
-use std::sync::OnceLock;
+//! Route bare Windows key notifications from the verified desktop to the dock.
+//! See docs/research/shortcut-routing.md for the pinned message layout.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lotus_core::input::InputConfig;
@@ -21,50 +20,12 @@ use windows::core::{PCWSTR, w};
 use crate::window::interaction::NativeMessage;
 use crate::window::messages::DESKTOP_SHORTCUT;
 
-const MARK: PCWSTR = w!("Lotus.Lab.StartRoute");
+const MARK: PCWSTR = w!("Lotus.StartRoute.v1");
 const SEARCH: usize = 0x1_0000;
 const NOTIFY: u32 = 0x342;
 const WIN: u64 = 8;
-const CTRL_ESC: u64 = 0x1b_0002;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Observe = 1,
-    Route = 2,
-}
-
-fn mode() -> Option<Mode> {
-    static MODE: OnceLock<Option<Mode>> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        if !std::env::var("COMPUTERNAME")
-            .ok()?
-            .eq_ignore_ascii_case("LOTUSLAB")
-            || !std::env::var("USERNAME")
-                .ok()?
-                .eq_ignore_ascii_case("Tester")
-        {
-            return None;
-        }
-        let root = std::path::Path::new(r"C:\LotusLab");
-        let file = root.join("shortcut-mode.txt");
-        if ![root.join("guest-only"), file.clone()].iter().all(|p| {
-            p.symlink_metadata()
-                .is_ok_and(|m| m.is_file() && m.len() <= 64)
-        }) {
-            return None;
-        }
-        match std::fs::read_to_string(file).ok()?.trim() {
-            "observe" => Some(Mode::Observe),
-            "route" => Some(Mode::Route),
-            _ => None,
-        }
-    })
-}
-
-pub(crate) fn note(label: &'static str) {
-    if mode().is_some() {
-        crate::diagnostics::record_diagnostic("shell.shortcut_lab", label);
-    }
+fn note(label: &'static str) {
+    crate::diagnostics::record_diagnostic("shell.start_route", label);
 }
 
 fn owner(window: HWND) -> (u32, u32) {
@@ -97,13 +58,13 @@ fn receiver(pid: u32) -> Option<HWND> {
     None
 }
 
-fn marked(window: HWND, expected: Mode) -> bool {
+fn marked(window: HWND) -> bool {
     // SAFETY: The property holds a scalar, never a pointer.
-    unsafe { GetPropW(window, MARK).0.addr() == expected as usize }
+    unsafe { GetPropW(window, MARK).0.addr() == 1 }
 }
 
-fn mark(window: HWND, value: Mode) -> bool {
-    let marker = HANDLE(std::ptr::without_provenance_mut(value as usize));
+fn mark(window: HWND) -> bool {
+    let marker = HANDLE(std::ptr::without_provenance_mut(1));
     // SAFETY: Only mark a window in our own process.
     owner(window).0 == std::process::id()
         && unsafe { SetPropW(window, MARK, Some(marker)).is_ok() }
@@ -111,9 +72,6 @@ fn mark(window: HWND, value: Mode) -> bool {
 
 /// Called on the embedded STA after `verify_native_trial` pinned twinui and pcshell.
 pub(super) fn attach() {
-    let Some(mode) = mode() else {
-        return;
-    };
     let kernel = [
         0x78, 0xfd, 0x66, 0xf8, 0xdb, 0x8f, 0x12, 0x0f, 0x92, 0x1c, 0x16, 0x29, 0x15, 0x38,
         0x87, 0xc8, 0xd0, 0xe7, 0xb4, 0xd4, 0x00, 0x70, 0xdf, 0x6c, 0xd2, 0x7e, 0xef, 0xe2,
@@ -125,10 +83,10 @@ pub(super) fn attach() {
     let Some(window) = receiver(std::process::id()) else {
         return note("no unique receiver");
     };
-    attach_verified(window, mode, true);
+    attach_verified(window, true);
 }
 
-fn attach_verified(window: HWND, mode: Mode, dispatch: bool) {
+fn attach_verified(window: HWND, dispatch: bool) {
     // SAFETY: Validate the pinned class on both sides of the STA handoff.
     // No borrowed data is stored. The subclass lives until window teardown.
     unsafe {
@@ -148,7 +106,7 @@ fn attach_verified(window: HWND, mode: Mode, dispatch: bool) {
         }
         if thread != GetCurrentThreadId() {
             if dispatch {
-                return on_owner_thread(window, thread, mode);
+                return on_owner_thread(window, thread);
             }
             let desktop = owner(GetShellWindow());
             return note(if desktop == (process, thread) {
@@ -157,26 +115,21 @@ fn attach_verified(window: HWND, mode: Mode, dispatch: bool) {
                 "receiver on another thread"
             });
         }
-        if !SetWindowSubclass(window, Some(listen), 1, mode as usize).as_bool() {
+        if !SetWindowSubclass(window, Some(listen), 1, 0).as_bool() {
             return note("attach failed");
         }
-        if !mark(window, mode) {
+        if !mark(window) {
             let _ = RemoveWindowSubclass(window, Some(listen), 1);
             return note("receiver mark failed");
         }
     }
-    note(if mode == Mode::Observe {
-        "observer ready"
-    } else {
-        "route ready"
-    });
+    note("route ready");
 }
 
-// One controller per disposable desktop. The target is a scalar identity,
-// never a pointer to a caller's stack. A late callback cannot reuse a request.
+// One controller per desktop. Never pass pointers to the caller's stack.
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 
-fn on_owner_thread(window: HWND, thread: u32, mode: Mode) {
+fn on_owner_thread(window: HWND, thread: u32) {
     if thread == 0 || owner(window) != (std::process::id(), thread) {
         return note("receiver owner changed");
     }
@@ -202,7 +155,7 @@ fn on_owner_thread(window: HWND, thread: u32, mode: Mode) {
             note("receiver dispatch cleanup failed");
         }
     }
-    if !marked(window, mode) {
+    if !marked(window) {
         note("receiver dispatch incomplete");
     }
 }
@@ -221,45 +174,74 @@ unsafe extern "system" fn on_wake(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     Ordering::Acquire,
                 )
                 .is_ok()
-            && let Some(mode) = mode()
             && receiver(std::process::id()) == Some(event.hwnd)
         {
             note("receiver owner dispatch");
-            attach_verified(event.hwnd, mode, false);
+            attach_verified(event.hwnd, false);
         }
     }
     // SAFETY: Pass the original unmodified message on in every case.
     unsafe { CallNextHookEx(None, code, w, l) }
 }
 
-pub(crate) struct TapLease(HWND);
+pub(crate) struct TapLease {
+    dock: HWND,
+    receiver: HWND,
+    published: bool,
+}
 
-impl Drop for TapLease {
-    fn drop(&mut self) {
-        if owner(self.0).0 == std::process::id() {
-            // SAFETY: The single input worker owns this property for its lifetime.
-            let _ = unsafe { RemovePropW(self.0, MARK) };
+impl TapLease {
+    // Publish only while the input worker and Search presentation are ready.
+    pub(crate) fn refresh(&mut self, ready: bool) -> bool {
+        if !marked(self.receiver) {
+            return false;
+        }
+        if ready != self.published {
+            if ready {
+                if !mark(self.dock) {
+                    return false;
+                }
+            } else {
+                self.withdraw();
+            }
+            self.published = ready;
+        }
+        true
+    }
+
+    fn withdraw(&self) {
+        if self.published && owner(self.dock).0 == std::process::id() {
+            // SAFETY: The input worker owns this property for its lifetime.
+            let _ = unsafe { RemovePropW(self.dock, MARK) };
         }
     }
 }
 
+impl Drop for TapLease {
+    fn drop(&mut self) {
+        self.withdraw();
+    }
+}
+
 pub(crate) fn configure(mut config: InputConfig) -> (InputConfig, Option<TapLease>) {
-    let Some(mode) = mode() else {
-        return (config, None);
-    };
+    // Older desktops and recovery sessions still need local tap detection.
     if config.windows_key_search
         && let Some(host) = super::Supervisor::inherited()
         && host.active_sign_in()
         && let Some(shell) = host.owned_shell()
-        && receiver(owner(shell).0).is_some_and(|w| marked(w, mode))
+        && let Some(receiver) = receiver(owner(shell).0).filter(|w| marked(*w))
         && let Some(dock) = super::dock(std::process::id())
-        && mark(dock, mode)
     {
         config.windows_key_search = false;
-        note("legacy tap disabled");
-        return (config, Some(TapLease(dock)));
+        return (
+            config,
+            Some(TapLease {
+                dock,
+                receiver,
+                published: false,
+            }),
+        );
     }
-    note("legacy input unchanged");
     (config, None)
 }
 
@@ -267,8 +249,7 @@ pub fn is_search(message: &NativeMessage) -> bool {
     message.is_thread_message()
         && message.id() == DESKTOP_SHORTCUT
         && message.parameter() == SEARCH
-        && mode() == Some(Mode::Route)
-        && super::dock(std::process::id()).is_some_and(|w| marked(w, Mode::Route))
+        && super::dock(std::process::id()).is_some_and(marked)
 }
 
 fn deliver() -> bool {
@@ -291,7 +272,7 @@ fn deliver() -> bool {
         if matches!(pid, 0 | u32::MAX)
             || current != pid
             || thread == 0
-            || !marked(dock, Mode::Route)
+            || !marked(dock)
             || GetPropW(dock, super::READY).is_invalid()
         {
             return false;
@@ -326,19 +307,8 @@ fn prefix(address: isize) -> Option<[u64; 4]> {
     (read == len).then_some(data)
 }
 
-fn dispatch(
-    data: [u64; 4],
-    route: bool,
-    post: impl FnOnce() -> bool,
-) -> (bool, Option<&'static str>) {
-    match data {
-        [0, 13, _, WIN] if route && post() => (true, Some("tap queued")),
-        [0, 13, _, WIN] if route => (false, Some("tap declined")),
-        [0, 13, _, WIN] => (false, Some("tap observed")),
-        [0, 13, _, CTRL_ESC] => (false, Some("ctrl escape observed")),
-        [_, 13, _, _] => (false, Some("other shell hotkey")),
-        _ => (false, None),
-    }
+fn dispatch(data: [u64; 4], post: impl FnOnce() -> bool) -> bool {
+    matches!(data, [0, 13, _, WIN]) && post()
 }
 
 unsafe extern "system" fn listen(
@@ -347,7 +317,7 @@ unsafe extern "system" fn listen(
     w: WPARAM,
     l: LPARAM,
     id: usize,
-    value: usize,
+    _value: usize,
 ) -> LRESULT {
     if msg == WM_NCDESTROY {
         // SAFETY: This callback runs on the owning STA before destruction.
@@ -360,17 +330,9 @@ unsafe extern "system" fn listen(
         let sent = unsafe { InSendMessageEx(None) };
         if sent & (ISMEX_NOTIFY | ISMEX_SEND) != 0
             && let Some(data) = prefix(l.0)
+            && dispatch(data, deliver)
         {
-            let (handled, label) = dispatch(data, value == Mode::Route as usize, deliver);
-            if let Some(label) = label {
-                note(label);
-            }
-            if handled {
-                return LRESULT(0);
-            }
-        } else {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| note("unclassified delivery"));
+            return LRESULT(0);
         }
     }
     // SAFETY: All other messages continue through the original chain unchanged.
@@ -382,12 +344,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn route_tracks_readiness_and_retires_with_the_receiver() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+        };
+
+        struct Window(HWND);
+        impl Drop for Window {
+            fn drop(&mut self) {
+                // SAFETY: The test owns both message-only windows on this thread.
+                unsafe { DestroyWindow(self.0).unwrap() };
+            }
+        }
+        let window = || {
+            // SAFETY: Built-in class with no borrowed creation parameters.
+            Window(unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("STATIC"),
+                    None,
+                    WINDOW_STYLE::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            })
+        };
+        let dock = window();
+        let receiver = window();
+        assert!(mark(receiver.0));
+        let mut lease = TapLease {
+            dock: dock.0,
+            receiver: receiver.0,
+            published: false,
+        };
+        for ready in [false, true, true, false, true] {
+            assert!(lease.refresh(ready));
+            assert_eq!(marked(dock.0), ready);
+        }
+        drop(receiver);
+        assert!(!lease.refresh(true));
+        drop(lease);
+        assert!(!marked(dock.0));
+    }
+
+    #[test]
     fn only_a_delivered_bare_win_can_consume_a_notification() {
         for key in 0..=255 {
             for modifiers in 0..=15 {
                 let chord = (key << 16) | modifiers;
                 let mut posted = false;
-                let (handled, _) = dispatch([0, 13, 42, chord], true, || {
+                let handled = dispatch([0, 13, 42, chord], || {
                     posted = true;
                     true
                 });
@@ -399,11 +412,10 @@ mod tests {
             [0, 12, 42, WIN],
             [0, 13, 42, WIN | (1 << 32)],
         ] {
-            assert!(!dispatch(other, true, || panic!()).0);
+            assert!(!dispatch(other, || panic!()));
         }
         let tap = [0, 13, 42, WIN];
-        assert!(!dispatch(tap, false, || panic!()).0);
-        assert!(!dispatch(tap, true, || false).0);
+        assert!(!dispatch(tap, || false));
     }
 
     #[test]

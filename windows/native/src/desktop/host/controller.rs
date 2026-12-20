@@ -111,8 +111,7 @@ impl NativeController {
                 }
                 let startup = move |result: Result<(), String>| {
                     if result.is_ok() {
-                        #[cfg(feature = "shortcut-lab")]
-                        super::shortcut_lab::attach();
+                        super::start_route::attach();
                         record_message(LOG, "Native desktop services ready");
                         let _ = ready.send(());
                     }

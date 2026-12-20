@@ -207,21 +207,16 @@ impl MessageLoop<'_, '_> {
     }
 
     fn handle_desktop_shortcut(&mut self, message: &NativeMessage) -> bool {
-        #[cfg(feature = "shortcut-lab")]
         if self.runtime.integration.owns_work_area()
-            && lotus_windows::desktop::host::shortcut_lab::is_search(message)
+            && lotus_windows::desktop::host::start_route::is_search(message)
         {
-            let outcome = self.shell.toggle_launcher(
+            if let Err(error) = self.shell.toggle_launcher(
                 self.primary_dock.window(),
                 self.dock_model.items(),
                 self.graphics,
-            );
-            let state = match outcome {
-                Err(_) => "toggle failed",
-                Ok(()) if self.shell.launcher_is_visible() => "launcher shown",
-                Ok(()) => "launcher hidden",
-            };
-            lotus_windows::diagnostics::record_diagnostic("shell.shortcut_lab", state);
+            ) {
+                lotus_windows::diagnostics::record_error("shell.start_route", &error);
+            }
             self.request_frame();
             return true;
         }

@@ -2,9 +2,15 @@
 
 ## Decision
 
-Keep the existing release path while the guest-only route depends on a
-private receiver and a matching dock. On 26300.10251 the desktop received
-one request per bare Win tap and successfully transferred focus to Search.
+The recurring desktop now routes bare Win requests to Lotus Search by default
+on the verified Windows build. The desktop and dock negotiate through the
+versioned `Lotus.StartRoute.v1` property. Local detection stays active on
+older desktops or when the receiver cannot be verified. A participating
+dock disables local detection and publishes its property only while Search
+and the input worker are ready. Receiver loss retires the worker so its
+replacement can negotiate again. A desktop without a participating dock
+passes the request to Windows. This requires updating both processes.
+
 Handling shell notification 7 alone misses
 the modern launcher route. Do not disable Window Management Events, the
 whole immersive hotkey component or Multitasking View to claim one shortcut.
@@ -113,50 +119,24 @@ before invoking a launcher delegate. On the inspected x64 build:
   launches. The exact received target, delivery context and chord still
   need guest observation.
 
-The existing dock uses the low-level input sequence to decide whether Win
+The compatibility path uses the low-level input sequence to decide whether Win
 was tapped. It queues Search and sends an unused key (E8 down/up) to cancel
 Start. Two successful insertions only confirm admission to the input stream.
 During loss of readiness or a stale UI heartbeat the hook can deliberately
 pass input. Neither mechanism proves what caused a particular incident.
 
-## Disposable 26H2 comparison
+## Production checks
 
-Normal builds exclude this experiment. Build both processes together with
-`cargo build --release --locked -p lotus-app --features shortcut-lab`.
-Use an isolated, offline LOTUSLAB guest as Tester with an ordinary
-`C:\LotusLab\guest-only` marker. Use the normal verified recurring desktop
-and a matching dock. Do not enable a different controller or change any
-component exclusions. Restore the same clean checkpoint between rows.
-
-1. Control with no mode file. Confirm normal Lotus Search and other shortcuts.
-2. Before sign-in write ASCII `observe` into `C:\LotusLab\shortcut-mode.txt`.
-   Require `observer ready` in the desktop and live `Lotus.Lab.StartRoute`
-   properties of 1 on the unique receiver and the ready primary dock.
-   Verify both PIDs. Check left/right Win separately. Look for `tap observed`,
-   `desktop task list`, or `taskman start` under `shell.shortcut_lab`.
-   All notifications continue to Windows. Stop if the direct path is absent,
-   ambiguous or duplicated. A negative observation is inconclusive if the
-   window, build, send context or record checks fail.
-3. Only after the observation matches, repeat with `route`. Require
-   `route ready`, matching live properties of 2, then exactly one `tap queued`
-   and one launcher result per tap. Verify visible opening, immediate
-   typing into Lotus, dismissal and a second tap. Inspect focus separately.
-   A queued command cannot prove the dock processed it or acquired focus.
-4. In both rows compare Ctrl+Esc, Win+S, Win+Left, Win+Shift+S, Win+D,
-   Win+E, Win+1, Alt+Tab and a held Win. Check the release of Win after
-   each chord for a spurious launcher, especially when the dock consumes
-   another key in its hook. Check a dock restart, missing dock and a
-   recovered dock. Stop on lost input, desktop replacement or duplicate UI.
-
-The feature checks the additional win32kfull image hash, requires a unique
-receiver in the desktop process and uses [SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
-only on its owner thread. It accepts only [sent or notified messages](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insendmessageex)
+The desktop checks the win32kfull image hash and requires a unique receiver
+in its own process. It uses [SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
+only on the verified owner thread. It accepts only [sent or notified messages](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insendmessageex)
 and bounds the local copy to the header. These checks do not authenticate
-the sender. Only the fixed launcher toggle can be requested. The dock's
-opt-in lives with its worker. A missing ready dock or failed post passes
-the original notification onward. A successful post followed by dock loss
-can still lose a tap. A receiver replacement needs a fresh trial.
-No automatic deployment, synthetic input or background recorder is involved.
+the sender. Only the fixed launcher toggle can be requested. A missing
+ready dock or failed post passes the original notification onward.
+A successful post followed by dock loss can still lose a tap.
+
+The historical guest rows below used a diagnostic build with separate
+observation and routing modes. Production has no mode file or per-key logs.
 
 ## Guest evidence, 20 December 2026
 
@@ -224,7 +204,7 @@ but capture and paste were outside this test.
 With the dock absent the desktop declined the tap. After supervisor
 recovery the replacement dock accepted one left Win request and typing
 worked again. Both rows shut down offline with the checkpoint preserved.
-This used synthetic input on one build. Before promotion, test receiver
+This used synthetic input on one build. Remaining live checks include receiver
 loss, mixed desktop and dock versions, and dock exit between a successful
 post and receipt. A successful post alone cannot confirm keyboard focus.
 

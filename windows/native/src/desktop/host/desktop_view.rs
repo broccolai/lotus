@@ -243,10 +243,6 @@ unsafe extern "system" fn display_change(
     id: usize,
     anchor: usize,
 ) -> LRESULT {
-    #[cfg(feature = "shortcut-lab")]
-    if message == 0x112 && w.0 & 0xfff0 == 0xf130 {
-        super::shortcut_lab::note("desktop task list");
-    }
     if message >= 0xc000 && message == monitor_message() {
         let anchor = HWND(std::ptr::with_exposed_provenance_mut(anchor));
         if let Err(error) = refresh_monitor(anchor) {
