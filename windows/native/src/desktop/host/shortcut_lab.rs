@@ -125,12 +125,29 @@ pub(super) fn attach() {
     // SAFETY: Validate the pinned class on its own thread before subclassing.
     // No borrowed data is stored. The subclass lives until window teardown.
     unsafe {
-        if owner(window).1 != GetCurrentThreadId()
-            || !GetModuleHandleW(w!("twinui.dll")).is_ok_and(|base| {
-                GetClassLongPtrW(window, GCLP_WNDPROC) == base.0.addr() + 0x48e30
-            })
-        {
-            return note("receiver identity mismatch");
+        let (process, thread) = owner(window);
+        if process != std::process::id() || thread == 0 {
+            return note("receiver owner changed");
+        }
+        let Ok(base) = GetModuleHandleW(w!("twinui.dll")) else {
+            return note("receiver module unavailable");
+        };
+        let procedure = GetClassLongPtrW(window, GCLP_WNDPROC);
+        if procedure == 0 {
+            return note("receiver procedure unavailable");
+        }
+        if procedure != base.0.addr() + 0x48e30 {
+            return note("receiver procedure mismatch");
+        }
+        if thread != GetCurrentThreadId() {
+            // The browser and controller have distinct apartments. Never
+            // install the subclass from a different thread, even in the lab.
+            let desktop = owner(GetShellWindow());
+            return note(if desktop == (process, thread) {
+                "receiver on browser thread"
+            } else {
+                "receiver on another thread"
+            });
         }
         if !SetWindowSubclass(window, Some(listen), 1, mode as usize).as_bool() {
             return note("attach failed");

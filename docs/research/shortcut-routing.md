@@ -155,6 +155,27 @@ the original notification onward. A successful post followed by dock loss
 can still lose a tap. A receiver replacement needs a fresh trial.
 No automatic deployment, synthetic input or background recorder is involved.
 
+## Guest evidence, 20 December 2026
+
+Offline Hyper-V 26300.10251, release ab4c084, report
+`shortcut-fixed-20261220-215205`. In the control both Win keys focused
+Lotus Search, typing changed its geometry and Escape returned focus.
+Holding Win opened Search on release only. None of the eight chords
+opened Lotus Search. Win+Left arranged the fixture. Ctrl+Esc exposed
+native Start/Search before Win+E launched a folder. Snipping Tool process
+presence alone does not confirm a usable selection.
+
+The observe row found one WindowManagementEvents window in the desktop
+process. The combined identity check failed before attachment. No test
+input was sent in that row. No evidence establishes which check failed
+or whether tap redirection works. Route and dock recovery were skipped.
+Both guests shut down with the offline checkpoint intact.
+
+For the next build, include the individual failure labels from `attach`
+in the fixture allowlist. A browser-thread result means the verified
+class procedure matched, but the controller callback runs on the wrong
+thread. Keep all identity checks and never subclass across threads.
+
 The retained tests cover the packet copy and classification across 4,096
 key/modifier pairs. A disposable message-only window also verified a
 cross-thread SendNotifyMessage with a **test-defined message**, ISMEX_NOTIFY,
