@@ -118,13 +118,10 @@ impl Settings {
                         | Pending::Support(_)
                         | Pending::Setup,
                     ) => None,
-                    Some(Pending::Update) | None => {
-                        self.updates.as_ref().and_then(|updates| {
-                            updates.details(
-                                session.has_changes() || session.draft.editing_color(),
-                            )
-                        })
-                    }
+                    Some(Pending::Update) | None => self.updates.as_ref().map(|updates| {
+                        updates
+                            .details(session.has_changes() || session.draft.editing_color())
+                    }),
                 },
             ),
             (Page::Support, Some(session)) => {

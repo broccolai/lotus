@@ -1,7 +1,7 @@
 //! The split, tinted window and wordmark shared by Lotus settings and setup.
 use iced::widget::{Space, button, column, container, mouse_area, row, text};
 use iced::{Center, Element, Fill, Font, Theme, font};
-use lotus_framework_ui::controls::{ActionHeight, ActionWidth, Button, IconButton};
+use lotus_framework_ui::controls::IconButton;
 use lotus_framework_ui::icons::Icon;
 use lotus_framework_ui::{layout, theme};
 
@@ -49,26 +49,11 @@ fn navigation(app: &Settings, height: f32) -> Element<'static, Message> {
         .hint("Close")
         .view();
     let enabled = !app.support.restart_required();
-    let update_dot = app
+    let update_available = app
         .updates
         .as_ref()
-        .is_some_and(super::updates::Updates::highlight);
-    let entry = |page| destination(page, app.page, enabled, height, update_dot);
-    let (label, action) = app
-        .updates
-        .as_ref()
-        .map_or(("Updates unavailable", None), |updates| {
-            updates.sidebar(app.page)
-        });
-    let ready = enabled
-        && app
-            .session
-            .as_ref()
-            .is_some_and(|session| session.pending.is_none());
-    let update = Button::new(label, action.filter(|_| ready))
-        .width(ActionWidth::Fill)
-        .height(ActionHeight::Large)
-        .view();
+        .is_some_and(super::updates::Updates::available);
+    let entry = |page| destination(page, app.page, enabled, height, update_available);
     column![
         row![header, close].align_y(Center),
         Space::new().height(if compact {
@@ -85,7 +70,6 @@ fn navigation(app: &Settings, height: f32) -> Element<'static, Message> {
         entry(Page::Search),
         mouse_area(Space::new().height(Fill).width(Fill)).on_press(Message::Drag),
         entry(Page::About),
-        footer_action(update),
     ]
     .spacing(if compact {
         3
@@ -146,7 +130,7 @@ fn destination(
     active: Page,
     enabled: bool,
     height: f32,
-    update_dot: bool,
+    update_available: bool,
 ) -> Element<'static, Message> {
     let selected = page == active || (page == Page::About && active == Page::Support);
     let marker = container(Space::new().width(3).height(20)).style(move |theme: &Theme| {
@@ -158,24 +142,23 @@ fn destination(
             container::Style::default()
         }
     });
-    let label = theme::body(page.title().to_lowercase());
+    let invite = page == Page::About && update_available;
     let content = if page == Page::About {
-        // Balance the selection bar so the footer label stays on the sidebar axis.
+        let label: Element<'static, Message> = if invite {
+            row![Icon::Import.glyph(), theme::body("update available")]
+                .spacing(8)
+                .align_y(Center)
+                .into()
+        } else {
+            theme::body("about").into()
+        };
         row![
-            container(marker).width(8),
+            marker,
             container(label).center_x(Fill),
-            container(Space::new().width(8).height(8)).style(move |theme: &Theme| {
-                if update_dot {
-                    container::Style::default()
-                        .background(theme.palette().text.scale_alpha(0.65))
-                        .border(iced::border::rounded(4))
-                } else {
-                    container::Style::default()
-                }
-            })
+            Space::new().width(3)
         ]
     } else {
-        row![marker, label].spacing(13)
+        row![marker, theme::body(page.title().to_lowercase())].spacing(13)
     };
     let item = button(container(content.align_y(Center)).center_y(Fill))
         .width(Fill)
@@ -189,8 +172,9 @@ fn destination(
         .style(move |theme, state| {
             let opacity = match state {
                 button::Status::Pressed => 0.18,
-                button::Status::Hovered if selected => 0.16,
+                button::Status::Hovered if selected || invite => 0.16,
                 _ if selected => 0.12,
+                _ if invite => 0.08,
                 button::Status::Hovered => 0.07,
                 _ => 0.0,
             };

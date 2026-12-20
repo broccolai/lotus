@@ -74,7 +74,6 @@ enum Message {
     Backdrop(bool),
     Drag,
     Close,
-    CheckUpdates,
     CloseWindow(window::Id),
     CancelClose,
     DiscardAndClose,
@@ -233,11 +232,6 @@ impl Settings {
             _ if self.confirm_close.is_some() => return Task::none(),
             Message::Setup(event) => return self.setup_action(event),
             _ if self.setup.is_some() => return Task::none(),
-            Message::CheckUpdates if !self.support.restart_required() => {
-                let navigate = self.select_page(Page::About);
-                let check = self.update(Message::Update(UpdateAction::Check));
-                return Task::batch([navigate, check]);
-            }
             Message::Page(page) => return self.select_page(page),
             Message::Apps(apps::Event::Query(query)) => {
                 if let Some(session) = &mut self.session {
@@ -279,7 +273,9 @@ impl Settings {
                             .as_mut()
                             .and_then(|updates| updates.action(event, has_changes))
                         {
-                            session.pending = Some(Pending::Update);
+                            if action == UpdateAction::Install {
+                                session.pending = Some(Pending::Update);
+                            }
                             return send(Request::Update(action));
                         }
                     }
@@ -407,6 +403,9 @@ impl Settings {
                         Message::Wallpaper,
                     );
                 }
+                if updates == UpdateState::Enabled {
+                    return self.update(Message::Update(UpdateAction::Check));
+                }
             }
             Some(Reply::Applied(settings)) => {
                 self.refresh_update_channel(&settings);
@@ -474,14 +473,7 @@ impl Settings {
                 return Task::none();
             }
             Some(Reply::Update(result)) => {
-                if let Some(session) = &mut self.session
-                    && let Some(Pending::Update) = session.pending
-                    && let Some(updates) = &mut self.updates
-                {
-                    updates.receive(result);
-                    session.pending = None;
-                }
-                return self.search_apps();
+                return self.receive_update(result);
             }
             Some(Reply::Support(outcome)) => return self.receive_support(outcome),
             Some(Reply::DockPreview(sample)) => {
@@ -498,6 +490,31 @@ impl Settings {
             session.pending = None;
         }
         self.search_apps()
+    }
+
+    fn receive_update(
+        &mut self,
+        result: Result<
+            lotus_settings_protocol::UpdateOutcome,
+            lotus_settings_protocol::UpdateIssue,
+        >,
+    ) -> Task<Message> {
+        let Some(updates) = &mut self.updates else {
+            return Task::none();
+        };
+        // Checks run alongside edits. Only installation owns the pending slot.
+        if matches!(updates, updates::Updates::Checking) {
+            updates.receive(result);
+            return Task::none();
+        }
+        if let Some(session) = &mut self.session
+            && session.pending == Some(Pending::Update)
+        {
+            updates.receive(result);
+            session.pending = None;
+            return self.search_apps();
+        }
+        Task::none()
     }
 
     fn receive_setup(&mut self, outcome: SetupOutcome) -> Task<Message> {

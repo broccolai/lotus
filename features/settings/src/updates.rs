@@ -7,7 +7,7 @@ use lotus_settings_protocol::{
     UpdateAction, UpdateIssue, UpdateOutcome, UpdateSchedule, UpdateState,
 };
 
-use super::{Message, Page};
+use super::Message;
 
 pub(super) enum Updates {
     Idle,
@@ -43,11 +43,8 @@ impl Updates {
         }
     }
 
-    pub(super) const fn highlight(&self) -> bool {
-        matches!(
-            self,
-            Self::Preparing { .. } | Self::Result(UpdateOutcome::Available { .. })
-        )
+    pub(super) const fn available(&self) -> bool {
+        matches!(self, Self::Result(UpdateOutcome::Available { .. }))
     }
 
     const fn can_check(&self) -> bool {
@@ -57,7 +54,6 @@ impl Updates {
                 | Self::Failed(_)
                 | Self::Result(
                     UpdateOutcome::Current
-                        | UpdateOutcome::Available { .. }
                         | UpdateOutcome::Scheduled(
                             UpdateSchedule::NextSignIn
                                 | UpdateSchedule::SettingsAndSignIn
@@ -65,24 +61,6 @@ impl Updates {
                         )
                 )
         )
-    }
-
-    pub(super) fn sidebar(&self, page: Page) -> (&'static str, Option<Message>) {
-        let about = (page != Page::About).then_some(Message::Page(Page::About));
-        match self {
-            Self::Result(UpdateOutcome::Available { .. }) if about.is_some() => {
-                ("View update", about)
-            }
-            Self::Failed(_) if page == Page::About => {
-                ("Try again", Some(Message::CheckUpdates))
-            }
-            _ if self.can_check() => ("Check for updates", Some(Message::CheckUpdates)),
-            Self::Checking => ("Checking…", None),
-            Self::Result(UpdateOutcome::Scheduled(UpdateSchedule::Settings)) => {
-                ("Updated", about)
-            }
-            _ => ("Updating…", about),
-        }
     }
 
     pub(super) fn action(
@@ -122,16 +100,17 @@ impl Updates {
         };
     }
 
-    pub(super) fn details(&self, has_changes: bool) -> Option<Element<'static, Message>> {
-        let panel = match self {
-            Self::Idle | Self::Checking => return None,
-            Self::Failed(issue) => status(Icon::Warning, issue_message(*issue)),
-            Self::Result(UpdateOutcome::Current) => status(Icon::Check, "Up to date"),
+    pub(super) fn details(&self, has_changes: bool) -> Element<'static, Message> {
+        match self {
+            Self::Idle => check_button("Check for updates"),
+            Self::Checking => status(Icon::Refresh, "Checking…"),
+            Self::Failed(issue) => check_with_note("Try again", issue_message(*issue)),
+            Self::Result(UpdateOutcome::Current) => {
+                check_with_note("Check for updates", "Up to date")
+            }
             Self::Result(UpdateOutcome::Available { schedule }) => {
                 if has_changes {
-                    return Some(
-                        theme::caption("Apply or revert your changes first.").into(),
-                    );
+                    return theme::caption("Apply or revert your changes first.").into();
                 }
                 let action = Button::new("Update", Message::Update(UpdateAction::Install))
                     .icon(Icon::Import)
@@ -154,7 +133,7 @@ impl Updates {
                     NextSignIn, RestartAndSignIn, RestartFailed, RestartRequested,
                     Settings, SettingsAndSignIn,
                 };
-                match schedule {
+                let result = match schedule {
                     Settings => status(Icon::Check, "Reopen Settings to finish"),
                     SettingsAndSignIn => {
                         status(Icon::Check, "Reopen Settings · Desktop at next sign-in")
@@ -167,11 +146,43 @@ impl Updates {
                     RestartFailed => {
                         status(Icon::Warning, "Dock restart failed. Ready at next sign-in.")
                     }
+                };
+                if self.can_check() {
+                    column![
+                        result,
+                        Button::new(
+                            "Check for updates",
+                            Message::Update(UpdateAction::Check)
+                        )
+                        .view()
+                    ]
+                    .align_x(Center)
+                    .into()
+                } else {
+                    result
                 }
             }
-        };
-        Some(panel)
+        }
     }
+}
+
+fn check_button(label: &'static str) -> Element<'static, Message> {
+    container(
+        Button::new(label, Message::Update(UpdateAction::Check))
+            .primary()
+            .width(ActionWidth::Fill)
+            .height(ActionHeight::Large)
+            .view(),
+    )
+    .width(216)
+    .into()
+}
+
+fn check_with_note(label: &'static str, note: &'static str) -> Element<'static, Message> {
+    column![check_button(label), theme::caption(note)]
+        .align_x(Center)
+        .spacing(12)
+        .into()
 }
 
 fn status(icon: Icon, label: &'static str) -> Element<'static, Message> {
@@ -236,21 +247,20 @@ fn issue_message(issue: UpdateIssue) -> &'static str {
 }
 
 #[test]
-fn about_keeps_a_working_update_action_after_checking() {
+fn only_a_confirmed_offer_changes_the_about_row() {
     let mut updates = Updates::Idle;
-    assert!(updates.action(UpdateAction::Check, false).is_some());
-    assert!(updates.sidebar(Page::About).1.is_none());
-    for result in [
-        Ok(UpdateOutcome::Current),
-        Ok(UpdateOutcome::Available {
-            schedule: UpdateSchedule::NextSignIn,
-        }),
-        Err(UpdateIssue::CheckFailed),
-    ] {
-        updates.receive(result);
-        let (label, action) = updates.sidebar(Page::About);
-        assert_ne!(label, "");
-        assert!(matches!(action, Some(Message::CheckUpdates)));
+    for result in [Ok(UpdateOutcome::Current), Err(UpdateIssue::CheckFailed)] {
         assert!(updates.action(UpdateAction::Check, false).is_some());
+        assert!(!updates.available());
+        updates.receive(result);
+        assert!(!updates.available());
     }
+    assert!(updates.action(UpdateAction::Check, false).is_some());
+    updates.receive(Ok(UpdateOutcome::Available {
+        schedule: UpdateSchedule::NextSignIn,
+    }));
+    assert!(updates.available());
+    assert!(updates.action(UpdateAction::Install, true).is_none());
+    assert!(updates.action(UpdateAction::Install, false).is_some());
+    assert!(!updates.available());
 }
