@@ -84,6 +84,8 @@ pub(super) fn input_thread(
     let thread_id = unsafe { GetCurrentThreadId() };
     shared.worker_thread.store(thread_id, Ordering::Release);
 
+    #[cfg(feature = "shortcut-lab")]
+    let (config, _tap_lease) = crate::desktop::host::shortcut_lab::configure(config);
     let hook = match install_hook() {
         Ok(hook) => hook,
         Err(error) => {

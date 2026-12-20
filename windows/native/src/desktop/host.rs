@@ -2,6 +2,8 @@
 mod background;
 mod controller;
 mod desktop_view;
+#[cfg(feature = "shortcut-lab")]
+pub mod shortcut_lab;
 mod view_process;
 pub use view_process::run_desktop_view;
 mod material;

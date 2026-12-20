@@ -69,18 +69,96 @@ calls _OnAltTab at 897a0. This is independent of the launcher subscription.
 A native activation callback alone would not supply Lotus switcher cycling,
 reverse, modifier release and cancellation semantics.
 
-## Discriminating test
+## Why the launcher stays
 
-In a disposable guest only, compare a stock Lotus session with a session
-that omits only the immersive launcher if its dependencies permit. Keep
-Snap and the multitasking service intact. With the Lotus Win-tap handler
-inactive, count SC_TASKLIST on the browser and code 7 on the taskman
-receiver separately for left/right Win taps, Ctrl+Esc, Win+S, Win+Left and
-Win+Shift+S. Track visible results and focus. Never log text. A viable
-replacement needs one action per tap, no false triggers for chords and
-working recovery when the dock is unavailable. Stop if desktop health
-regresses. Do not claim a native replacement based on successful service
-initialization. No guest comparison has been performed for this study.
+XamlLauncher publishes SID_ImmersiveLauncher
+`6f86e01c-c649-4d61-be23-f1322ddeca9d` at pcshell 493b9a. In the pinned
+twinui image these consumers check errors from that service lookup.
+
+| Consumer | Lookup | Consequence if missing |
+| --- | --- | --- |
+| CLayoutManager | d0465 | Returns the failing HRESULT at d0480 |
+| TransitionCoordinator | cd527 | Failure path through cd480 to cd494 |
+| CImmersiveHotkeyNotification | 221583 | Subscription fails through 2215fd |
+| BackTracker | 310b40 | Delayed initialization can fail |
+
+These are conditional dependencies. Static references cannot establish
+which objects are active on any particular desktop. Even so, excluding the
+launcher is a poor first experiment. WindowManagementEvents at 364acf
+matches COM identity during unregistration. XamlLauncher at 49541d-49547d
+releases subscriptions using its own tokens. Neither exposes a supported
+operation to reassign just the bare Windows key to Lotus.
+
+## A narrower interception point
+
+The operating system can already distinguish a registered tap from a chord
+before invoking a launcher delegate. On the inspected x64 build:
+
+* twinui b3dcc-b3e4f creates a message-only WindowManagementEvents window
+  with class procedure 48e30. The virtual procedure at 49080 handles 342
+  as a notification, returning zero. Adjacent 341 is a separate callout
+  that includes window arrangement. Leave it entirely alone.
+* win32kfull 2a04f5-2a0517 packs the virtual key in the upper word and
+  modifiers in the lower word. 2a0340 and 2a0408-2a0414 preserve that value
+  separately from the child registration ID. At 1641fc-1642ae the record
+  starts with target HWND, notification kind 13, registration ID, then
+  packed chord (four 64-bit fields). Extra flags follow at offset 20 hex.
+  The notification is sent as 342 with zero wParam and a record in lParam.
+* twinui bd4f5 passes a null HWND when registering. At 4944d-494f8
+  notification 13 uses the ID at offset 10 hex and flags at 20 hex for
+  dispatch. The proposed lab match is null target, kind 13, packed value
+  8. Ctrl+Esc (1b0002) should pass. Never assume an ID persists across
+  launches. The exact received target, delivery context and chord still
+  need guest observation.
+
+The existing dock uses the low-level input sequence to decide whether Win
+was tapped. It queues Search and sends an unused key (E8 down/up) to cancel
+Start. Two successful insertions only confirm admission to the input stream.
+During loss of readiness or a stale UI heartbeat the hook can deliberately
+pass input. Neither mechanism proves what caused a particular incident.
+
+## Disposable 26H2 comparison
+
+Normal builds exclude this experiment. Build both processes together with
+`cargo build --release --locked -p lotus-app --features shortcut-lab`.
+Use an isolated, offline LOTUSLAB guest as Tester with an ordinary
+`C:\LotusLab\guest-only` marker. Use the normal verified recurring desktop
+and a matching dock. Do not enable a different controller or change any
+component exclusions. Restore the same clean checkpoint between rows.
+
+1. Control with no mode file. Confirm normal Lotus Search and other shortcuts.
+2. Before sign-in write ASCII `observe` into `C:\LotusLab\shortcut-mode.txt`.
+   Require `observer ready` in the desktop and `legacy tap disabled` in the
+   dock. Check left/right Win separately. Look for `tap observed`,
+   `desktop task list`, or `taskman start` under `shell.shortcut_lab`.
+   All notifications continue to Windows. Stop if the direct path is absent,
+   ambiguous or duplicated. A negative observation is inconclusive if the
+   window, build, send context or record checks fail.
+3. Only after the observation matches, repeat with `route`. Require
+   `route ready`, `legacy tap disabled`, then exactly one `tap queued`
+   and one launcher result per tap. Verify visible opening, immediate
+   typing into Lotus, dismissal and a second tap. Inspect focus separately.
+   A queued command cannot prove the dock processed it or acquired focus.
+4. In both rows compare Ctrl+Esc, Win+S, Win+Left, Win+Shift+S, Win+D,
+   Win+E, Win+1, Alt+Tab and a held Win. Check the release of Win after
+   each chord for a spurious launcher, especially when the dock consumes
+   another key in its hook. Check a dock restart, missing dock and a
+   recovered dock. Stop on lost input, desktop replacement or duplicate UI.
+
+The feature checks the additional win32kfull image hash, requires a unique
+receiver in the desktop process and uses [SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
+only on its owner thread. It accepts only [sent or notified messages](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insendmessageex)
+and bounds the local copy to the header. These checks do not authenticate
+the sender. Only the fixed launcher toggle can be requested. The dock's
+opt-in lives with its worker. A missing ready dock or failed post passes
+the original notification onward. A successful post followed by dock loss
+can still lose a tap. A receiver replacement needs a fresh trial.
+No automatic deployment, synthetic input or background recorder is involved.
+
+The retained tests cover the packet copy and classification across 4,096
+key/modifier pairs. A disposable message-only window also verified a
+cross-thread SendNotifyMessage with a **test-defined message**, ISMEX_NOTIFY,
+header copy and opt-in teardown. No real Windows hotkey or UI was tested.
 
 The [ShellProc callback](https://learn.microsoft.com/en-us/windows/win32/winmsg/shellproc)
 and [shell hook window](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registershellhookwindow)

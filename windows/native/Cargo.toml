@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+shortcut-lab = []
+
 [dependencies]
 nickel-uwu = { path = "../../vendor/nickel-uwu" }
 atomic-write-file.workspace = true

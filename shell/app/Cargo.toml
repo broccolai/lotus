@@ -17,6 +17,9 @@ path = "src/main.rs"
 name = "lotus-shell"
 path = "src/supervisor/main.rs"
 
+[features]
+shortcut-lab = ["lotus-windows/shortcut-lab"]
+
 [dependencies]
 lotus-assets.workspace = true
 lotus-core.workspace = true
