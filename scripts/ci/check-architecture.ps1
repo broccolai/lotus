@@ -86,7 +86,7 @@ foreach ($package in $workspacePackages) {
             $violations.Add("$($package.name) uses an external wildcard requirement for $($dependency.name)")
         }
 
-        # Both executables embed the same icon via crates/windows-resource.rs.
+        # Both executables embed the same icon via windows/resource.rs.
         $isAppBuildResource = $package.name -in @('lotus-app', 'lotus-settings-window') -and
             $dependency.name -eq 'winresource' -and
             $dependency.kind -eq 'build'

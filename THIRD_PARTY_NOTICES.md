@@ -11,7 +11,7 @@ Licensed under the MIT License. Distributed builds include the complete license 
 
 ## Fluent UI System Icons
 
-The menu icons in `crates/lotus-windows/assets/fluent` are derived from Microsoft Fluent UI System Icons.
+The menu icons in `windows/native/assets/fluent` are derived from Microsoft Fluent UI System Icons.
 
 Copyright (c) Microsoft Corporation.
 

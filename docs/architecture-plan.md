@@ -9,6 +9,35 @@ below describe that revision. Recheck them against the current branch before
 editing. The order is a recommendation. Keep the numbers stable so a request
 like “go through part 3” stays meaningful.
 
+## Source layout after the nine passes
+
+The paths below follow the reorganized workspace. Cargo package names and
+executable names stay the same. For example, `cargo test -p lotus-search`
+uses [features/search](../features/search). The portable feature owns the
+query model, ranking, history, controller and scene. The shell owns the
+live window, user actions and delivery of worker results.
+
+- [Shell composition](../shell/app/src/main.rs) owns the live services.
+  [Startup](../shell/app/src/startup.rs) builds them in lifetime order.
+  [The supervisor](../shell/app/src/supervisor/main.rs) runs in a separate
+  process so its session survives a shell restart.
+- [Shared models](../shell/core/src/lib.rs) hold application identities,
+  launch entries, settings and input contracts shared across crates.
+  [Settings coordination](../shell/app/src/settings.rs) owns the IPC session
+  and persistence. [Settings UI](../features/settings/src/main.rs) owns the
+  editor and uses the [wire protocol](../shell/settings-protocol/src/lib.rs).
+- [Feature adapters](../shell/app/src/features) connect each feature to live
+  shell services. Status has an adapter for [observations and items](../shell/app/src/features/status/items.rs).
+  The dock and separate status zones both draw those items with the same scene.
+- [Presentation](../shell/app/src/presentation.rs) coordinates live frames,
+  surfaces and monitor replicas. [UI primitives](../presentation/ui/src/lib.rs)
+  remain portable. [Graphics](../windows/native/src/graphics/mod.rs) owns the
+  native device and composition targets.
+- [Windows adapters](../windows/native/src/lib.rs) group window procedures,
+  input capture, desktop integration, application discovery, COM and diagnostics.
+  Both shell binaries forbid unsafe Rust. Platform dependencies are checked by
+  [the CI matrix](../scripts/ci/check-architecture.ps1).
+
 ## How to work through a part
 
 **Selecting a part means investigating it, implementing the fixes in depth,
@@ -53,10 +82,10 @@ Keep dated notes under the relevant part so later sessions can resume from evide
 
 ## 1. Shell ownership
 
-Start with [application startup](../crates/lotus-app/src/app.rs),
-[ShellRuntime](../crates/lotus-app/src/app/modules.rs),
-[feature lifecycle](../crates/lotus-app/src/app/modules/lifecycle.rs) and the
-[supervisor](../crates/lotus-app/src/shell/supervisor.rs).
+Start with [application startup](../shell/app/src/startup.rs),
+[ShellRuntime](../shell/app/src/main.rs),
+[feature lifecycle](../shell/app/src/lifecycle.rs) and the
+[supervisor](../shell/app/src/supervisor/event_loop.rs).
 
 At the review revision, the dock owned the live settings while application
 services, desktop services and other features lived under a host called
@@ -84,12 +113,12 @@ available. Verify restart and supervisor loss on Windows.
 
 | Owner | Responsibility |
 | --- | --- |
-| [SessionProfile](../crates/lotus-core/src/session.rs) | Selects preview, rehearsal or sign-in preferences and enforces shell Search policy. |
-| [Session](../crates/lotus-app/src/app/session.rs) | Holds the inherited supervisor for the UI thread. Checks attachment, flyout support and readiness live. |
-| [ShellRuntime](../crates/lotus-app/src/app/modules.rs) | Owns applied preferences, persistence, application services, desktop services and feature lifecycles. |
-| [WindowTracker](../crates/lotus-windows/src/window_tracker.rs) and [ApplicationServices](../crates/lotus-app/src/app/applications.rs) | The tracker publishes windows and their revision. Application services resolve them against the catalog and publish shared assignments. |
-| [DockModel](../crates/lotus-dock/src/model.rs) | Owns projected items and a pending order while a save is in flight. |
-| [InputRuntime](../crates/lotus-app/src/app/modules/lifecycle/input.rs) and [presentation](../crates/lotus-app/src/app/modules/presentation.rs) | Input owns shortcut readiness. Features own their surfaces and report availability against the shared graphics device. |
+| [SessionProfile](../shell/core/src/session.rs) | Selects preview, rehearsal or sign-in preferences and enforces shell Search policy. |
+| [Session](../shell/app/src/session.rs) | Holds the inherited supervisor for the UI thread. Checks attachment, flyout support and readiness live. |
+| [ShellRuntime](../shell/app/src/main.rs) | Owns applied preferences, persistence, application services, desktop services and feature lifecycles. |
+| [WindowTracker](../windows/native/src/applications/window_tracker.rs) and [ApplicationServices](../shell/app/src/applications.rs) | The tracker publishes windows and their revision. Application services resolve them against the catalog and publish shared assignments. |
+| [DockModel](../features/dock/src/model.rs) | Owns projected items and a pending order while a save is in flight. |
+| [InputRuntime](../shell/app/src/input/worker.rs) and [presentation](../shell/app/src/presentation/surfaces.rs) | Input owns shortcut readiness. Features own their surfaces and report availability against the shared graphics device. |
 
 The shell publishes an immutable preferences snapshot after a successful write.
 The dock, Search and switcher take shared references when applying preferences.
@@ -102,8 +131,8 @@ verify the supervisor outside the UI session's lifetime.
 The old `SettingsImpact` and `DockSettingsChange` paths were removed with the
 dock's settings ownership. Part 2 takes over the remaining refresh work after Apply.
 
-**Verified on macOS.** Six tests passed across [session policy](../crates/lotus-core/src/session.rs)
-and [dock preferences](../crates/lotus-dock/tests/preferences.rs), including
+**Verified on macOS.** Six tests passed across [session policy](../shell/core/src/session.rs)
+and [dock preferences](../features/dock/tests/preferences.rs), including
 a new window arriving during reorder rollback. Formatting, diff checks and
 Windows-target workspace Clippy with warnings denied passed. Compared Cargo
 metadata with the CI dependency matrix for all 14 crates separately because
@@ -128,11 +157,11 @@ missing Microsoft runtime debug symbols (LNK4099).
 
 ## 2. Settings and persistence
 
-Follow [draft merging](../crates/lotus-app/src/app/modules/settings/draft.rs),
-[the write coordinator](../crates/lotus-app/src/app/settings_persistence.rs),
-[completion handling](../crates/lotus-app/src/app/runtime/settings_events.rs),
-[settings application](../crates/lotus-app/src/app/runtime/settings_commit.rs)
-and [the dock model](../crates/lotus-dock/src/model.rs).
+Follow [draft merging](../shell/app/src/settings/draft.rs),
+[the write coordinator](../shell/app/src/settings/persistence.rs),
+[completion handling](../shell/app/src/settings/events.rs),
+[settings application](../shell/app/src/settings/commit.rs)
+and [the dock model](../features/dock/src/model.rs).
 
 At the review revision, changing only the update channel reaches dock scene
 reconstruction, clears custom images and reloads the mascot. `SettingsImpact`
@@ -154,18 +183,18 @@ reach every affected surface. Verify that shell Search remains available.
 
 ### 20 December 2026 · Implementation on v2
 
-1. [Settings and setup drafts](../crates/lotus-settings-protocol/src/draft.rs)
+1. [Settings and setup drafts](../shell/settings-protocol/src/draft.rs)
    compare the fields exposed to the window with the latest preferences. An
    unchanged Apply skips the write unless there are pending app icon edits.
    The shell merges those edits, enforces Search policy and validates dock
    metrics on the normalized candidate. The wire format is unchanged.
-2. [PreparedSettings](../crates/lotus-core/src/settings/store.rs) owns the
+2. [PreparedSettings](../shell/core/src/settings/store.rs) owns the
    normalized value for Apply, onboarding, pinning and reordering. The UI
    accepts one write at a time. The worker writes that value atomically and
    returns it for publication. A failed reorder restores the last saved order
    against the latest tracked windows. A successful reset blocks further
    writes until restart, even if the first restart attempt fails.
-3. [SettingsChanges](../crates/lotus-core/src/settings/changes.rs) selects
+3. [SettingsChanges](../shell/core/src/settings/changes.rs) selects
    consumers for each commit. A channel change updates the preferences used
    by the next update check and pin operation without rebuilding a scene.
    Layout changes preserve mascot playback. Icon results must match the
@@ -202,9 +231,9 @@ Microsoft runtime debug symbols (LNK4099).
 
 ## 3. Runtime and event processing
 
-Start with the [message loop](../crates/lotus-app/src/app/runtime/message_loop.rs),
-[wake handlers](../crates/lotus-app/src/app/runtime/message_loop/wakes.rs)
-and [dock actions](../crates/lotus-app/src/app/runtime/dock_events.rs).
+Start with the [message loop](../shell/app/src/message_loop.rs),
+[wake handlers](../shell/app/src/message_loop/wakes.rs)
+and [dock actions](../shell/app/src/features/dock/events.rs).
 
 - Move visible-item lookup for numbered shortcuts into dock behavior. Preserve
   the exclusion of exiting items and the difference between keyboard activation
@@ -223,17 +252,17 @@ and frame diagnostics on Windows before and after.
 
 ### 20 December 2026 · Implementation on v2
 
-- [Dock interaction](../crates/lotus-app/src/app/dock/interaction.rs) resolves
+- [Dock interaction](../shell/app/src/features/dock/interaction.rs) resolves
   numbered shortcuts directly from scene order, skipping departures without
   constructing a layout. Shortcuts activate directly. A pointer release with
   an anchor can still open the picker for a group.
-- [Event draining](../crates/lotus-app/src/app/runtime/message_loop/events.rs)
+- [Event draining](../shell/app/src/message_loop/events.rs)
   reads the queues after dispatch. It keeps the four-round, 64-event and
   two-millisecond limits, checking time between batches. An interrupted round
   resumes with the next source. The loop checks for remaining work after
   presentation and coalesces continuation posts. Hardware input and timers
   retain priority at continuation boundaries.
-- [The message loop](../crates/lotus-app/src/app/runtime/message_loop.rs)
+- [The message loop](../shell/app/src/message_loop.rs)
   finishes tracker, input, heartbeat and recovery work through one presentation
   path. A pending animation tick survives other frame requests. The loop clears
   the request after a healthy pass. Recovery invalidates the monitor snapshot
@@ -269,9 +298,9 @@ Microsoft runtime debug symbols (LNK4099).
 
 ## 4. Windows boundaries
 
-Compare [system actions](../crates/lotus-app/src/app/system_actions.rs),
-[desktop services](../crates/lotus-app/src/app/modules/desktop.rs) and the
-[notification area](../crates/lotus-windows/src/desktop/notification_area/registry.rs).
+Compare [system actions](../shell/app/src/desktop/actions.rs),
+[desktop services](../shell/app/src/desktop.rs) and the
+[notification area](../windows/native/src/desktop/notification_area/registry.rs).
 
 - Move Windows executable paths, command arguments, URI schemes and native
   message interpretation behind operations named for their purpose. Keep
@@ -290,20 +319,20 @@ tray anchors at different DPIs and verify native failures reach the caller.
 ### 20 December 2026 · Implementation on v2
 
 - The Files shortcut and Search menu both select OpenFiles. The desktop
-  supervisor also uses the same [HomeFolder command](../crates/lotus-windows/src/desktop/command.rs).
+  supervisor also uses the same [HomeFolder command](../windows/native/src/desktop/command.rs).
   Windows owns executable paths, arguments, URI handlers, preview icon sources
   and the synchronous Explorer recovery sequence. Restart and shutdown now
   resolve shutdown.exe explicitly under System32.
-- [System actions](../crates/lotus-app/src/app/system_actions.rs) keep the
+- [System actions](../shell/app/src/desktop/actions.rs) keep the
   distinction between a Search command that needs confirmation and a power
   menu choice that already has it. The app chooses available flyouts and keeps
   the operation name through asynchronous failure reporting. Shared launch
   tickets retain Search attribution.
-- [Native messages](../crates/lotus-windows/src/platform/windows/interaction/message.rs)
+- [Native messages](../windows/native/src/window/interaction/message.rs)
   distinguish thread wakes from window messages. The timer, graphics scheduler
   and lifecycle observer check their own identities. The app schedules work
   and records timing.
-- The [tray grid](../crates/lotus-dock/src/popup/tray.rs) supplies one physical
+- The [tray grid](../features/dock/src/popup/tray.rs) supplies one physical
   icon rectangle for rendering and callback geometry. Tooltips use the full
   cell and refresh on DPI changes. Failed callback posts reach the app.
 - Removed the Windows adapter's switcher dependency. Core already owns cycle
@@ -329,9 +358,9 @@ using Cargo metadata. PowerShell and live Windows behavior remain unverified.
 
 ## 5. Dock and multiple monitors
 
-Compare [DockRuntime](../crates/lotus-app/src/app/dock.rs),
-[the primary dock](../crates/lotus-app/src/app/primary_dock.rs) and
-[monitor replicas](../crates/lotus-app/src/app/monitors/replica.rs).
+Compare [DockRuntime](../shell/app/src/features/dock.rs),
+[the primary dock](../shell/app/src/features/dock/primary.rs) and
+[monitor replicas](../shell/app/src/presentation/monitors/replica.rs).
 
 - Identify which data is shared, projected per display or local to a window.
   Keep DPI, hover, drag, visibility and animation independent where necessary.
@@ -348,26 +377,26 @@ placement and work-area restoration.
 
 ### 20 December 2026 · Implementation on v2
 
-- [DockRuntime](../crates/lotus-app/src/app/dock.rs) owns the application
+- [DockRuntime](../shell/app/src/features/dock.rs) owns the application
   order, pending reorder, tracked windows and shared artwork. Each
-  [replica](../crates/lotus-app/src/app/monitors/replica.rs) projects its
+  [replica](../shell/app/src/presentation/monitors/replica.rs) projects its
   scene directly from its own window and DPI. All displays reuse the artwork
   sampled for the primary dock (updated in Part 6). Status observations follow the destination window.
   Replacements are published together after successful creation.
-- [Dock input](../crates/lotus-app/src/app/dock/pointer.rs) resolves presses,
+- [Dock input](../shell/app/src/features/dock/pointer.rs) resolves presses,
   releases, drag moves and menus against the originating scene. Both kinds
   of dock anchor a group picker above the item, including during auto-hide.
   Each window supplies its native drag threshold. Search and standalone
   status strips remain on the primary display. Search temporarily reveals
   that dock. Each replica follows its own fullscreen and auto-hide state.
-- [Action dispatch](../crates/lotus-app/src/app/runtime/dock_events.rs)
+- [Action dispatch](../shell/app/src/features/dock/events.rs)
   checks the interaction revision before using an index. Source identity
   includes tracked window incarnations. A title change alone keeps a press.
   Display recovery invalidates input before draining events. Queue cleanup
   preserves resize, DPI, timer and render work. A failed reorder still
   projects the latest snapshot using the saved order.
 - Each window owns its presenter, hover, drag and surface. The
-  [shared frame path](../crates/lotus-app/src/app/surface_render.rs) builds
+  [shared frame path](../shell/app/src/presentation/render.rs) builds
   a presentation only when scheduled. A visible replica can drive the last
   departure tick while the primary is hidden. Appearance changes update
   native materials separately from ordinary content refreshes.
@@ -392,9 +421,9 @@ and a hidden primary with a visible replica. No permanent tests were added.
 
 ## 6. Application identity and resolution
 
-Start with [core identity](../crates/lotus-core/src/application.rs),
-[application services](../crates/lotus-app/src/app/applications.rs) and
-[the Windows resolver](../crates/lotus-windows/src/search_catalog/resolver.rs).
+Start with [core identity](../shell/core/src/application.rs),
+[application services](../shell/app/src/applications.rs) and
+[the Windows resolver](../windows/native/src/applications/catalog/resolver.rs).
 
 - Trace native evidence through matching, grouping, pinning, launch targets,
   Search, Alt+Tab and icon selection. Distinguish a window instance, a running
@@ -411,7 +440,7 @@ distinct after a catalog refresh.
 
 ### 20 December 2026 · Implementation on v2
 
-- [The core catalog](../crates/lotus-core/src/application/catalog.rs) owns
+- [The core catalog](../shell/core/src/application/catalog.rs) owns
   matching and pin bindings. Windows discovers shortcuts, decodes native
   command lines and caches observations by window incarnation and catalog
   generation. Search uses the snapshot published with the dock's pins.
@@ -448,10 +477,10 @@ compilation passed. No permanent tests were added.
 
 ## 7. Presentation and graphics recovery
 
-Read [frame scheduling](../crates/lotus-ui/src/frame.rs),
-[feature presentation](../crates/lotus-app/src/app/modules/presentation.rs),
-[graphics recovery](../crates/lotus-app/src/app/runtime/message_loop/graphics_recovery.rs)
-and [the dock presenter](../crates/lotus-dock/src/scene/presentation.rs).
+Read [frame scheduling](../presentation/ui/src/frame.rs),
+[feature presentation](../shell/app/src/presentation/surfaces.rs),
+[graphics recovery](../shell/app/src/message_loop/graphics_recovery.rs)
+and [the dock presenter](../features/dock/src/scene/presentation.rs).
 
 - Trace creation, resize, invalidation, animation, hiding, device loss and
   recreation for every surface. Build on `FramePass` and `ScheduledSurface`
@@ -469,7 +498,7 @@ renders and idle frame activity on Windows.
 
 ### 20 December 2026 · Implementation on v2
 
-- [Device recovery](../crates/lotus-windows/src/graphics/device.rs) publishes
+- [Device recovery](../windows/native/src/graphics/device.rs) publishes
   a new generation after the required surfaces bind successfully. Every live
   target releases its previous composition binding before recreation, even
   when a sibling or the device poll detected loss. The latest pending size
@@ -511,9 +540,9 @@ builds and workspace test compilation passed. No permanent tests were added.
 
 ## 8. Search and switcher
 
-Compare [LauncherModel](../crates/lotus-core/src/launcher_model.rs),
-[SearchController](../crates/lotus-search/src/controller.rs) and
-[switcher behavior](../crates/lotus-app/src/app/switcher.rs).
+Compare [LauncherModel](../features/search/src/model.rs),
+[SearchController](../features/search/src/controller.rs) and
+[switcher behavior](../shell/app/src/features/switcher.rs).
 
 - Consolidate duplicated selection movement, scrolling and visible-index
   conversion for application and command results. Keep query editing, ranking
@@ -529,11 +558,11 @@ target is activated and cancelled shortcuts leave no stranded UI.
 
 ### 20 December 2026 · Implementation on v2
 
-- [ResultList](../crates/lotus-core/src/launcher_model/results.rs) owns
+- [ResultList](../features/search/src/model/results.rs) owns
   bounded movement, scrolling and visible indices for apps and commands.
   Growing the result limit fills available rows. Zero capacity exposes no
   submission and keeps the selection for when space returns.
-- [SearchController](../crates/lotus-search/src/controller.rs) produces one
+- [SearchController](../features/search/src/controller.rs) produces one
   submission for the active mode. A refresh follows the selected invocation
   including arguments. If it disappears, Enter waits for explicit selection.
   A late launch completion updates usage for the next ranking without moving
@@ -571,8 +600,8 @@ No permanent tests were added.
 
 ## 9. General cleanup and diagnostics
 
-Review [module flags](../crates/lotus-core/src/module.rs),
-[message timing](../crates/lotus-app/src/app/runtime/message_loop/timing.rs)
+Review [module flags](../shell/core/src/settings/modules.rs),
+[message timing](../shell/app/src/message_loop/timing.rs)
 and the remaining abstractions after the ownership changes.
 
 - Check unused module flags, single-purpose forwarding layers, redundant
@@ -604,11 +633,11 @@ detail cannot introduce a second header in newly written logs. Exports still
 read old log tails, so treat the local logs as private, trusted input.
 
 **Feature trace.** The native input worker delivers a pending Search shortcut.
-[Input handling](../crates/lotus-app/src/app/modules/input.rs) opens the launcher
+[Input handling](../shell/app/src/input.rs) opens the launcher
 before claiming it and hides it if the sequence expired. The search controller
-produces a submission. [Launcher routing](../crates/lotus-app/src/app/modules/launcher.rs)
+produces a submission. [Launcher routing](../shell/app/src/features/search/actions.rs)
 separates commands, calculations and application launches.
-[Shell launch](../crates/lotus-app/src/app/shell_launch.rs) retains the entry
+[Shell launch](../shell/app/src/applications/launch.rs) retains the entry
 against a native ticket. Admission failures can use the owned name directly.
 The heartbeat consumes completions and credits usage only on success.
 

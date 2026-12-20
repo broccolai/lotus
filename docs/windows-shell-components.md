@@ -6,7 +6,7 @@ by the desktop browser, taskbar and sign-in coordinator.
 
 ## Standalone modes
 
-At `769bc91` (19 December 2026), [Session::begin and first_frame](../crates/lotus-app/src/shell/session.rs)
+At `769bc91` (19 December 2026), [Session::begin and first_frame](../shell/app/src/supervisor/session.rs)
 distinguish these paths. Check the supervisor's `shell.mode` diagnostic for
 the initial choice and subsequent recovery records for changes. A permission
 file describes a future sign-in. The historical **Live**, **Failed** and
@@ -15,11 +15,11 @@ file describes a future sign-in. The historical **Live**, **Failed** and
 | Selected path | Desktop and services |
 | --- | --- |
 | Ordinary standalone, native services off | Lotus wallpaper and optional material helper when policy is missing and the dock is unblocked. One-use shell permission also takes this path. |
-| Daily sign-in with a one-use native request | Wallpaper first. After the responsive dock frame the supervisor starts the [limited controller](../crates/lotus-windows/src/desktop/host/native_trial/selection.rs) with seven entries, including broker host 21. |
-| Recurring native sign-in | The [desktop child](../crates/lotus-windows/src/desktop/host/view_process.rs) gets first claim on the Shell32 browser and hosts the embedded controller. If the view is unavailable at startup, the supervisor tries a [local embedded controller](../crates/lotus-windows/src/desktop/host/controller.rs). A working local controller alone does not establish an icon view. |
+| Daily sign-in with a one-use native request | Wallpaper first. After the responsive dock frame the supervisor starts the [limited controller](../windows/native/src/desktop/host/native_trial/selection.rs) with seven entries, including broker host 21. |
+| Recurring native sign-in | The [desktop child](../windows/native/src/desktop/host/view_process.rs) gets first claim on the Shell32 browser and hosts the embedded controller. If the view is unavailable at startup, the supervisor tries a [local embedded controller](../windows/native/src/desktop/host/controller.rs). A working local controller alone does not establish an icon view. |
 | Rehearsal | No sign-in batch or automatic material helper. Separate diagnostic selections establish only what that experiment exercised. |
 
-The [external check](../crates/lotus-windows/src/desktop/host/native_trial.rs)
+The [external check](../windows/native/src/desktop/host/native_trial.rs)
 compares provider monitors with Win32 and checks capture items. It cannot
 prove usable input, Snap or paste. See [Application Manager](application-manager-startup.md)
 and [native Snap](native-snap.md) for embedded behavior. Windows handles
@@ -78,7 +78,7 @@ On this build the renderer lives behind shell32's CDesktopBrowser and CDesktopWa
 
 The integrated Rust run on 18 December used the updated dock, a separate debug desktop helper and the existing guest supervisor. The monitor property came from the dock. With the Lotus wallpaper hidden, samples on opposite sides of the desktop matched the coral and midnight-blue bitmap. A drag selected multiple items. A right-click showed the classic menu and an outside click dismissed it. Dragging Apple.txt onto Basket showed a move cue, removed the desktop icon and created Basket\Apple.txt. The original supervisor and dock remained present, with no Explorer process at either checkpoint.
 
-The retired debug probe used a separate STA process with a disposable guest and a matching Shell32 build. The [supervised browser](../crates/lotus-windows/src/desktop/host/desktop_view.rs) now owns the desktop site on the recurring browser path.
+The retired debug probe used a separate STA process with a disposable guest and a matching Shell32 build. The [supervised browser](../windows/native/src/desktop/host/desktop_view.rs) now owns the desktop site on the recurring browser path.
 
 Explorer's startup table on this build places `_StartDesktopApiSurface` before
 `_StartImmersiveShellAndTaskbar`, followed by `_StartWaitForDesktopVisuals`.
@@ -92,7 +92,7 @@ Windows' hands rather than storing another copy of the user's icon positions.
 
 Three details mattered in the guest.
 
-1. CDesktopBrowser::PaintWallpaper reads TaskbarMonitor from the tray window. The [Lotus receiver](../crates/lotus-windows/src/desktop/notification_area.rs) publishes the monitor of the actual dock. Without that property even selection repaints were black.
+1. CDesktopBrowser::PaintWallpaper reads TaskbarMonitor from the tray window. The [Lotus receiver](../windows/native/src/desktop/notification_area.rs) publishes the monitor of the actual dock. Without that property even selection repaints were black.
 2. IDesktopWallpaper::GetWallpaper reaches CDesktopWallpaper::_EnsureImagesInitialized. A control with repeated repaints alone remained black. A read followed by a repaint drew the two expected colours with the Lotus wallpaper window hidden. No wallpaper write was necessary to initialize the renderer.
 3. The icon list must repaint after the read. An earlier repaint of the outer window alone left most of the background black. A selection gesture could then expose the image only in the newly invalidated area.
 
@@ -170,7 +170,7 @@ under it exactly. Application Manager ran throughout both comparisons.
 The combined guest revealed two independent failures. With the Windows
 desktop active, GetShellWindow returns Progman. The [controller](../vendor/nickel-uwu/src/host.rs)
 processes view events on a different window. It now publishes that window on
-the shell while the service is available. The [dock](../crates/lotus-windows/src/desktop/host.rs)
+the shell while the service is available. The [dock](../windows/native/src/desktop/host.rs)
 checks that both windows belong to its supervisor on every send. Update the
 dock and supervisor together.
 
@@ -529,7 +529,7 @@ Only **Live** and **Private** describe active trial objects. The conditional pai
 ## Evidence and refresh procedure
 
 - [Standalone sign-in and experiments](standalone-shell.md) records the earlier default failure, separate inactive-desktop probes, wallpaper, tray, acrylic and interactive checks. The successful limited sign-in above supersedes its pending real-session check. Inspect local `Lotus/logs/lotus.log` by timestamp, process and context (`shell.native_trial`, `shell.material`, `shell.snap_probe`). Match the external capture check to the same sign-in. Keep personal logs out of source control.
-- [Supervisor](../crates/lotus-app/src/shell/supervisor.rs), [helper lifecycle](../crates/lotus-app/src/shell/material.rs), [material components](../crates/lotus-windows/src/desktop/host/material/components.rs), [private registry](../crates/lotus-windows/src/desktop/host/material/services.rs), [trial controller](../crates/lotus-windows/src/desktop/host/native_trial.rs), [selection](../crates/lotus-windows/src/desktop/host/native_trial/selection.rs), [monitor adapter](../crates/lotus-windows/src/desktop/host/native_trial/monitors.rs), [registration and hash checks](../crates/lotus-windows/src/desktop/host/verified.rs), [capture launch](../crates/lotus-windows/src/activation.rs) and the former Lotus placement module in `archive/standalone-custom-tiler` establish ownership. Source baseline `2a3677e`.
+- [Supervisor](../shell/app/src/supervisor/event_loop.rs), [helper lifecycle](../shell/app/src/supervisor/material.rs), [material components](../windows/native/src/desktop/host/material/components.rs), [private registry](../windows/native/src/desktop/host/material/services.rs), [trial controller](../windows/native/src/desktop/host/native_trial.rs), [selection](../windows/native/src/desktop/host/native_trial/selection.rs), [monitor adapter](../windows/native/src/desktop/host/native_trial/monitors.rs), [registration and hash checks](../windows/native/src/desktop/host/verified.rs), [capture launch](../windows/native/src/applications/activation.rs) and the former Lotus placement module in `archive/standalone-custom-tiler` establish ownership. Source baseline `2a3677e`.
 - All three installed System32 binaries reported **10.0.26100.8875**. Their SHA-256 values matched the source guards. The OS build number alone is insufficient.
 
 | Binary | SHA-256 |

@@ -10,12 +10,12 @@ review on 19 December 2026. No new session was run.
 
 ## What starts today
 
-1. [Session::begin](../crates/lotus-app/src/shell/session.rs) distinguishes recurring
+1. [Session::begin](../shell/app/src/supervisor/session.rs) distinguishes recurring
    native sign-in from wallpaper mode and the one-use trial. Normally the
-   [Shell32 desktop child](../crates/lotus-windows/src/desktop/host/desktop_view.rs)
-   starts the [controller](../crates/lotus-windows/src/desktop/host/controller.rs)
+   [Shell32 desktop child](../windows/native/src/desktop/host/desktop_view.rs)
+   starts the [controller](../windows/native/src/desktop/host/controller.rs)
    on a dedicated STA while the browser pumps messages. The
-   [supervisor](../crates/lotus-windows/src/desktop/host/view_process.rs) allows 45
+   [supervisor](../windows/native/src/desktop/host/view_process.rs) allows 45
    seconds for readiness. If the child cannot establish ownership, the supervisor
    can host the same embedded stack locally with a 40-second startup wait.
    Moving between these owners does not remove the dependency.
@@ -32,13 +32,13 @@ review on 19 December 2026. No new session was run.
    exclusion for touch keyboard UI, restored in `0bebae2` after the
    [unfiltered experiment](windows-shell-components.md#input-panel-investigation-19-december).
    That exclusion and the IAM adaptation are separate. Neither the old
-   [trial list](../crates/lotus-windows/src/desktop/host/native_trial/selection.rs)
+   [trial list](../windows/native/src/desktop/host/native_trial/selection.rs)
    nor the static catalogue enumerates what actually started at sign-in.
-4. The [dock](../crates/lotus-windows/src/desktop/notification_area.rs)
-   [forwards window events](../crates/lotus-windows/src/desktop/host.rs) to
+4. The [dock](../windows/native/src/desktop/notification_area.rs)
+   [forwards window events](../windows/native/src/desktop/host.rs) to
    the controller receiver in the shell owner's process. The host can signal
    readiness even when its lifecycle route is unavailable. The subsequent
-   [external check](../crates/lotus-windows/src/desktop/host/native_trial.rs)
+   [external check](../windows/native/src/desktop/host/native_trial.rs)
    compares monitor counts and validates capture item sizes. Neither signal
    establishes working views, event delivery or Snap.
 
@@ -53,8 +53,8 @@ failure. Omitting IAM instead leaves consumers without its services.
 | --- | --- | --- |
 | Windows edge Snap and Assist | **Required on the known path.** [Snap 44 uses 6](native-snap-tree.md). In the limited probe, 6 failed its IAM lookup even when 44 completed initialization. Classic Window Manager and immersive notifications also come from 4. Window Management Events (10) uses views for dispatch and Multitasking View (80) uses them for Assist. | The first drag event can carry an HWND. That does not supply live candidates or the Assist scheduler. No independent end-to-end route was demonstrated. |
 | Settings and hosted app windows | **Conditional view consumer.** [AutoPresent](../vendor/nickel-uwu/src/auto_present.rs) queries the Windows view collection by app identity to uncloak an unambiguous hidden frame or client. The explicit IAM frame-pool probe in the host is diagnostic. [Disabling the presenter](windows-shell-components.md#window-events-and-hosted-apps-18-december) left a splash screen. | The presenter comparison did not isolate slot 4. A process start or successful URI launch cannot prove visible, interactive content or restore. |
-| Dock, Lotus switcher, search and startup dispatch | [Lotus ApplicationView](../crates/lotus-app/src/app/applications.rs) is a local model over [tracked windows](../crates/lotus-windows/src/window_tracker/enumeration.rs). These operations have no identified direct IAM requirement. | A launched app can still need presentation. The tracker cannot supply the Windows view contract. |
-| Volume and network | [Routing](../crates/lotus-app/src/app/modules/desktop.rs) uses shell ownership. [Quick Settings opened](windows-shell-components.md#embedded-desktop-checks) with the full host. | The shell HWND says nothing about IAM availability. Panel dependence is unknown. Notification banners and input panels remain unproven. |
+| Dock, Lotus switcher, search and startup dispatch | [Lotus ApplicationView](../shell/app/src/applications.rs) is a local model over [tracked windows](../windows/native/src/applications/window_tracker/enumeration.rs). These operations have no identified direct IAM requirement. | A launched app can still need presentation. The tracker cannot supply the Windows view contract. |
+| Volume and network | [Routing](../shell/app/src/desktop.rs) uses shell ownership. [Quick Settings opened](windows-shell-components.md#embedded-desktop-checks) with the full host. | The shell HWND says nothing about IAM availability. Panel dependence is unknown. Notification banners and input panels remain unproven. |
 | Desktop icons and native wallpaper | [Shell32 worked without the controller](windows-shell-components.md#desktop-view-and-wallpaper) in the guest when the browser received shell messages. | Preserve browser dispatch independently of controller ownership. |
 | Snipping, image paste, acrylic, Lotus wallpaper and tray callbacks | Earlier configurations supported these without IAM. [Delayed image delivery](native-clipboard.md) has its own broker. | Keep the broker and tray event path when comparing hosts. Clipboard history is a separate workflow. |
 
@@ -75,7 +75,7 @@ for the separate guest checks.
 
 ## Historical direct-start diagnosis, 16 December
 
-**The advice to omit slot 4 applied to the unmodified direct-start trial.** The recurring host changes the window request before Windows evaluates it. On the inspected Windows 11 Pro 25H2 build (26200.8875), Microsoft's Immersive Application Manager creates a window in Z-order band 12. Windows denies that request for an ordinary Lotus process, including one that owns the desktop shell window. The failing API on this path is `USER32!CreateWindowInBand`. Changing the order of the [trial components](../crates/lotus-windows/src/desktop/host/native_trial/selection.rs), waiting for monitors or moving to the input desktop cannot supply the required process identity.
+**The advice to omit slot 4 applied to the unmodified direct-start trial.** The recurring host changes the window request before Windows evaluates it. On the inspected Windows 11 Pro 25H2 build (26200.8875), Microsoft's Immersive Application Manager creates a window in Z-order band 12. Windows denies that request for an ordinary Lotus process, including one that owns the desktop shell window. The failing API on this path is `USER32!CreateWindowInBand`. Changing the order of the [trial components](../windows/native/src/desktop/host/native_trial/selection.rs), waiting for monitors or moving to the input desktop cannot supply the required process identity.
 
 This is a **static diagnosis** of the installed code and the reported `appmanager.cpp:4999`, `0x80070005` record. The record was shared and undated. There is no matching stack or timestamp tying it to the [earlier sign-in failure](standalone-shell.md#earlier-controller-trials). The disposable probe's exit code alone cannot identify a component. No failing class was retried.
 

@@ -126,39 +126,39 @@ did or did not service those entries on the daily installation.
 
 ## Lotus sign-in ownership and readiness
 
-1. [Launcher](../../crates/lotus-app/src/shell/main.rs#L69) and
-   [policy check](../../crates/lotus-windows/src/desktop/host.rs#L365) use
+1. [Launcher](../../shell/app/src/supervisor/main.rs#L70) and
+   [policy check](../../windows/native/src/desktop/host.rs#L365) use
    HKCU `Software\Microsoft\Windows\CurrentVersion\Policies\System\Shell`
    naming the canonical supervisor executable. The launcher serializes ownership,
    takes the profile grant and falls back to Explorer on missing permission.
    Rehearsal has no startup session. An ordinary Run value cannot replace this
-   path. [Dock startup](../../crates/lotus-app/src/app/startup.rs#L27) rejects
+   path. [Dock startup](../../shell/app/src/startup/profile.rs#L27) rejects
    unsupervised standard/development use or exits when a supervisor exists.
    [Setup](../../installer/lotus.iss#L150) removes only a matching bare legacy
    Lotus path, quoted or unquoted. A value with extra arguments can survive.
    Inventory stale entries before suggesting cleanup. No such entry was observed
    or removed in this review.
-2. [Session creation](../../crates/lotus-app/src/shell/session.rs#L46) gives the
+2. [Session creation](../../shell/app/src/supervisor/session.rs#L46) gives the
    recurring Windows desktop first claim, with local controller fallback.
    Ordinary and trial modes start on wallpaper. The supervisor then starts
-   the dock. [Taskbar publication](../../crates/lotus-windows/src/desktop/notification_area/readiness.rs#L30)
+   the dock. [Taskbar publication](../../windows/native/src/desktop/notification_area/readiness.rs#L30)
    follows real button layout. Publication can retry, the broadcast is once per
    receiver and the named event is scoped to supervised sign-in. None is an
    acknowledgment from an app. There is no reason to add a second broadcast
    or wait on this event from the startup worker.
-3. [Initial flush](../../crates/lotus-app/src/app.rs#L318) records cold-boot
-   time before [message-loop publication](../../crates/lotus-app/src/app/runtime/message_loop.rs#L200).
+3. [Initial flush](../../shell/app/src/startup.rs#L196) records cold-boot
+   time before [message-loop publication](../../shell/app/src/message_loop.rs#L182).
    Standalone publication requires a ready, clean dock. The [window property
-   and posted hint](../../crates/lotus-windows/src/desktop/host.rs#L446) wake
-   the supervisor. [Dock validation](../../crates/lotus-app/src/shell/dock.rs#L97)
+   and posted hint](../../windows/native/src/desktop/host.rs#L446) wake
+   the supervisor. [Dock validation](../../shell/app/src/supervisor/dock.rs#L97)
    checks the starting child, competition, marker and a WM_NULL response with
-   a 150 ms timeout. The [periodic path](../../crates/lotus-app/src/shell/supervisor.rs#L131)
+   a 150 ms timeout. The [periodic path](../../shell/app/src/supervisor/event_loop.rs#L131)
    still works if the hint is lost. Subsequent property confirmation can retry.
-4. [First-frame handler](../../crates/lotus-app/src/shell/session.rs#L103)
+4. [First-frame handler](../../shell/app/src/supervisor/session.rs#L103)
    consumes its once flag, restores the daily grant, attempts the delegated
    switch, optionally begins the one-sign-in controller trial, then spawns
    startup. A failed grant restore propagates before dispatch. The trial can
-   add latency here. [Switch code](../../crates/lotus-windows/src/desktop/host.rs#L388)
+   add latency here. [Switch code](../../windows/native/src/desktop/host.rs#L388)
    checks exact HKLM Winlogon `ShellPrograms\<supervisor path>` DWORD
    `HandlesShellDesktopSwitchEvent=1`, policy and ownership. It only opens
    the existing event. Ordinary Userinit release remains possible. A skipped
@@ -168,7 +168,7 @@ did or did not service those entries on the daily installation.
 
 ## Omissions, duplicates and stalls
 
-* [Classic selection](../../crates/lotus-windows/src/desktop/host/startup/classic.rs#L51)
+* [Classic selection](../../windows/native/src/desktop/host/startup/classic.rs#L51)
   collects machine native, machine 32-bit, user native, user folder, common
   folder. It skips Run value name Lotus, rejects ambiguous or missing EXEs,
   and limits folder extensions. It reads user approval first, then machine
@@ -178,23 +178,23 @@ did or did not service those entries on the daily installation.
   be folder metadata. Counts alone cannot identify a missed app.
 * Classic deduplication uses normalized path plus exact arguments. A link and
   its target, two link paths, or differently spelled arguments can survive.
-  [Activation](../../crates/lotus-windows/src/activation.rs#L316) opens links
+  [Activation](../../windows/native/src/applications/activation.rs#L318) opens links
   literally to preserve their options. Compare identity, arguments, working
   directory and show state before suppressing any pair. Never merge by basename.
-* [Batch](../../crates/lotus-windows/src/desktop/host/startup.rs#L34) does
-  synchronous discovery on a background thread before [the volatile claim](../../crates/lotus-windows/src/desktop/host/startup/logon.rs#L50).
+* [Batch](../../windows/native/src/desktop/host/startup.rs#L34) does
+  synchronous discovery on a background thread before [the volatile claim](../../windows/native/src/desktop/host/startup/logon.rs#L50).
   Slow redirected folders or file probes can delay every source, including
   packages. A replacement can retry before claim. After claim, a crash, a
   failed worker spawn inside the batch or a temporary source failure can leave
   work undone for this authentication LUID. A claim error permits another
   supervisor to repeat work. Dock restart alone retains the session guard.
   Do not clear a claimed batch on partial failure or write Explorer's markers.
-* [Return to Windows](../../crates/lotus-app/src/shell/main.rs#L119) can
+* [Return to Windows](../../shell/app/src/supervisor/main.rs#L120) can
   start Explorer in the same logon. Its two checks have no demonstrated
   knowledge of `Software\Lotus.SignIn\<LUID>`. A competing-desktop check
   stops later submissions but cannot recall accepted ones. Test this boundary
   first with a multi-instance fixture. A single-instance app can hide replays.
-* [Packaged startup](../../crates/lotus-windows/src/desktop/host/startup/packaged.rs#L23)
+* [Packaged startup](../../windows/native/src/desktop/host/startup/packaged.rs#L23)
   verifies two class registrations and pins Windows.ApplicationModel.dll.
   The installed System32 file hash matches the source
   (`ACE091B12EE2D36514EA89E2D03E15B449FB987FDAE159902A149C83117C8A9E`).
@@ -236,7 +236,7 @@ On 19 Dec dock PID 10328 logged 361 ms total at 10:53:57.427 (6017–6018),
 including 208 ms graphics/window, 91 ms integration/placement and 32 ms frame.
 The 618 ms until classic selection includes unmeasured handoff and discovery.
 Wallpaper logged three decoded frames 3 ms before selection. Its [worker and
-poll](../../crates/lotus-windows/src/desktop/host/background/wallpaper.rs#L43)
+poll](../../windows/native/src/desktop/host/background/wallpaper.rs#L43)
 are asynchronous. Proximity does not prove blocking. The material probe's
 dock-ready sample at 10:53:59.038 came after classic completion and cannot
 serve as the launch gate timestamp. Two samples establish no trend.

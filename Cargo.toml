@@ -1,19 +1,19 @@
 [workspace]
 members = [
-    "crates/lotus-assets",
-    "crates/lotus-core",
-    "crates/lotus-dock",
-    "crates/lotus-media",
-    "crates/lotus-photo",
-    "crates/lotus-search",
-    "crates/lotus-settings-protocol",
-    "crates/lotus-settings-window",
-    "crates/lotus-switcher",
-    "crates/lotus-update",
-    "crates/lotus-app",
-    "crates/lotus-ui",
-    "crates/lotus-window-material",
-    "crates/lotus-windows",
+    "features/dock",
+    "features/media",
+    "features/search",
+    "features/settings",
+    "features/switcher",
+    "presentation/assets",
+    "presentation/ui",
+    "shell/app",
+    "shell/core",
+    "shell/settings-protocol",
+    "shell/update",
+    "tools/photo",
+    "windows/material",
+    "windows/native",
 ]
 exclude = ["vendor/lotus-framework", "vendor/nickel-uwu"]
 resolver = "3"
@@ -35,21 +35,21 @@ euclid = "0.22.14"
 image = { version = "0.25.8", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 gif = "0.14.2"
 jpeg-decoder = { version = "0.3.2", default-features = false }
-lotus-assets = { path = "crates/lotus-assets" }
-lotus-core = { path = "crates/lotus-core" }
-lotus-dock = { path = "crates/lotus-dock" }
+lotus-assets = { path = "presentation/assets" }
+lotus-core = { path = "shell/core" }
+lotus-dock = { path = "features/dock" }
 lotus-framework-core = { path = "vendor/lotus-framework/crates/core", version = "0.1.0" }
 lotus-framework-storage = { path = "vendor/lotus-framework/crates/storage", version = "0.1.0" }
 lotus-framework-ui = { path = "vendor/lotus-framework/crates/ui", version = "0.1.0" }
 lotus-framework-update = { path = "vendor/lotus-framework/crates/update", version = "0.1.0" }
-lotus-media = { path = "crates/lotus-media" }
-lotus-search = { path = "crates/lotus-search" }
-lotus-settings-protocol = { path = "crates/lotus-settings-protocol" }
-lotus-switcher = { path = "crates/lotus-switcher" }
-lotus-ui = { path = "crates/lotus-ui" }
-lotus-update = { path = "crates/lotus-update" }
-lotus-window-material = { path = "crates/lotus-window-material" }
-lotus-windows = { path = "crates/lotus-windows" }
+lotus-media = { path = "features/media" }
+lotus-search = { path = "features/search" }
+lotus-settings-protocol = { path = "shell/settings-protocol" }
+lotus-switcher = { path = "features/switcher" }
+lotus-ui = { path = "presentation/ui" }
+lotus-update = { path = "shell/update" }
+lotus-window-material = { path = "windows/material" }
+lotus-windows = { path = "windows/native" }
 fasteval = { version = "0.2.4", default-features = false }
 resvg = { version = "0.48.1", default-features = false }
 roxmltree = "0.21.1"

@@ -1390,7 +1390,6 @@ dependencies = [
 name = "lotus-core"
 version = "2.0.0-pre.3"
 dependencies = [
- "atomic-write-file",
  "lotus-framework-core",
  "lotus-framework-storage",
  "serde",
@@ -1471,9 +1470,12 @@ dependencies = [
 name = "lotus-search"
 version = "2.0.0-pre.3"
 dependencies = [
+ "atomic-write-file",
  "fasteval",
  "lotus-core",
  "lotus-ui",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

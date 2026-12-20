@@ -14,7 +14,7 @@ Select the stable per-user launcher with Windows custom shell policy, then run t
 
 ## Native shell services
 
-The [sign-in session](../crates/lotus-app/src/shell/session.rs) keeps desktop ownership separate from native service permission. Ordinary recurring sign-in tries the Shell32 desktop without the immersive controller. A one-use ordinary trial and recovery after interrupted native startup use the minimal wallpaper window.
+The [sign-in session](../shell/app/src/supervisor/session.rs) keeps desktop ownership separate from native service permission. Ordinary recurring sign-in tries the Shell32 desktop without the immersive controller. A one-use ordinary trial and recovery after interrupted native startup use the minimal wallpaper window.
 
 | Selection | Startup | Earlier observations |
 | --- | --- | --- |

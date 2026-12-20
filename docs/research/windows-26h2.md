@@ -17,11 +17,11 @@ embedded signatures. Public symbols matched the image CodeView GUID and DBI age.
   retains it, _OnCreate requests a tray HWND and supplies a desktop HWND,
   _SubtractBottommostTray reads state, _WndProcBS calls the variable setter,
   and destruction releases the reference. These match the four callbacks in
-  [desktop_view.rs](../../crates/lotus-windows/src/desktop/host/desktop_view.rs).
+  [desktop_view.rs](../../windows/native/src/desktop/host/desktop_view.rs).
   The loop accepts the returned browser and calls its message loop and Release.
   Keep the supervisor, desktop ownership checks and child failure recovery.
 - Windows.ApplicationModel, PDB key `CAED2B687BFCC2EF82E93592C44FE35F1`.
-  All six interface IDs from [abi.rs](../../crates/lotus-windows/src/desktop/host/startup/packaged/abi.rs)
+  All six interface IDs from [abi.rs](../../windows/native/src/desktop/host/startup/packaged/abi.rs)
   occur in the target image. The new statics table at RVA 99338 has enabled
   enumeration at slot 7, the internal server at 964f8 returns identity, state
   and task ID at slots 11, 16 and 18, and the activator at 9ce08 has Activate

@@ -22,7 +22,7 @@ applying guest results to a particular sign-in.
    after animations settle. Trace a repeatable loss to its owner before
    adding any foreground override.
 2. **Keep the desktop usable when displays change.** The
-   [browser site](../crates/lotus-windows/src/desktop/host/desktop_view.rs)
+   [browser site](../windows/native/src/desktop/host/desktop_view.rs)
    survived dock replacement on one monitor. Compare primary-display changes
    and unplug/reconnect at mixed scale. Check the site's monitor against the
    replacement dock, repaint a selection, maximize a window and open a popup.
@@ -30,8 +30,8 @@ applying guest results to a particular sign-in.
    Check icon positions again after clean sign-in.
 3. **Add Minimize All if Windows leaves Win+M unhandled.** The
    [guest check](windows-shell-components.md#embedded-desktop-checks) left
-   the fixtures visible. Lotus routes [Win+D](../crates/lotus-windows/src/desktop/shortcuts.rs)
-   to a [toggle](../crates/lotus-app/src/app/modules/desktop.rs). Compare
+   the fixtures visible. Lotus routes [Win+D](../windows/native/src/desktop/shortcuts.rs)
+   to a [toggle](../shell/app/src/desktop.rs). Compare
    repeated Win+M and Win+Shift+M with Explorer, including an already
    minimized window. Restore only windows minimized by that action.
 4. **Recover clipboard history and emoji safely.** Both panels were absent
@@ -42,8 +42,8 @@ applying guest results to a particular sign-in.
 ### Already covered or deliberately deferred
 
 * **Classic restart works in the recorded case.** Daily sign-in
-  [separates restart entries](../crates/lotus-windows/src/desktop/host/startup.rs)
-  from ordinary current-user [RunOnce](../crates/lotus-windows/src/desktop/host/startup/once.rs).
+  [separates restart entries](../windows/native/src/desktop/host/startup.rs)
+  from ordinary current-user [RunOnce](../windows/native/src/desktop/host/startup/once.rs).
   Across [shutdown and power-on](research/explorer-logon.md#restart-registration-across-shutdown)
   one registered classic app returned once under each shell with RestartApps
   enabled and zero times under Lotus with it off. Fast startup was available.
@@ -52,7 +52,7 @@ applying guest results to a particular sign-in.
 * **Run and dock actions already have owners.** The [19 December run](#taskbar-activity-19-december)
   showed the Windows Run dialog, Win+1, drag activation and grouped progress.
   Check immediate typing in Run and button readiness after dock replacement
-  before changing those routes. The [dock projection](../crates/lotus-app/src/app/dock/projection.rs)
+  before changing those routes. The [dock projection](../shell/app/src/features/dock/projection.rs)
   respects the App icon badges setting when presenting overlays.
 * **Leave speculative work out.** Lotus owns search and dock presentation.
   Skip duplicate Start, legacy bands and prelaunch. Leave machine RunOnce
@@ -79,7 +79,7 @@ The following RVAs are lookup aids for this build only.
   broadcasts TaskbarCreated and calls _SignalNamedEventOnce (0x367ac)
   for Local\TaskbarCreated. The helper creates a signalled manual-reset
   event and also signals an existing event. Lotus
-  [publishes the receiver](../crates/lotus-windows/src/desktop/notification_area/readiness.rs)
+  [publishes the receiver](../windows/native/src/desktop/notification_area/readiness.rs)
   during the first button layout. The desktop broadcast lets running clients
   register their icons again. Only a supervised sign-in advertises the named
   event, retaining its handle for the tray lifetime. Each app separately gets
@@ -92,7 +92,7 @@ The following RVAs are lookup aids for this build only.
   Lotus checks these before dispatch and leaves Startup folder approvals
   independent. Explorer also has conditional idle and startup delay paths.
   Lotus starts its workers after a responsive dock without adding a fixed wait.
-  The [logon guard](../crates/lotus-windows/src/desktop/host/startup/logon.rs)
+  The [logon guard](../windows/native/src/desktop/host/startup/logon.rs)
   reserves the batch after discovery and before dispatch. It never touches
   Explorer's own markers.
   The classic discovery log separates rejected Run commands from skipped
@@ -150,8 +150,8 @@ The following RVAs are lookup aids for this build only.
 * **Saved apps.** _StartRestartSavedApps (0x7cf30) consults AppSaver,
   including IsAppRestartEnabled (0x7cf9c) and the Winlogon RestartApps
   preference. _StartDesktopStartupApps (0xcc30) is separate. Compare with
-  [first frame](../crates/lotus-app/src/shell/session.rs) and
-  [startup dispatch](../crates/lotus-windows/src/desktop/host/startup.rs).
+  [first frame](../shell/app/src/supervisor/session.rs) and
+  [startup dispatch](../windows/native/src/desktop/host/startup.rs).
 * **Desktop state.** CTray::SaveTrayAndDesktop (0x6b6d0) requests a save
   from the desktop browser. CTray::SetWorkArea (0x7f9e0) sets the work area
   and conditionally broadcasts a settings change. See the
@@ -165,7 +165,7 @@ ExplorerFrame and Taskbar.dll with matching public symbols. Taskbar.pdb
 identity E6BFF37F792CE007D4416BBD8DDEAFDA1. The checklist below predates the [implemented dock actions](#taskbar-activity-19-december).
 None of these routes establishes an Application Manager dependency. Record that separately if a comparison demonstrates one.
 
-1. **Application attention.** The [existing shell hook](../crates/lotus-windows/src/desktop/notification_area/minimize.rs)
+1. **Application attention.** The [existing shell hook](../windows/native/src/desktop/notification_area/minimize.rs)
    handles minimize targets. [HSHELL_FLASH](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registershellhookwindow)
    carries the requesting window. Taskbar has CWindowTaskItem::v_OnFlashingChange
    (0x84f30), CTaskBtnGroup::NotifyFlashingChange (0x9f910) and per-group
@@ -193,7 +193,7 @@ None of these routes establishes an Application Manager dependency. Record that 
    handlers for Run (0x85aea), expressive input (0x85d21), dictation
    (0x85d3b) and clipboard history (0x85d48). The Lotus desktop shortcut
    module now routes Show Desktop, Files, Snip and numbered apps.
-   [Run](../crates/lotus-windows/src/desktop/run.rs) has its own hotkey. Check existing Windows
+   [Run](../windows/native/src/desktop/run.rs) has its own hotkey. Check existing Windows
    ownership for each shortcut before adding any binding. Confirm visible UI
    and paste into the original focused editor. A working clipboard alone
    does not prove the history UI exists.
@@ -209,7 +209,7 @@ None of these routes establishes an Application Manager dependency. Record that 
 The notification window publishes the taskband property on the first dock
 sync. It posts button readiness once per tracked window, even if an app
 temporarily loses its artwork during regrouping. Only tracked window keys
-may update [task activity](../crates/lotus-windows/src/desktop/notification_area/taskbar.rs).
+may update [task activity](../windows/native/src/desktop/notification_area/taskbar.rs).
 The native adapter copies overlay pixels during the synchronous call.
 No shared description memory is accessed. Activity changes invalidate the
 primary scene and matching replicas without rebuilding icon assets or slots.
@@ -223,7 +223,7 @@ when the error window closed. FlashWindow widened the indicator until focus.
 Win+1 minimized the active first item. These runs used the embedded services
 and one display. They do not isolate Application Manager or test a dock restart.
 
-The [external drag target](../crates/lotus-windows/src/desktop/hover.rs)
+The [external drag target](../windows/native/src/desktop/hover.rs)
 only observes pointer positions. It requests focus after 450 ms over a
 running app and always returns no drop effect. Releasing over the dock
 does not open a file. Internal rearrangement remains a separate gesture.

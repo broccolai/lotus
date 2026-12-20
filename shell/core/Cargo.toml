@@ -1,0 +1,18 @@
+[package]
+name = "lotus-core"
+version.workspace = true
+description = "Platform-independent models and behavior for Lotus"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+lotus-framework-core.workspace = true
+lotus-framework-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

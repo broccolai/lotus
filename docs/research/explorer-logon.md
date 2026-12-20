@@ -4,7 +4,7 @@
 
 ## From sign-in to a desktop
 
-1. Userinit selects the configured shell. For the supported sign-in path, Lotus checks its policy, lease, user choice and conflicting shell before creating a desktop. It leaves existing sessions alone. See [launcher](../../crates/lotus-app/src/shell/main.rs).
+1. Userinit selects the configured shell. For the supported sign-in path, Lotus checks its policy, lease, user choice and conflicting shell before creating a desktop. It leaves existing sessions alone. See [launcher](../../shell/app/src/supervisor/main.rs).
 2. Explorer's wWinMain (83ed8) separates ordinary folder invocations from desktop startup. The desktop branch includes COM/OLE, an existing-desktop check, per-user environment preparation, accessibility and DPI checks, logon tasks and shell directory setup. Lotus delegates folders and system preferences to Windows. It does not run account migration or provisioning. Those may require a normal Windows sign-in.
 3. RunAllLogonTasks (21048, 87290) runs preliminary work and phase-dependent tasks. The table below inventories the 72 descriptors at 200e10, stride 38 hex, ending before 201dd0. The first pointer is a UTF-16 label, followed by two function pointers and the ID. Eleven rows have a second function, including a wait-only row. IDs are separate from immersive shell component numbers.
 4. CreateDesktopAndTray (357bc) calls SHCreateDesktop and CTray::Init (c9404). Lotus hosts the Shell32 browser in a supervised child, with a stable monitor anchor, and deliberately owns its dock and tray receiver. The browser pumps its own messages. A dock replacement must leave the browser intact.

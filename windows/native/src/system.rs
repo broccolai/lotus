@@ -1,0 +1,12 @@
+pub mod advanced_color;
+pub(crate) mod background_worker;
+pub mod clipboard;
+pub mod clock;
+pub mod dialog;
+pub(crate) mod folders;
+pub mod heartbeat;
+pub mod lifecycle;
+pub mod network;
+pub mod settings_file;
+pub mod single_instance;
+pub mod startup;

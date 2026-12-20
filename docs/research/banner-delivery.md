@@ -53,7 +53,7 @@ on this build. They do not tell us which branches ran in the guest.
    `ShowViewAsync` at `0x12a68a`. The latter can wait for window readiness
    at `0x128da7`. The matching client readiness handler retrieves a pending
    request at `0x129ddb` and calls `ShowView` at `0x129de5`. This is why
-   the [dock's event destination](../../crates/lotus-windows/src/desktop/host.rs)
+   the [dock's event destination](../../windows/native/src/desktop/host.rs)
    matters to the comparison. Its effect on this view remains unknown.
 4. **Two different timeouts.** After successful single-view launch, one
    branch arms SetThreadpoolTimer at `0xa2053` with a relative due time of
@@ -85,7 +85,7 @@ On this build shell32!SHQueryUserNotificationState (`0x105ab0`) initializes
 the output to 2, finds Shell_TrayWnd and sends `0x4ef` with zero parameters
 via SendMessageTimeoutW. A successful send copies the reply verbatim.
 Explorer's CTray::QueryUserNotificationState checks several conditions before
-its available branch returns 5 at `0x11179`. The [Lotus receiver](../../crates/lotus-windows/src/desktop/notification_area.rs)
+its available branch returns 5 at `0x11179`. The [Lotus receiver](../../windows/native/src/desktop/notification_area.rs)
 leaves this message to DefWindowProcW, explaining the observed success with
 value 0. Matching preference samples and that zero cannot establish Do Not
 Disturb state. Returning a constant 5 would discard Explorer's conditions.
@@ -112,7 +112,7 @@ They explain the change independently of the particular guest HWND.
   UwpWindowReadyState::HandleShellHook at `0x1a5b85`. Layout completion
   clears bit 2, which SetWindow and PosChanged can set. Unfreeze clears
   bit 4. Windows rechecks readiness before notifying the waiting client.
-* At `7e9b1bc` both the [dock filter](../../crates/lotus-windows/src/desktop/notification_area/minimize.rs)
+* At `7e9b1bc` both the [dock filter](../../windows/native/src/desktop/notification_area/minimize.rs)
   and [controller](../../vendor/nickel-uwu/src/host.rs) dropped these events.
   They now use one allowlist. Registered message checks, owner validation,
   asynchronous delivery and the native service call are unchanged.
