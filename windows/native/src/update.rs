@@ -66,7 +66,7 @@ impl UpdateChecker {
     pub fn drain(&self) -> impl Iterator<Item = UpdateResult> + '_ {
         self.worker.drain()
     }
-    pub fn wake(&self) -> impl FnOnce() + Send + 'static {
+    pub fn wake(&self) -> impl Fn() + Send + 'static {
         let owner_thread = self.owner_thread;
         move || {
             let _ = unsafe {

@@ -241,7 +241,9 @@ impl Session {
             .stdout(Stdio::piped())
             .spawn()?;
         // A visible app page has at most eight thumbnail updates alongside command replies.
-        let (replies, outbound) = mpsc::sync_channel(16);
+        // Reserve room for the terminal reply even if the writer stalls for the
+        // entire download. Each integer percentage is sent at most once.
+        let (replies, outbound) = mpsc::sync_channel(16 + 100);
         let mut session = Self {
             child,
             inbox: Inbox::default(),
@@ -267,7 +269,7 @@ impl Session {
             .spawn(move || {
                 let opened = Reply::Opened {
                     settings,
-                    version: lotus_windows::update::installed_version(),
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
                     updates,
                     desktop_mode,
                     setup,

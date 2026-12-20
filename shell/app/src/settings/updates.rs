@@ -14,9 +14,14 @@ use lotus_windows::update::{
 use super::window::SettingsWindow;
 use crate::session::Session;
 
+enum InstallEvent {
+    Progress(u8),
+    Finished(Result<UpdateSchedule, UpdateIssue>),
+}
+
 pub(super) struct SettingsUpdates {
     state: UpdateState,
-    installer: Option<Receiver<Result<UpdateSchedule, UpdateIssue>>>,
+    installer: Option<Receiver<InstallEvent>>,
     checker: UpdateChecker,
     job: Option<UpdateJob>,
     offer: Option<Offer>,
@@ -120,14 +125,24 @@ impl SettingsUpdates {
             return Err(UpdateIssue::Unavailable);
         }
         let release = offer.release.clone();
+        let schedule = schedule(release.timing);
         let wake = self.checker.wake();
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
             .name("lotus-update-install".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(|| install(&release))
-                    .unwrap_or(Err(UpdateIssue::InstallFailed));
-                let _ = sender.send(result);
+                let result = std::panic::catch_unwind(|| {
+                    let mut last = std::time::Instant::now();
+                    install(&release, |percent| {
+                        if percent == 100 || last.elapsed().as_millis() >= 50 {
+                            last = std::time::Instant::now();
+                            let _ = sender.send(InstallEvent::Progress(percent));
+                            wake();
+                        }
+                    })
+                })
+                .unwrap_or(Err(UpdateIssue::InstallFailed));
+                let _ = sender.send(InstallEvent::Finished(result));
                 wake();
             })
             .map_err(|error| {
@@ -135,7 +150,10 @@ impl SettingsUpdates {
                 UpdateIssue::InstallFailed
             })?;
         self.installer = Some(receiver);
-        self.state = UpdateState::Preparing;
+        self.state = UpdateState::Preparing {
+            schedule,
+            progress: 0,
+        };
         self.discard_offer();
         Ok(())
     }
@@ -144,10 +162,29 @@ impl SettingsUpdates {
     pub(super) fn drain_results(&mut self, window: &SettingsWindow, desktop: &Session) {
         // An accepted install belongs to the dock, even if Settings was reopened.
         if let Some(receiver) = &self.installer {
-            let result = match receiver.try_recv() {
-                Ok(result) => result,
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => Err(UpdateIssue::InstallFailed),
+            let mut changed = false;
+            let result = loop {
+                match receiver.try_recv() {
+                    Ok(InstallEvent::Finished(result)) => break result,
+                    Ok(InstallEvent::Progress(value)) => {
+                        if let UpdateState::Preparing { progress, .. } = &mut self.state {
+                            *progress = value;
+                            changed = true;
+                        }
+                    }
+                    Err(TryRecvError::Empty) => {
+                        if changed
+                            && let UpdateState::Preparing { progress, .. } = self.state
+                            && let Some((_, replies)) = window.update_target()
+                        {
+                            let _ = replies.try_send(Reply::UpdateProgress(progress));
+                        }
+                        return;
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        break Err(UpdateIssue::InstallFailed);
+                    }
+                }
             };
             self.installer = None;
             self.state = match result {
@@ -204,15 +241,9 @@ impl SettingsUpdates {
     }
 
     fn offer_release(&mut self, source: UpdateJob, release: Release) -> UpdateOutcome {
-        let version = display_version(&release.version);
-        let notes = display_notes(&release.notes);
         let schedule = schedule(release.timing);
         self.offer = Some(Offer { source, release });
-        UpdateOutcome::Available {
-            version,
-            notes,
-            schedule,
-        }
+        UpdateOutcome::Available { schedule }
     }
 }
 
@@ -226,14 +257,18 @@ fn schedule(timing: InstallTiming) -> UpdateSchedule {
     }
 }
 
-fn install(release: &Release) -> Result<UpdateSchedule, UpdateIssue> {
+fn install(
+    release: &Release,
+    mut report: impl FnMut(u8),
+) -> Result<UpdateSchedule, UpdateIssue> {
     let supervisor = Supervisor::inherited()
         .filter(Supervisor::active_sign_in)
         .ok_or(UpdateIssue::InstallFailed)?;
-    let staged = stage(release).map_err(|error| {
+    let staged = stage(release, &mut report).map_err(|error| {
         record_error("settings.update_download", &error);
         UpdateIssue::DownloadFailed
     })?;
+    report(100);
     start_install(&staged).map_err(|error| {
         record_error("settings.update_install", &error);
         UpdateIssue::InstallFailed
@@ -266,23 +301,4 @@ fn start(
             Err(issue)
         }
     }
-}
-
-fn display_version(version: &str) -> String {
-    const DISPLAY_LIMIT: usize = 128;
-    if version.len() <= DISPLAY_LIMIT {
-        return version.into();
-    }
-    let end = version.floor_char_boundary(DISPLAY_LIMIT);
-    format!("{}…", &version[..end])
-}
-
-fn display_notes(notes: &str) -> String {
-    // JSON escapes can expand a byte sixfold inside the 48 KiB protocol frame.
-    const DISPLAY_LIMIT: usize = 6 * 1024;
-    if notes.len() <= DISPLAY_LIMIT {
-        return notes.into();
-    }
-    let end = notes.floor_char_boundary(DISPLAY_LIMIT);
-    format!("{}…", notes[..end].trim_end())
 }

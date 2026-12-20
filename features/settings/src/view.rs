@@ -110,7 +110,6 @@ impl Settings {
         let body = match (self.page, &self.session) {
             (Page::About, Some(session)) => super::workspace::identity(
                 &self.version,
-                session.saved.general.update_channel.label(),
                 match session.pending {
                     Some(
                         Pending::Save

@@ -1,8 +1,8 @@
-use iced::widget::column;
+use iced::widget::{Space, column, container, row};
 use iced::{Center, Element};
-use lotus_framework_ui::controls::Button;
-use lotus_framework_ui::theme;
-use lotus_framework_ui::updates::{self, Action, Phase, View};
+use lotus_framework_ui::controls::{ActionHeight, ActionWidth, Button};
+use lotus_framework_ui::icons::{GlyphSize, GlyphTone, Icon};
+use lotus_framework_ui::{theme, updates};
 use lotus_settings_protocol::{
     UpdateAction, UpdateIssue, UpdateOutcome, UpdateSchedule, UpdateState,
 };
@@ -12,7 +12,10 @@ use super::{Message, Page};
 pub(super) enum Updates {
     Idle,
     Checking,
-    Preparing,
+    Preparing {
+        schedule: UpdateSchedule,
+        progress: u8,
+    },
     Result(UpdateOutcome),
     Failed(UpdateIssue),
 }
@@ -22,7 +25,9 @@ impl Updates {
         Some(match state {
             UpdateState::Disabled => return None,
             UpdateState::Enabled => Self::Idle,
-            UpdateState::Preparing => Self::Preparing,
+            UpdateState::Preparing { schedule, progress } => {
+                Self::Preparing { schedule, progress }
+            }
             UpdateState::Scheduled(schedule) => {
                 Self::Result(UpdateOutcome::Scheduled(schedule))
             }
@@ -32,7 +37,7 @@ impl Updates {
     pub(super) fn reset_offer(&mut self) {
         if !matches!(
             self,
-            Self::Preparing | Self::Result(UpdateOutcome::Scheduled(_))
+            Self::Preparing { .. } | Self::Result(UpdateOutcome::Scheduled(_))
         ) {
             *self = Self::Idle;
         }
@@ -40,6 +45,13 @@ impl Updates {
 
     pub(super) const fn idle(&self) -> bool {
         matches!(self, Self::Idle)
+    }
+
+    pub(super) const fn highlight(&self) -> bool {
+        matches!(
+            self,
+            Self::Preparing { .. } | Self::Result(UpdateOutcome::Available { .. })
+        )
     }
 
     const fn can_check(&self) -> bool {
@@ -65,11 +77,12 @@ impl Updates {
         }
         match self {
             Self::Checking => ("Checking…", about),
-            Self::Preparing => ("Preparing…", about),
             Self::Result(UpdateOutcome::Scheduled(UpdateSchedule::Settings)) => {
                 ("Updated", about)
             }
-            Self::Result(UpdateOutcome::Scheduled(_)) => ("Updating…", about),
+            Self::Preparing { .. } | Self::Result(UpdateOutcome::Scheduled(_)) => {
+                ("Updating…", about)
+            }
             _ => ("View update", about),
         }
     }
@@ -82,12 +95,23 @@ impl Updates {
         use UpdateAction::{Check, Install};
         *self = match (action, &*self) {
             (Check, state) if state.can_check() => Self::Checking,
-            (Install, Self::Result(UpdateOutcome::Available { .. })) if !has_changes => {
-                Self::Preparing
+            (Install, Self::Result(UpdateOutcome::Available { schedule }))
+                if !has_changes =>
+            {
+                Self::Preparing {
+                    schedule: *schedule,
+                    progress: 0,
+                }
             }
             _ => return None,
         };
         Some(action)
+    }
+
+    pub(super) fn progress(&mut self, value: u8) {
+        if let Self::Preparing { progress, .. } = self {
+            *progress = value;
+        }
     }
 
     pub(super) fn receive(&mut self, result: Result<UpdateOutcome, UpdateIssue>) {
@@ -101,76 +125,111 @@ impl Updates {
     }
 
     pub(super) fn details(&self, has_changes: bool) -> Option<Element<'static, Message>> {
-        let view = match self {
+        let panel = match self {
             Self::Idle => return None,
-            Self::Checking => View::new(Phase::Checking, None),
-            Self::Preparing => return Some(theme::caption("Updating…").into()),
-            Self::Failed(issue) => View::new(Phase::Idle, Some(issue_message(*issue))),
-            Self::Result(UpdateOutcome::Current) => View::new(Phase::Current, None),
-            Self::Result(UpdateOutcome::Available {
-                version,
-                notes,
-                schedule,
-            }) => {
-                let mut body = column![theme::body(format!("Lotus {version}"))]
-                    .align_x(Center)
-                    .spacing(8);
-                if !notes.trim().is_empty() {
-                    body = body.push(theme::caption(notes.clone()));
-                }
+            Self::Checking => status(Icon::Refresh, "Checking…"),
+            Self::Failed(issue) => column![
+                Button::new("Try again", Message::CheckUpdates).view(),
+                theme::caption(issue_message(*issue))
+            ]
+            .align_x(Center)
+            .spacing(12)
+            .into(),
+            Self::Result(UpdateOutcome::Current) => status(Icon::Check, "Up to date"),
+            Self::Result(UpdateOutcome::Available { schedule }) => {
                 if has_changes {
-                    body = body.push(theme::caption("Apply or revert your changes first."));
-                } else {
-                    let hint = match schedule {
-                        UpdateSchedule::Settings => "Reopen Settings to see changes.",
-                        UpdateSchedule::SettingsAndSignIn => {
-                            "Settings on reopen. The rest at next sign-in."
-                        }
-                        UpdateSchedule::RestartRequested => {
-                            "The dock will briefly restart."
-                        }
-                        UpdateSchedule::RestartAndSignIn => {
-                            "Dock restarts now. The rest at next sign-in."
-                        }
-                        UpdateSchedule::NextSignIn | UpdateSchedule::RestartFailed => {
-                            "Applies at next sign-in."
-                        }
-                    };
-                    body = body.push(theme::caption(hint)).push(
-                        Button::new("Update", Message::Update(UpdateAction::Install))
-                            .primary()
-                            .view(),
+                    return Some(
+                        theme::caption("Apply or revert your changes first.").into(),
                     );
                 }
-                return Some(body.into());
+                let action = Button::new("Update", Message::Update(UpdateAction::Install))
+                    .icon(Icon::Import)
+                    .primary()
+                    .width(ActionWidth::Fill)
+                    .height(ActionHeight::Large)
+                    .view();
+                offer(action, *schedule)
+            }
+            Self::Preparing { schedule, progress } => {
+                let label = if *progress == 100 {
+                    "Installing"
+                } else {
+                    "Downloading"
+                };
+                offer(updates::progress(label, *progress), *schedule)
             }
             Self::Result(UpdateOutcome::Scheduled(schedule)) => {
-                return Some(
-                    theme::caption(match schedule {
-                        UpdateSchedule::Settings => "Updated. Reopen Settings.",
-                        UpdateSchedule::SettingsAndSignIn => {
-                            "Reopen Settings. The rest is ready for next sign-in."
-                        }
-                        UpdateSchedule::RestartRequested => "Restarting dock…",
-                        UpdateSchedule::RestartAndSignIn => {
-                            "Restarting dock. The rest is ready for next sign-in."
-                        }
-                        UpdateSchedule::NextSignIn => "Ready for next sign-in.",
-                        UpdateSchedule::RestartFailed => {
-                            "Dock restart failed. Ready at next sign-in."
-                        }
-                    })
-                    .into(),
-                );
+                use UpdateSchedule::{
+                    NextSignIn, RestartAndSignIn, RestartFailed, RestartRequested,
+                    Settings, SettingsAndSignIn,
+                };
+                match schedule {
+                    Settings => status(Icon::Check, "Reopen Settings to finish"),
+                    SettingsAndSignIn => {
+                        status(Icon::Check, "Reopen Settings · Desktop at next sign-in")
+                    }
+                    RestartRequested => status(Icon::Refresh, "Restarting dock…"),
+                    RestartAndSignIn => {
+                        status(Icon::Refresh, "Restarting dock · Desktop at next sign-in")
+                    }
+                    NextSignIn => status(Icon::Check, "Ready for next sign-in"),
+                    RestartFailed => {
+                        status(Icon::Warning, "Dock restart failed. Ready at next sign-in.")
+                    }
+                }
             }
         };
-        Some(updates::section(view).map(|action| match action {
-            Action::Check => Message::CheckUpdates,
-
-            // Only the Update button starts installation.
-            Action::Download | Action::Install => Message::Sent,
-        }))
+        Some(panel)
     }
+}
+
+fn status(icon: Icon, label: &'static str) -> Element<'static, Message> {
+    container(
+        row![icon.glyph(), theme::body(label)]
+            .spacing(8)
+            .align_y(Center),
+    )
+    .center_y(44)
+    .into()
+}
+
+fn hint(icon: Icon, label: &'static str) -> Element<'static, Message> {
+    row![
+        icon.glyph_with(GlyphSize::Small, GlyphTone::Muted),
+        theme::caption(label)
+    ]
+    .align_y(Center)
+    .spacing(6)
+    .into()
+}
+
+fn offer(
+    action: Element<'static, Message>,
+    schedule: UpdateSchedule,
+) -> Element<'static, Message> {
+    use UpdateSchedule::{
+        NextSignIn, RestartAndSignIn, RestartFailed, RestartRequested, Settings,
+        SettingsAndSignIn,
+    };
+    let desktop = hint(Icon::Monitor, "Desktop at next sign-in");
+    let first = match schedule {
+        Settings | SettingsAndSignIn => hint(Icon::Settings, "Settings on reopen"),
+        RestartRequested | RestartAndSignIn => hint(Icon::Refresh, "Dock restarts now"),
+        NextSignIn | RestartFailed => hint(Icon::Monitor, "At next sign-in"),
+    };
+    let mut timing = row![first].align_y(Center).spacing(12);
+    if matches!(schedule, SettingsAndSignIn | RestartAndSignIn) {
+        let divider =
+            container(Space::new().width(1).height(14)).style(|theme: &iced::Theme| {
+                container::Style::default()
+                    .background(theme.palette().text.scale_alpha(0.20))
+            });
+        timing = timing.push(divider).push(desktop);
+    }
+    column![container(action).width(216), timing]
+        .align_x(Center)
+        .spacing(12)
+        .into()
 }
 
 fn issue_message(issue: UpdateIssue) -> &'static str {

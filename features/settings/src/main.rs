@@ -381,9 +381,7 @@ impl Settings {
 
     fn receive(&mut self, reply: Option<Reply>) -> Task<Message> {
         match reply {
-            Some(Reply::Activate) => {
-                return raise_window();
-            }
+            Some(Reply::Activate) => return raise_window(),
             Some(Reply::Opened {
                 settings,
                 version,
@@ -394,7 +392,7 @@ impl Settings {
                 self.confirm_close = None;
                 self.version = version;
                 let mut session = Session::new(settings);
-                if updates == UpdateState::Preparing {
+                if matches!(updates, UpdateState::Preparing { .. }) {
                     session.pending = Some(Pending::Update);
                 }
                 self.session = Some(session);
@@ -466,6 +464,12 @@ impl Settings {
             Some(Reply::AppThumbnails(thumbnails)) => {
                 if let Some(session) = &mut self.session {
                     session.apps.receive_thumbnails(thumbnails);
+                }
+                return Task::none();
+            }
+            Some(Reply::UpdateProgress(value)) => {
+                if let Some(updates) = &mut self.updates {
+                    updates.progress(value);
                 }
                 return Task::none();
             }

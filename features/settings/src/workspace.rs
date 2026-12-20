@@ -49,7 +49,11 @@ fn navigation(app: &Settings, height: f32) -> Element<'static, Message> {
         .hint("Close")
         .view();
     let enabled = !app.support.restart_required();
-    let entry = |page| destination(page, app.page, enabled, height);
+    let update_dot = app
+        .updates
+        .as_ref()
+        .is_some_and(super::updates::Updates::highlight);
+    let entry = |page| destination(page, app.page, enabled, height, update_dot);
     let (label, action) = app.updates.as_ref().map_or(
         ("Updates unavailable", Message::Page(Page::About)),
         super::updates::Updates::sidebar,
@@ -151,6 +155,7 @@ fn destination(
     active: Page,
     enabled: bool,
     height: f32,
+    update_dot: bool,
 ) -> Element<'static, Message> {
     let selected = page == active || (page == Page::About && active == Page::Support);
     let marker = container(Space::new().width(3).height(20)).style(move |theme: &Theme| {
@@ -166,9 +171,17 @@ fn destination(
     let content = if page == Page::About {
         // Balance the selection bar so the footer label stays on the sidebar axis.
         row![
-            marker,
+            container(marker).width(8),
             container(label).center_x(Fill),
-            Space::new().width(3)
+            container(Space::new().width(8).height(8)).style(move |theme: &Theme| {
+                if update_dot {
+                    container::Style::default()
+                        .background(theme.palette().text.scale_alpha(0.65))
+                        .border(iced::border::rounded(4))
+                } else {
+                    container::Style::default()
+                }
+            })
         ]
     } else {
         row![marker, label].spacing(13)
@@ -260,23 +273,43 @@ pub(super) fn mark<'a, M: 'a>(size: f32) -> Element<'a, M> {
 
 pub(super) fn identity(
     version: &str,
-    channel: &str,
     update: Option<Element<'static, Message>>,
 ) -> Element<'static, Message> {
     let brand = column![
-        mark(64.0),
+        mark(68.0),
         wordmark(44.0),
-        theme::caption(format!("{version}  /  {channel}")),
-        Button::new("Tools and recovery", Message::Page(Page::Support)).view()
+        theme::caption(version.to_owned())
     ]
     .align_x(Center)
     .spacing(8);
-    let Some(details) = update else {
-        return container(brand).center(Fill).into();
-    };
-    let content = column![brand, details]
-        .align_x(Center)
-        .spacing(24)
-        .padding(24);
-    layout::scroll(container(content).center_x(Fill), None)
+    let tools = button(
+        row![
+            Icon::Wrench.glyph_with(
+                lotus_framework_ui::icons::GlyphSize::Small,
+                lotus_framework_ui::icons::GlyphTone::Muted,
+            ),
+            theme::caption("Tools and recovery")
+        ]
+        .align_y(Center)
+        .spacing(6),
+    )
+    .padding([8, 12])
+    .style(button::text)
+    .on_press(Message::Page(Page::Support));
+    // The update slot stays the same height through checking, download and handoff.
+    let gap = |weight| Space::new().height(iced::FillPortion(weight));
+    column![
+        gap(5),
+        brand,
+        gap(3),
+        container(update.unwrap_or_else(|| Space::new().into()))
+            .height(88)
+            .center_x(Fill),
+        gap(6),
+        tools,
+    ]
+    .align_x(Center)
+    .width(Fill)
+    .height(Fill)
+    .into()
 }

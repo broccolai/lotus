@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-mod release_notes;
 mod worker;
 
 use std::io::{self, Read};
@@ -42,7 +41,7 @@ pub struct Release {
     pub timing: InstallTiming,
     pub version: String,
     pub page_url: String,
-    pub notes: String,
+    installer_size: Option<NonZeroU64>,
     installer_url: String,
     checksum_url: String,
 }
@@ -113,7 +112,35 @@ pub fn check(
     }
 }
 
-pub fn stage(release: &Release) -> Result<StagedUpdate, UpdateError> {
+struct Download<R, F> {
+    source: R,
+    total: Option<NonZeroU64>,
+    read: u64,
+    percent: u8,
+    report: F,
+}
+
+impl<R: Read, F: FnMut(u8)> Read for Download<R, F> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.source.read(buffer)?;
+        if let Some(total) = self.total {
+            self.read += count as u64;
+            // Reserve the full bar for a verified artifact.
+            let percent =
+                u8::try_from((self.read * 100 / total.get()).min(99)).unwrap_or(99);
+            if percent > self.percent {
+                self.percent = percent;
+                (self.report)(percent);
+            }
+        }
+        Ok(count)
+    }
+}
+
+pub fn stage(
+    release: &Release,
+    report: impl FnMut(u8),
+) -> Result<StagedUpdate, UpdateError> {
     let client = client(Duration::from_secs(30));
     let digest = client
         .checksum(&release.checksum_url)
@@ -124,31 +151,39 @@ pub fn stage(release: &Release) -> Result<StagedUpdate, UpdateError> {
     let installer = client
         .stream(&release.installer_url)
         .map_err(UpdateError::Request)?;
-    stage_installer(&release.version, release.timing, digest, installer)
+    let download = Download {
+        source: installer,
+        total: release.installer_size,
+        read: 0,
+        percent: 0,
+        report,
+    };
+    let artifact = Artifact {
+        digest,
+        size: release.installer_size,
+    };
+    stage_installer(&release.version, release.timing, artifact, download)
 }
 
 fn stage_installer(
     version: &str,
     timing: InstallTiming,
-    digest: Sha256Digest,
+    artifact: Artifact,
     installer: impl Read,
 ) -> Result<StagedUpdate, UpdateError> {
     let root = std::env::temp_dir();
     let layout = staging_layout(&root).map_err(stage_error)?;
     let directory = layout
-        .stage(
-            Artifact { digest, size: None },
-            installer,
-            INSTALLER_DOWNLOAD_LIMIT,
-            |_| Ok(version.as_bytes().to_vec()),
-        )
+        .stage(artifact, installer, INSTALLER_DOWNLOAD_LIMIT, |_| {
+            Ok(version.as_bytes().to_vec())
+        })
         .map_err(stage_error)?;
     Ok(StagedUpdate {
         timing,
         version: version.to_owned(),
         executable: layout.installer_path(&directory),
         directory,
-        installer_digest: digest,
+        installer_digest: artifact.digest,
     })
 }
 
@@ -220,10 +255,7 @@ fn fetch_release(
         .map_err(|error| UpdateError::MissingAsset { asset: error.name })?;
     let installer_url = assets.installer.to_owned();
     let checksum_url = assets.checksum.to_owned();
-    let notes = release_notes::fetch(
-        &release.version,
-        release.notes.as_deref().unwrap_or_default(),
-    );
+    let installer_size = assets.installer_size;
     let timing = plan(supervisor, env!("CARGO_PKG_VERSION"), |from, flags| {
         release
             .asset(&format!(
@@ -236,7 +268,7 @@ fn fetch_release(
         timing,
         version: release.version.to_string(),
         page_url: release.page_url,
-        notes,
+        installer_size,
         installer_url,
         checksum_url,
     };

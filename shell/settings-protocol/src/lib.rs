@@ -226,7 +226,10 @@ pub enum UpdateAction {
 pub enum UpdateState {
     Disabled,
     Enabled,
-    Preparing,
+    Preparing {
+        schedule: UpdateSchedule,
+        progress: u8,
+    },
     Scheduled(UpdateSchedule),
 }
 
@@ -243,11 +246,7 @@ pub enum UpdateSchedule {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum UpdateOutcome {
     Current,
-    Available {
-        version: String,
-        notes: String,
-        schedule: UpdateSchedule,
-    },
+    Available { schedule: UpdateSchedule },
     Scheduled(UpdateSchedule),
 }
 
@@ -286,6 +285,7 @@ pub enum Reply {
     Apps(AppPage),
     AppThumbnails(AppThumbnails),
     OpenApp(u64),
+    UpdateProgress(u8),
     Update(Result<UpdateOutcome, UpdateIssue>),
     Support(SupportOutcome),
     Setup(SetupOutcome),

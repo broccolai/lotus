@@ -17,6 +17,7 @@ pub struct GitHubRelease {
 
 pub struct WindowsAssets<'a> {
     pub installer: &'a str,
+    pub installer_size: Option<std::num::NonZeroU64>,
     pub checksum: &'a str,
 }
 
@@ -72,6 +73,12 @@ impl GitHubRelease {
         let installer_name = windows_x64_installer(product, &self.version);
         let checksum_name = format!("{installer_name}.sha256");
         Ok(WindowsAssets {
+            installer_size: self
+                .assets
+                .iter()
+                .find(|asset| asset.name == installer_name)
+                .and_then(|asset| asset.size)
+                .and_then(std::num::NonZeroU64::new),
             installer: self.asset(&installer_name).ok_or(MissingAsset {
                 name: installer_name,
             })?,
@@ -97,4 +104,5 @@ struct WireRelease {
 struct Asset {
     name: String,
     browser_download_url: String,
+    size: Option<u64>,
 }

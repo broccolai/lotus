@@ -11,6 +11,34 @@ use crate::icons::{GlyphSize, GlyphTone, Icon};
 use crate::status::{self, Kind};
 use crate::{controls, layout, theme};
 
+/// A determinate fill with one fixed foreground across the entire label.
+pub fn progress<M: 'static>(label: &'static str, percent: u8) -> Element<'static, M> {
+    use iced::widget::{progress_bar, stack, text};
+    use lotus_framework_core::theme::metrics::{CONTROL_RADIUS, LARGE_CONTROL};
+
+    let meter = progress_bar(0.0..=100.0, f32::from(percent))
+        .girth(LARGE_CONTROL)
+        .style(|theme: &iced::Theme| {
+            let primary = theme.palette().primary;
+            let ink = theme.extended_palette().primary.base.text;
+            let mix = |a: f32, b: f32| a * 0.45 + (1.0 - b) * 0.55 * 0.6;
+            progress_bar::Style {
+                background: iced::Color::from_rgb(
+                    mix(primary.r, ink.r),
+                    mix(primary.g, ink.g),
+                    mix(primary.b, ink.b),
+                )
+                .into(),
+                bar: primary.into(),
+                border: iced::border::rounded(CONTROL_RADIUS),
+            }
+        });
+    let caption = theme::body(label).style(|theme: &iced::Theme| text::Style {
+        color: Some(theme.extended_palette().primary.base.text),
+    });
+    stack![meter, container(caption).center(Fill)].into()
+}
+
 const POPOVER_NOTES_HEIGHT: f32 = 128.0;
 
 /// A quiet update utility, placed immediately before Settings by the application.
