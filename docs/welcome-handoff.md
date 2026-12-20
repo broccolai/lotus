@@ -1,13 +1,24 @@
-# Optional Welcome handoff
+# Welcome handoff
 
-Leave this off for routine deployment. The [desktop switch](explorer-parity.md)
-is undocumented. Delegation lets Lotus reveal the desktop after the first
-responsive dock frame, subject to policy and desktop ownership checks. It
-doesn't shorten startup. On the 26100 guest, build `a7ee650` with sign-in
-permissions absent recovered to Explorer unaided in about six seconds.
-That exercise did **not** cover a hard crash before the signal. Welcome
-could remain waiting. Verify that failure case in isolation and arrange
-independent admin recovery before considering a rollout.
+Choosing Lotus registers the fixed launcher during the same Windows approval
+as desktop selection. Returning through Lotus desktop choice removes that
+launcher's DWORD 1. Other values are left alone. A versioned update keeps
+the fixed launcher and checks the registration without elevating. For an
+existing installation with no registration, open **About > Tools and recovery**
+in Settings and choose **Desktop at sign-in > Repair**. Approve with the same account.
+
+This undocumented handoff delays desktop reveal until the first responsive
+dock frame. It does not shorten startup. A temporary helper waits for the
+supervisor to confirm the signal. If the supervisor exits first, the helper
+releases Welcome and checks for an existing desktop before attempting Explorer.
+After 15 seconds it releases Welcome without starting a competing desktop.
+The helper cannot cover a launcher that never runs or a failure before the
+helper starts. A live crash before the signal remains unverified. The earlier
+26100 guest recovered to Explorer in about six seconds with missing grants,
+which tested only orderly fallback.
+
+The following diagnostic is for manual inspection and recovery.
+Use the installed desktop choice for normal changes.
 
 ## Preview
 
@@ -57,12 +68,13 @@ the fixed launcher before enabling delegation. The registry key always names
 the fixed launcher. Versioned supervisors through 2.0.0-pre.4 looked under
 their own release directory and could miss the signal. Leave delegation off
 on those builds. A log entry of `Windows controls desktop reveal` means Lotus
-did not find an enabled handoff for the selected launcher.
+could not confirm delegation or open the existing session event.
 Registry readback and timing alone cannot establish success.
 
 ## Undo
 
-Undo **before** changing shell policy or reverting the build.
+Lotus desktop choice removes the registration automatically on return to Explorer.
+For manual rollback, undo **before** changing policy or reverting the build.
 Use the same elevated account. Undo checks the selected launcher path even
 if a failed startup consumed permission or the installation is damaged.
 It removes only the exact DWORD 1 and leaves keys in place.

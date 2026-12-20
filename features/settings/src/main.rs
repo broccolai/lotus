@@ -383,6 +383,7 @@ impl Settings {
                 version,
                 updates,
                 desktop_mode,
+                welcome_repair,
                 setup,
             }) => {
                 self.confirm_close = None;
@@ -394,7 +395,7 @@ impl Settings {
                 self.session = Some(session);
                 self.updates = updates::Updates::new(updates);
                 self.desktop_mode = desktop_mode;
-                self.support = support::State::new(desktop_mode);
+                self.support = support::State::new(desktop_mode, welcome_repair);
                 self.setup = setup.map(setup::FirstRun::new);
                 self.notice = None;
                 if self.setup.is_some() {

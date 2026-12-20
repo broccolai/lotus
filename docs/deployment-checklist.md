@@ -11,7 +11,7 @@ daily desktop. Name any deliberate removal in the release notes.
 
 | Area | Keep working |
 | --- | --- |
-| Sign-in and recovery | Full native services after a second sign-in, one desktop, startup apps once, Explorer recovery. Check Welcome separately if opted in, including after a versioned update. |
+| Sign-in and recovery | Full native services after a second sign-in, one desktop, startup apps once, Explorer recovery. Check Welcome separately, including after a versioned update. |
 | Windows features | Edge Snap and Assist including portrait halves. Win+Shift+S through pasting the image after the selector exits. |
 | Desktop | Wallpaper at reveal, icons, selection rectangle, context menu dismissal. |
 | Dock | Only visible docks reserve space. Check maximize, fullscreen, auto-hide, acrylic, horizontal reorder and popup alignment. |
@@ -21,7 +21,7 @@ daily desktop. Name any deliberate removal in the release notes.
 
 The workspace gate exercises launcher selection, full sign-in requirements and
 the About action. A passing gate alone cannot verify the visible behaviors above.
-Welcome delegation is optional. Win+Z, banners and the emoji picker are outside
+Verify Welcome on new selections and after repair on existing installations. Win+Z, banners and the emoji picker are outside
 this baseline. See the historical evidence below for known gaps.
 
 ## Before saying a build is staged

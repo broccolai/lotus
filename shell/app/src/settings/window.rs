@@ -272,6 +272,8 @@ impl Session {
                     version: env!("CARGO_PKG_VERSION").to_owned(),
                     updates,
                     desktop_mode,
+                    welcome_repair: desktop_mode == protocol::DesktopMode::Shell
+                        && lotus_windows::desktop::host::setup::needs_welcome_repair(),
                     setup,
                 };
                 if protocol::write(&mut writer, &opened).is_err() {

@@ -14,6 +14,8 @@ pub use native_trial::{check_native_services, verify_daily_services, verify_nati
 mod menu;
 mod policy;
 pub mod setup;
+mod welcome;
+pub use welcome::{begin_desktop_switch, finish_desktop_switch, guard_desktop_switch};
 mod startup;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -410,55 +412,6 @@ fn selected_launcher(executable: &Path) -> Option<std::path::PathBuf> {
         .unwrap_or(command);
     (Path::new(path).canonicalize().ok()? == launcher.canonicalize().ok()?)
         .then_some(launcher)
-}
-
-/// Userinit normally releases Welcome itself. Only take responsibility when
-/// Windows has explicitly delegated the switch to this sign-in executable.
-pub fn finish_desktop_switch() {
-    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
-
-    use crate::diagnostics::{record_diagnostic, record_message};
-
-    const LOG: &str = "shell.desktop_switch";
-    let Some(launcher) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| selected_launcher(&exe))
-    else {
-        record_diagnostic(LOG, "No matching sign-in launcher");
-        return;
-    };
-    let key = format!(
-        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\{}",
-        launcher.display()
-    );
-    if windows_registry::LOCAL_MACHINE
-        .open(&key)
-        .and_then(|entry| entry.get_u32("HandlesShellDesktopSwitchEvent"))
-        .ok()
-        != Some(1)
-    {
-        record_diagnostic(LOG, "Windows controls desktop reveal");
-        return;
-    }
-    if ending_session() || !desktop_present() || competing_desktop() {
-        record_diagnostic(LOG, "Desktop ownership or session check failed");
-        return;
-    }
-
-    // SAFETY: Open only the existing event in this session. Never create or
-    // reset it. Transfer the non-inheritable handle to an owner immediately.
-    let result = unsafe {
-        OpenEventW(EVENT_MODIFY_STATE, false, w!("ShellDesktopSwitchEvent")).and_then(
-            |event| {
-                let _owner = OwnedHandle::from_raw_handle(event.0);
-                SetEvent(event)
-            },
-        )
-    };
-    match result {
-        Ok(()) => record_diagnostic(LOG, "Desktop switch signalled after first frame"),
-        Err(error) => record_message(LOG, &error.to_string()),
-    }
 }
 
 pub(crate) fn windows_directory() -> std::io::Result<std::path::PathBuf> {

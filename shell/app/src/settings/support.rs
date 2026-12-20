@@ -134,6 +134,31 @@ fn support(
         });
     }
     Some(match action {
+        SupportAction::RepairWelcome => {
+            let replies = replies.clone();
+            if std::thread::Builder::new()
+                .name("lotus-welcome-repair".into())
+                .spawn(move || {
+                    let result = match lotus_windows::desktop::host::setup::request_repair()
+                    {
+                        Ok(true) => SupportOutcome::WelcomeRepaired,
+                        Ok(false) => SupportOutcome::Canceled,
+                        Err(error) => {
+                            lotus_windows::diagnostics::record_message(
+                                "setup.welcome_repair",
+                                &error.to_string(),
+                            );
+                            SupportOutcome::Failed
+                        }
+                    };
+                    let _ = replies.try_send(Reply::Support(result));
+                })
+                .is_ok()
+            {
+                return None;
+            }
+            SupportOutcome::Failed
+        }
         SupportAction::ExportSettings | SupportAction::ExportDiagnostics => {
             let kind = if action == SupportAction::ExportSettings {
                 ExportKind::Settings

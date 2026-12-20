@@ -10,6 +10,7 @@ Update
 In Settings, check for updates and choose when to apply one.
 Or open Setup and choose Update. Lotus 2 keeps running until next sign-in.
 Lotus 1.3 hands this session back to Explorer. Your apps stay open.
+If Welcome ends too early, use Desktop at sign-in > Repair in Lotus recovery settings.
 
 Return to Windows
 Open Lotus desktop choice, approve with the same account and confirm restore.

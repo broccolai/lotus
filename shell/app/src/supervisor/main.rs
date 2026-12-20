@@ -41,6 +41,8 @@ fn run() -> Result<()> {
         Some("--choose-desktop") => {
             return host::setup::choose(&executable, permission::arm_full, cancel);
         }
+        Some("--welcome-guard") => return host::guard_desktop_switch(&executable),
+        Some("--repair-welcome") => return host::setup::apply_repair(&executable),
         Some("--select-lotus") => return host::setup::apply(&executable, true),
         Some("--restore-windows") => return host::setup::apply(&executable, false),
         Some("--stage-installed-update") => {
@@ -127,6 +129,9 @@ fn start(executable: &Path, rehearsal: bool) -> Result<()> {
             return return_to_windows();
         }
     };
+    if !rehearsal {
+        host::begin_desktop_switch(executable);
+    }
     let _lease = match SingleInstance::acquire_shell_lease() {
         Ok(Some(lease)) => lease,
         result => {

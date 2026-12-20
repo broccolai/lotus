@@ -195,6 +195,7 @@ pub enum SetupOutcome {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum SupportAction {
+    RepairWelcome,
     ExportSettings,
     ExportDiagnostics,
     RestartIntegration,
@@ -204,6 +205,7 @@ pub enum SupportAction {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum SupportOutcome {
+    WelcomeRepaired,
     Exported,
     Canceled,
     Recovered,
@@ -276,6 +278,8 @@ pub enum Reply {
         version: String,
         updates: UpdateState,
         desktop_mode: DesktopMode,
+        #[serde(default)]
+        welcome_repair: bool,
         setup: Option<SetupOptions>,
     },
     Applied(SettingsSnapshot),

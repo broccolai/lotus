@@ -66,7 +66,7 @@ Type: files; Name: "{app}\lotus-first-run.pending"
 Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: "Use Lotus at sign-in (admin approval)"; Check: not UpdatingDesktop; Flags: postinstall skipifsilent runasoriginaluser nowait
 
 [Icons]
-Name: "{group}\Lotus desktop choice"; Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"
+Name: "{group}\Lotus desktop choice"; Filename: "{code:PayloadDir}\lotus-shell.exe"; Parameters: "--choose-desktop"
 Name: "{group}\Lotus setup and recovery"; Filename: "{app}\Lotus setup and recovery.txt"
 
 [Code]
@@ -90,7 +90,17 @@ function CloseHandle(Handle: THandle): Boolean;
 
 var
   ShellLease: THandle;
-  ManualPayload, MigrateDesktop: Boolean;
+  ManualPayload, MigrateDesktop, WelcomeBeforeUpdate: Boolean;
+
+function WelcomeRegistered(): Boolean;
+var
+  Key: String;
+  Enabled: Cardinal;
+begin
+  Key := 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\' +
+    ExpandConstant('{localappdata}\Programs\Lotus\lotus-shell.exe');
+  Result := RegQueryDWordValue(HKLM64, Key, 'HandlesShellDesktopSwitchEvent', Enabled) and (Enabled = 1);
+end;
 
 function UpdatingDesktop(): Boolean;
 begin
@@ -203,6 +213,7 @@ begin
     Result := 'The desktop selection changed. Open Setup again.';
     Exit;
   end;
+  WelcomeBeforeUpdate := WelcomeRegistered();
   if IsPayloadUpdate() then
   begin
     if not FileExists(ExpandConstant('{app}\lotus-shell.exe')) or
@@ -366,6 +377,15 @@ var
 begin
   if CurStep <> ssPostInstall then Exit;
   if not IsPayloadUpdate() then RemoveLegacyStartupEntry();
+  if IsPayloadUpdate() or UpdatingDesktop() then
+  begin
+    if WelcomeRegistered() then
+      Log('Welcome handoff verified for the fixed launcher.')
+    else if WelcomeBeforeUpdate then
+      Log('Welcome handoff changed during setup. Check Lotus recovery settings.')
+    else
+      Log('Windows controls Welcome. Existing users can repair the handoff in Lotus.');
+  end;
   if not UpdatingDesktop() then Exit;
   if ManualPayload then Command := '--stage-installed-update'
   else Command := '--upgrade-sign-in';

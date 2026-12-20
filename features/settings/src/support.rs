@@ -17,15 +17,17 @@ pub(super) enum Event {
 #[derive(Default)]
 pub(super) struct State {
     mode: DesktopMode,
+    welcome_repair: bool,
     restart_required: bool,
     confirmation: Option<SupportAction>,
     feedback: Option<(Kind, &'static str)>,
 }
 
 impl State {
-    pub(super) fn new(mode: DesktopMode) -> Self {
+    pub(super) fn new(mode: DesktopMode, welcome_repair: bool) -> Self {
         Self {
             mode,
+            welcome_repair,
             ..Self::default()
         }
     }
@@ -81,6 +83,10 @@ impl State {
         );
         self.feedback = match outcome {
             SupportOutcome::Canceled => None,
+            SupportOutcome::WelcomeRepaired => {
+                self.welcome_repair = false;
+                Some((Kind::Success, "Ready for your next sign-in."))
+            }
             SupportOutcome::Exported => Some((
                 Kind::Success,
                 match action {
@@ -156,6 +162,15 @@ impl State {
                 ),
                 settings::section("Recovery", {
                     let mut rows = Vec::new();
+                    if self.welcome_repair {
+                        rows.push(action_row(
+                            "Desktop at sign-in",
+                            "Wait for your wallpaper before leaving Welcome.",
+                            "Repair",
+                            SupportAction::RepairWelcome,
+                            enabled,
+                        ));
+                    }
                     if self.mode == DesktopMode::Shell {
                         rows.push(action_row(
                             "Windows integration",
@@ -230,6 +245,7 @@ const fn pending_message(action: SupportAction) -> &'static str {
         SupportAction::ExportSettings | SupportAction::ExportDiagnostics => {
             "Preparing export…"
         }
+        SupportAction::RepairWelcome => "Waiting for Windows approval...",
         SupportAction::RestartIntegration => "Restarting Windows integration…",
         SupportAction::Reset => "Backing up and resetting Lotus…",
         SupportAction::FinishReset => "Restarting Lotus…",
@@ -238,6 +254,9 @@ const fn pending_message(action: SupportAction) -> &'static str {
 
 const fn failure_message(action: Option<SupportAction>) -> &'static str {
     match action {
+        Some(SupportAction::RepairWelcome) => {
+            "Could not repair sign-in. Approve with the same account."
+        }
         Some(SupportAction::ExportSettings) => "Lotus could not export its settings.",
         Some(SupportAction::ExportDiagnostics) => "Lotus could not save a debug snapshot.",
         Some(SupportAction::Reset) => "Lotus could not reset its settings.",

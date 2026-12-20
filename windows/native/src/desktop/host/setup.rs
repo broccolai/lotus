@@ -1,7 +1,7 @@
-//! The interactive setup command owns only the policy for this installation.
+//! Interactive setup owns the desktop choice and its matching Welcome handoff.
 //! All grant and profile writes stay in the original, unelevated process.
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
@@ -18,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, w};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
+use super::welcome::{self, Registration};
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\System";
 const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
@@ -28,6 +30,64 @@ fn shell(root: &Key, path: &str) -> Result<Option<String>> {
         Err(e) if e.code() == windows::core::HRESULT::from_win32(2) => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+fn launcher(exe: &Path) -> Result<PathBuf> {
+    let root = crate::system::folders::known_folder(&FOLDERID_LocalAppData)
+        .ok_or("Cannot find this user profile.")?
+        .join(r"Programs\Lotus");
+    let fixed = root.join("lotus-shell.exe");
+    let versioned = root
+        .join("releases")
+        .join(env!("CARGO_PKG_VERSION"))
+        .join("lotus-shell.exe");
+    if exe != fixed && exe != versioned {
+        return Err("Use the installed Lotus desktop choice with the same account.".into());
+    }
+    Ok(fixed)
+}
+
+fn repair_target(exe: &Path) -> Result<PathBuf> {
+    let fixed = launcher(exe)?;
+    let active = crate::update::boot_payload(&fixed)?.unwrap_or_else(|| fixed.clone());
+    if active != exe
+        || !super::selected_by_policy(&fixed)
+        || !super::running()
+        || crate::update::installed_root(exe).is_none()
+    {
+        return Err("Open Settings in the current Lotus desktop.".into());
+    }
+    Ok(fixed)
+}
+
+pub fn needs_welcome_repair() -> bool {
+    if !super::Supervisor::inherited().is_some_and(|s| s.active_sign_in()) {
+        return false;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|dock| repair_target(&dock.with_file_name("lotus-shell.exe")).ok())
+        .and_then(|fixed| welcome::registration(&fixed).ok())
+        == Some(Registration::Missing)
+}
+
+pub fn request_repair() -> Result<bool> {
+    let exe = std::env::current_exe()?.with_file_name("lotus-shell.exe");
+    let fixed = repair_target(&exe)?;
+    verify_desktop()?;
+    if !request(&exe, w!("--repair-welcome"))? {
+        return Ok(false);
+    }
+    if welcome::registration(&fixed)? != Registration::Enabled {
+        return Err("Windows did not retain the sign-in handoff.".into());
+    }
+    Ok(true)
+}
+
+pub fn apply_repair(exe: &Path) -> Result<()> {
+    let fixed = repair_target(exe)?;
+    welcome::change(&fixed, true)?;
+    Ok(())
 }
 
 fn check(exe: &Path, enable: bool) -> Result<()> {
@@ -80,6 +140,8 @@ pub fn verify_desktop() -> Result<()> {
 }
 
 pub fn apply(exe: &Path, enable: bool) -> Result<()> {
+    let fixed = launcher(exe)?;
+    let exe = fixed.as_path();
     check(exe, enable)?;
     let question = if enable {
         "Replace Windows Explorer with Lotus at sign-in?\n\nTo undo, open Lotus desktop choice. Windows Home may ignore this setting."
@@ -101,32 +163,43 @@ pub fn apply(exe: &Path, enable: bool) -> Result<()> {
     check(exe, enable)?;
     let key = CURRENT_USER.create(POLICY)?;
     if enable {
-        key.set_string("Shell", format!("\"{}\"", exe.display()))?;
+        let added = welcome::change(exe, true)?;
+        if let Err(error) = key.set_string("Shell", format!("\"{}\"", exe.display())) {
+            if added {
+                welcome::change(exe, false)?;
+            }
+            return Err(error.into());
+        }
     } else {
         key.remove_value("Shell")?;
+        // Never trap the user in Lotus if machine configuration is locked.
+        if let Err(error) = welcome::change(exe, false) {
+            crate::diagnostics::record_message("setup.welcome_cleanup", &error.to_string());
+        }
     }
     Ok(())
 }
 
-fn request(exe: &Path, enable: bool) -> Result<bool> {
+fn request(exe: &Path, command: windows::core::PCWSTR) -> Result<bool> {
     let file = HSTRING::from(exe.as_os_str());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>())?,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
         lpVerb: w!("runas"),
         lpFile: windows::core::PCWSTR(file.as_ptr()),
-        lpParameters: if enable {
-            w!("--select-lotus")
-        } else {
-            w!("--restore-windows")
-        },
+        lpParameters: command,
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
     // SAFETY: Parameters are fixed literals, the image is this installed executable,
     // and the process handle is transferred once and kept alive through the wait.
     unsafe {
-        ShellExecuteExW(&raw mut info)?;
+        if let Err(error) = ShellExecuteExW(&raw mut info) {
+            if error.code() == windows::core::HRESULT::from_win32(1223) {
+                return Ok(false);
+            }
+            return Err(error.into());
+        }
         if info.hProcess.is_invalid() {
             return Err("Windows did not return a setup process.".into());
         }
@@ -137,7 +210,12 @@ fn request(exe: &Path, enable: bool) -> Result<bool> {
         }
         let mut status = 1;
         GetExitCodeProcess(process, &raw mut status)?;
-        Ok(status == 0)
+        if status != 0 {
+            return Err(
+                "Desktop setup did not complete. Approve with the same account.".into(),
+            );
+        }
+        Ok(true)
     }
 }
 
@@ -147,14 +225,26 @@ pub fn choose(
     cancel: fn() -> Result<()>,
 ) -> Result<()> {
     let result = (|| -> Result<()> {
+        let helper = exe;
+        let fixed = launcher(helper)?;
+        let exe = fixed.as_path();
         let enable = !super::selected_by_policy(exe);
         check(exe, enable)?;
-        if !request(exe, enable)? {
+        if !request(
+            helper,
+            if enable {
+                w!("--select-lotus")
+            } else {
+                w!("--restore-windows")
+            },
+        )? {
             return Err("Desktop unchanged. Approve with the same Windows account.".into());
         }
         if enable {
             if let Err(error) = arm(exe, true) {
-                if super::selected_by_policy(exe) && !request(exe, false)? {
+                if super::selected_by_policy(exe)
+                    && !matches!(request(helper, w!("--restore-windows")), Ok(true))
+                {
                     return Err("Sign-in failed. Open Lotus desktop choice again to restore Windows before signing out.".into());
                 }
                 return Err(error);
