@@ -5,18 +5,76 @@ use std::time::{Duration, Instant};
 use lotus_core::settings::DockSettings;
 use lotus_dock::appbar::AppBarLayout;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::UI::WindowsAndMessaging::{
-    MSG, PM_QS_SENDMESSAGE, PeekMessageW, SPI_SETWORKAREA, SPIF_SENDCHANGE,
-    SystemParametersInfoW,
+use windows::Win32::Graphics::Gdi::{
+    DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW,
+    MONITORINFO, MONITORINFOEXW,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    EDD_GET_DEVICE_INTERFACE_NAME, MSG, PM_QS_SENDMESSAGE, PeekMessageW, SPI_SETWORKAREA,
+    SPIF_SENDCHANGE, SystemParametersInfoW,
+};
+use windows::core::PCWSTR;
 
 use super::host::Supervisor;
 use crate::window::DockWindow;
 use crate::window::display::{Display, ScreenArea, all_displays};
 
+// Coordinates can change when another display goes to sleep. Match the
+// physical output where possible, falling back to geometry for virtual screens.
+#[derive(PartialEq, Eq)]
+enum MonitorKey {
+    Device(Vec<u16>),
+    Bounds(ScreenArea),
+}
+
+fn monitor_key(screen: Display) -> MonitorKey {
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO {
+            cbSize: u32::try_from(size_of::<MONITORINFOEXW>())
+                .expect("monitor info fits DWORD"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: MONITORINFO is the first field and cbSize covers the extended buffer.
+    if !unsafe { GetMonitorInfoW(screen.monitor(), &raw mut info.monitorInfo) }.as_bool() {
+        return MonitorKey::Bounds(screen.bounds);
+    }
+    let mut device = DISPLAY_DEVICEW {
+        cb: u32::try_from(size_of::<DISPLAY_DEVICEW>()).expect("display device fits DWORD"),
+        ..Default::default()
+    };
+    for index in 0.. {
+        // SAFETY: the GDI name is terminated and User32 copies into our live buffer.
+        if !unsafe {
+            EnumDisplayDevicesW(
+                PCWSTR(info.szDevice.as_ptr()),
+                index,
+                &raw mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+        }
+        .as_bool()
+        {
+            break;
+        }
+        if device.StateFlags.contains(DISPLAY_DEVICE_ACTIVE) && device.DeviceID[0] != 0 {
+            return MonitorKey::Device(
+                device
+                    .DeviceID
+                    .split(|c| *c == 0)
+                    .next()
+                    .unwrap_or_default()
+                    .to_vec(),
+            );
+        }
+    }
+    MonitorKey::Bounds(screen.bounds)
+}
+
 struct Lease {
-    bounds: ScreenArea,
-    applied: ScreenArea,
+    key: MonitorKey,
+    inset: i32,
 }
 
 #[derive(Default)]
@@ -51,29 +109,26 @@ impl WorkAreas {
         dock: &DockWindow,
         reserve: impl Fn(Display, ScreenArea) -> windows::core::Result<()>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let displays = all_displays()?;
-        self.0.retain(|lease| {
-            let Some(screen) = displays
-                .iter()
-                .find(|d| d.bounds == lease.bounds && d.work_area == lease.applied)
-            else {
-                return false;
-            };
+        let mut secondary = Vec::new();
+        let mut release_error = None;
+        for screen in all_displays()? {
+            let key = monitor_key(screen);
+            // Keep disconnected monitors until they return. Relinquish ownership
+            // if another application changed the bottom edge in the meantime.
+            self.0
+                .retain(|l| l.key != key || l.owns(screen.bounds, screen.work_area));
+            let existing = self.0.iter().position(|lease| lease.key == key);
             if settings.auto_hide_dock
                 || (!screen.is_primary() && !settings.show_on_all_monitors)
             {
-                return set_area(lease.original()).is_err();
-            }
-            true
-        });
-        if settings.auto_hide_dock {
-            dock.clear_appbar_ownership();
-            dock.refresh_placement(settings)?;
-            return Ok(());
-        }
-        let mut secondary = Vec::new();
-        for screen in displays {
-            if !screen.is_primary() && !settings.show_on_all_monitors {
+                if let Some(index) = existing {
+                    match set_area(original(screen)) {
+                        Ok(()) => {
+                            self.0.swap_remove(index);
+                        }
+                        Err(error) => release_error = Some(error),
+                    }
+                }
                 continue;
             }
             let dpi = screen.dpi()?;
@@ -93,7 +148,6 @@ impl WorkAreas {
                 bottom: layout.reserved_rect().top,
                 ..screen.work_area
             };
-            let existing = self.0.iter_mut().find(|l| l.bounds == screen.bounds);
             // Never shrink an unrelated bottom reservation. An identical strip
             // can remain after the supervisor replaces a crashed child.
             if existing.is_none()
@@ -105,13 +159,14 @@ impl WorkAreas {
             if screen.work_area != target {
                 reserve(screen, target)?;
             }
-            if let Some(lease) = existing {
-                lease.applied = target;
+            let lease = Lease {
+                key,
+                inset: screen.bounds.bottom - target.bottom,
+            };
+            if let Some(index) = existing {
+                self.0[index] = lease;
             } else {
-                self.0.push(Lease {
-                    bounds: screen.bounds,
-                    applied: target,
-                });
+                self.0.push(lease);
             }
             if screen.is_primary() {
                 dock.apply_appbar_layout(layout, settings)?;
@@ -119,29 +174,43 @@ impl WorkAreas {
                 secondary.push((screen.bounds, layout.reserved_rect()));
             }
         }
-        dock.set_secondary_reservations(secondary);
+        if settings.auto_hide_dock {
+            dock.clear_appbar_ownership();
+            dock.refresh_placement(settings)?;
+        } else {
+            dock.set_secondary_reservations(secondary);
+        }
+        if let Some(error) = release_error {
+            return Err(error.into());
+        }
         Ok(())
     }
 }
 
 impl Lease {
-    fn original(&self) -> ScreenArea {
-        ScreenArea {
-            bottom: self.bounds.bottom,
-            ..self.applied
-        }
+    fn owns(&self, bounds: ScreenArea, work: ScreenArea) -> bool {
+        bounds.bottom.saturating_sub(work.bottom) == self.inset
+    }
+}
+
+fn original(screen: Display) -> ScreenArea {
+    ScreenArea {
+        bottom: screen.bounds.bottom,
+        ..screen.work_area
     }
 }
 
 impl Drop for WorkAreas {
     fn drop(&mut self) {
         if let Ok(displays) = all_displays() {
-            for lease in &self.0 {
-                if displays
+            for screen in displays {
+                let key = monitor_key(screen);
+                if self
+                    .0
                     .iter()
-                    .any(|d| d.bounds == lease.bounds && d.work_area == lease.applied)
+                    .any(|l| l.key == key && l.owns(screen.bounds, screen.work_area))
                 {
-                    let _ = set_area(lease.original());
+                    let _ = set_area(original(screen));
                 }
             }
         }
