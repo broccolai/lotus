@@ -2,8 +2,9 @@ use lotus_core::activation::{ActivationDecision, decide_activation};
 use lotus_core::dock::DockItem;
 use lotus_core::window::{TrackedWindowKey, WindowId, WindowInfo};
 use lotus_windows::applications::activation::{
-    ActivationCompletion, ActivationError, execute_activation, force_window_close,
-    poll_restore, request_window_close, switch_window, take_force_close_failures,
+    ActivationCompletion, ActivationError, execute_activation, focus_window,
+    force_window_close, poll_restore, request_window_close, switch_window,
+    take_force_close_failures,
 };
 use lotus_windows::system::dialog::show_error;
 
@@ -74,7 +75,13 @@ enum NativeOutcome {
 pub(crate) fn activate_exact(
     key: TrackedWindowKey,
 ) -> Result<ActivationOutcome, ActivationError> {
-    activate_exact_with(key, native_switch)
+    activate_exact_with(key, focus_window)
+}
+
+pub(crate) fn commit_task_switch(
+    key: TrackedWindowKey,
+) -> Result<ActivationOutcome, ActivationError> {
+    activate_exact_with(key, switch_window)
 }
 
 pub(crate) fn launch(item: &DockItem) -> Result<ActivationOutcome, ActivationError> {
@@ -140,9 +147,12 @@ pub(crate) fn request_close(
 
 fn activate_exact_with(
     key: TrackedWindowKey,
-    operation: impl FnOnce(TrackedWindowKey) -> Result<NativeOutcome, ActivationError>,
+    operation: impl FnOnce(TrackedWindowKey) -> Result<ActivationCompletion, ActivationError>,
 ) -> Result<ActivationOutcome, ActivationError> {
-    match operation(key)? {
+    match operation(key)
+        .map(native_completion)
+        .or_else(classify_native_error)?
+    {
         NativeOutcome::Completed => Ok(ActivationOutcome::Focused(key)),
         NativeOutcome::Disappeared => {
             record_stale_target(
@@ -267,12 +277,6 @@ fn request_close_with(
         NativeOutcome::ForegroundDenied => Ok(ActivationOutcome::ForegroundDenied),
         NativeOutcome::Requested => Ok(ActivationOutcome::Requested),
     }
-}
-
-fn native_switch(key: TrackedWindowKey) -> Result<NativeOutcome, ActivationError> {
-    switch_window(key)
-        .map(native_completion)
-        .or_else(classify_native_error)
 }
 
 fn native_activation(

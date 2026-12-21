@@ -212,6 +212,13 @@ fn focus(
     if unsafe { IsIconic(existing.hwnd) }.as_bool() {
         return restore::switch(window, target);
     }
+    focus_visible(window, target)
+}
+
+fn focus_visible(
+    window: TrackedWindowKey,
+    target: restore::Target,
+) -> Result<ActivationCompletion, ActivationError> {
     let claim = restore::activate(window, target)?;
     match claim {
         FocusClaim::Owned => Ok(ActivationCompletion::Completed),
@@ -229,7 +236,18 @@ pub fn focus_window(
 pub fn switch_window(
     window: TrackedWindowKey,
 ) -> Result<ActivationCompletion, ActivationError> {
-    focus_window(window)
+    // Alt+Tab commits a task switch even when the selected window isn't
+    // minimized. The nonactivating switcher may never receive foreground input.
+    measure_activation(|| {
+        let existing = existing_window(window)?;
+        restore::cancel();
+        if unsafe {
+            GetForegroundWindow() == existing.hwnd && !IsIconic(existing.hwnd).as_bool()
+        } {
+            return Ok(ActivationCompletion::Completed);
+        }
+        restore::switch(window, restore::Target::Exact)
+    })
 }
 
 pub fn request_window_close(window: TrackedWindowKey) -> Result<(), ActivationError> {
