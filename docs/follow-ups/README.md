@@ -11,7 +11,7 @@ when the first finding lands. Check related areas before filing a duplicate.
 | Native window tracking | [tracking.md](tracking.md) |
 | Jump Lists | [jump-lists.md](jump-lists.md) |
 | Native notification banners | [banners.md](banners.md) |
-| Emoji picker and clipboard history | `emoji.md` |
+| Emoji picker and clipboard history | [emoji.md](emoji.md) |
 | Snap flyout stability | `snap.md` |
 | Idle CPU and wakeups | [idle.md](idle.md) |
 | Architecture and code quality | [architecture.md](architecture.md) |
