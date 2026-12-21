@@ -1,5 +1,6 @@
 //! The standalone desktop stays responsive independently of the dock process.
 mod background;
+pub mod compatibility;
 mod controller;
 mod desktop_view;
 pub mod start_route;
