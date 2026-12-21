@@ -423,7 +423,7 @@ pub(super) fn discard_one_use() -> Result<()> {
 
 // Read-only eligibility check under the same marker transaction as recovery.
 // The dispatched supervisor still has to claim and verify every grant itself.
-pub(super) fn recover_update(launcher: &Path) -> Result<bool> {
+pub(super) fn recover_update(launcher: &Path) -> Result<Option<PathBuf>> {
     let markers = Markers::open()?;
     Ok(lotus_windows::update::recover_startup(launcher, || {
         if host::running()

@@ -75,6 +75,35 @@ impl UpdateOwner {
     }
 }
 
+// A legacy fixed launcher waits for its direct child. Check both process
+// lifetimes around the image lookup so a recycled PID cannot attest to dispatch.
+pub(super) fn launched_by(launcher: &std::path::Path) -> Option<UpdateOwner> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let child = capture_owner(std::process::id()).ok()??;
+    // SAFETY: The snapshot is owned until enumeration ends. Both APIs write
+    // only to the initialized PROCESSENTRY32W with its matching size.
+    let snapshot =
+        ProcessHandle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).ok()?,
+        ..Default::default()
+    };
+    unsafe { Process32FirstW(snapshot.0, &raw mut entry) }.ok()?;
+    while entry.th32ProcessID != child.process_id {
+        unsafe { Process32NextW(snapshot.0, &raw mut entry) }.ok()?;
+    }
+    let parent = capture_owner(entry.th32ParentProcessID).ok()??;
+    let path = crate::applications::window_tracker::process_image_path(parent.process_id)?;
+    (parent.creation_time <= child.creation_time
+        && super::paths_equal(&path, launcher)
+        && parent.is_running().ok()?)
+    .then_some(parent)
+}
+
 struct ProcessHandle(HANDLE);
 
 impl Drop for ProcessHandle {

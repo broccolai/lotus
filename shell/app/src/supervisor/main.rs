@@ -9,7 +9,7 @@ mod permission;
 mod session;
 
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use lotus_windows::desktop::{host, return_to_windows, shell_present};
@@ -85,52 +85,77 @@ fn run() -> Result<()> {
         Some("--cancel-native") => return permission::cancel_native(),
         Some("--arm-once") => return arm(&executable, false),
         Some("--enable-sign-in") => return arm(&executable, true),
-        None if argument.is_none() => {
-            let root = lotus_windows::update::installed_root(&executable);
-            let launcher =
-                root.map_or_else(|| executable.clone(), |dir| dir.join("lotus-shell.exe"));
-            if !host::selected_by_policy(&launcher) {
-                return Err("No matching desktop choice".into());
-            }
-            if executable == launcher && lotus_windows::update::failed_startup(&launcher) {
-                match recover_update(&launcher) {
-                    Ok(true) => record_message(
-                        "update.rollback",
-                        "Selected the last healthy release",
-                    ),
-                    Ok(false) => {}
-                    Err(error) => record_message("update.rollback", &error.to_string()),
-                }
-            }
-            match lotus_windows::update::boot_payload(&launcher) {
-                Ok(Some(payload)) if executable == launcher => {
-                    return supervise(&payload);
-                }
-                Ok(Some(payload)) if payload == executable => (),
-                Ok(None) if launcher == executable => (),
-                _ => return return_to_windows(),
-            }
-            return start(&executable, false);
-        }
+        None if argument.is_none() => return boot(&executable),
         _ => return Err("No matching per-user custom shell policy".into()),
     };
     start(&executable, rehearsal)
 }
 
+fn boot(executable: &Path) -> Result<()> {
+    use lotus_windows::update::{boot_payload, failed_startup, installed_root};
+
+    let launcher = installed_root(executable)
+        .map_or_else(|| executable.to_owned(), |dir| dir.join("lotus-shell.exe"));
+    if !host::selected_by_policy(&launcher) {
+        return Err("No matching desktop choice".into());
+    }
+    let fixed = executable == launcher;
+    let Ok(selected) = boot_payload(&launcher) else {
+        return return_to_windows();
+    };
+    if !fixed && selected.as_deref() != Some(executable) {
+        return Err("This supervisor is no longer selected".into());
+    }
+    if failed_startup(&launcher)? {
+        let target = match recover_update(&launcher) {
+            Ok(Some(target)) => target,
+            Ok(None) => return recover_desktop(),
+            Err(error) => {
+                record_message("update.rollback", &error.to_string());
+                return recover_desktop();
+            }
+        };
+        record_message("update.rollback", "Selected the last healthy release");
+        // A legacy root is already waiting on us. Forward once to the exact
+        // confirmed predecessor, which rechecks selection before claiming.
+        if !host::selected_by_policy(&launcher)
+            || !boot_payload(&launcher)
+                .is_ok_and(|s| s.as_deref().unwrap_or(&launcher) == target)
+        {
+            return recover_desktop();
+        }
+        if target == executable {
+            return start(executable, false);
+        }
+        return supervise(&target);
+    }
+    if fixed && let Some(payload) = selected {
+        return supervise(&payload);
+    }
+    start(executable, false)
+}
+
+fn recover_desktop() -> Result<()> {
+    if host::running() {
+        return Ok(());
+    }
+    return_to_windows()
+}
+
 // Never hold these across child dispatch. The child acquires its own leases
 // and independently verifies the receipt, policy and sign-in permission.
-fn recover_update(launcher: &Path) -> Result<bool> {
+fn recover_update(launcher: &Path) -> Result<Option<PathBuf>> {
     let Some(_supervisor) = SingleInstance::acquire_supervisor()? else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(_maintenance) = SingleInstance::acquire_shell_lease()? else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(_dock) = SingleInstance::acquire(
         lotus_windows::system::startup::StartupMode::StandaloneShell,
     )?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let _profile = permission::claim_profile()?;
     permission::recover_update(launcher)
@@ -189,6 +214,7 @@ fn start(executable: &Path, rehearsal: bool) -> Result<()> {
             let selected = lotus_windows::update::boot_payload(launcher)?;
             if selected.as_deref().unwrap_or(launcher) != executable
                 || !host::selected_by_policy(launcher)
+                || lotus_windows::update::failed_startup(launcher)?
             {
                 return Ok((None, Some(lease)));
             }

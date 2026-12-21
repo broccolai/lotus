@@ -1,6 +1,7 @@
 //! All transitions use the update journal lease. Only a current supervisor can
 //! finish Checking. Losing that process loses the right to report failure.
-//! The fixed root must itself have completed this protocol before staging.
+//! A legacy root can delegate to a participating payload. Only the selected
+//! direct child may recover, and only to a confirmed versioned predecessor.
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::windows::fs::MetadataExt;
@@ -128,8 +129,8 @@ impl Release {
     }
 }
 
-// Only canonical bytes from this writer participate. A legacy writer drops
-// generation, and an unknown routing field cannot round-trip through Selection.
+// Canonical pre.13 bytes can identify a healthy baseline. Only a new writer's
+// generation can identify a failure trial. Unknown routing cannot round-trip.
 fn receipt(root: &Path) -> Result<Option<Hash>, Error> {
     let path = root.join(RECEIPT);
     if !plain(&path)? {
@@ -138,7 +139,7 @@ fn receipt(root: &Path) -> Result<Option<Hash>, Error> {
     let bytes =
         read_bounded(File::open(path).map_err(delivery)?, 4096).map_err(delivery)?;
     let selected: Selection = serde_json::from_slice(&bytes).map_err(delivery)?;
-    if selected.generation.as_ref().is_none_or(String::is_empty)
+    if selected.generation.as_ref().is_some_and(String::is_empty)
         || serde_json::to_vec(&selected).map_err(delivery)? != bytes
     {
         return Err(Error::InvalidSource);
@@ -185,6 +186,7 @@ impl Record {
                 .cmp_precedence(&parse(&prior.version)?)
                 .is_gt()
             && self.selected(root)?
+            && selection(root)?.is_some_and(|s| s.generation.is_some())
             && self.current.matches(root, true)?
             && prior.matches(root, false)?)
         .then_some(prior))
@@ -267,8 +269,8 @@ impl StartupAttempt {
         {
             return Ok(None);
         }
-        // Only the fixed supervisor can establish support from scratch.
-        // Payload-only upgrades on legacy launchers stay unarmed.
+        // No versioned process can start or replace a trial by direct invocation.
+        // The old launcher waits for this child throughout the sign-in.
         let old = if fixed {
             read(&root).ok().flatten()
         } else {
@@ -282,11 +284,18 @@ impl StartupAttempt {
         }) {
             return Ok(None);
         }
-        let mut record = if fixed {
+        if !fixed
+            && (owner::launched_by(&root.join(SHELL)).is_none()
+                || !paths_equal(&exe, &payload(&root, VERSION)?.join(SHELL))
+                || selection(&root)?.is_none_or(|s| s.version != VERSION))
+        {
+            return Ok(None);
+        }
+        let mut record = if fixed || old.is_none() {
             Record {
-                launcher: hash(&exe)?,
-                current: identify(&root, true, VERSION)?,
-                receipt: None,
+                launcher: hash(&root.join(SHELL))?,
+                current: identify(&root, fixed, VERSION)?,
+                receipt: receipt(&root)?,
                 prior: None,
                 phase: Phase::Closed,
             }
@@ -294,6 +303,9 @@ impl StartupAttempt {
             let Some(mut r) = old else {
                 return Ok(None);
             };
+            if r.phase == Phase::Failed {
+                return Ok(None);
+            }
             // Publication may have stopped between committing the receipt
             // and arming it. A matching launcher can observe fresh health
             // for this generation, but cannot reconstruct a failure trial.
@@ -397,43 +409,84 @@ pub(in crate::update) fn confirm() -> Result<(), Error> {
     Ok(())
 }
 
-pub fn failed_startup(launcher: &Path) -> bool {
-    installed_root(launcher).is_some_and(|root| {
-        paths_equal(launcher, &root.join(SHELL))
-            && read(&root).is_ok_and(|r| r.is_some_and(|r| r.phase == Phase::Failed))
-    })
-}
-
-/// Only the fixed launcher calls this with profile, maintenance, supervisor
-/// and permission leases held. A failed promotion cannot retry on next boot.
-pub fn recover_startup(
-    launcher: &Path,
-    permitted: impl Fn() -> bool,
-) -> Result<bool, Error> {
+/// Reject a directly invoked trial before it can claim sign-in permission.
+/// A recovered healthy child is allowed to start, but cannot forward again.
+pub fn failed_startup(launcher: &Path) -> Result<bool, Error> {
     let Some(root) = installed_root(launcher) else {
         return Ok(false);
     };
-    if !paths_equal(launcher, &root.join(SHELL)) {
+    let Ok(Some(record)) = read(&root) else {
         return Ok(false);
+    };
+    if !matches!(record.phase, Phase::Armed | Phase::Failed)
+        || !record.selected(&root).unwrap_or(false)
+    {
+        return Ok(false);
+    }
+    let exe = std::env::current_exe().map_err(Error::CurrentExecutable)?;
+    if !paths_equal(launcher, &root.join(SHELL))
+        || (!paths_equal(&exe, launcher)
+            && (record.current.version != VERSION
+                || !paths_equal(&exe, &payload(&root, VERSION)?.join(SHELL))
+                || owner::launched_by(launcher).is_none()))
+    {
+        return Err(Error::InvalidSource);
+    }
+    Ok(record.phase == Phase::Failed)
+}
+
+/// Called under profile, maintenance, dock, supervisor and permission leases.
+/// Return the exact promoted shell. A versioned child never redispatches an
+/// arbitrary later selection, and cannot promote to the running fixed root.
+pub fn recover_startup(
+    launcher: &Path,
+    permitted: impl Fn() -> bool,
+) -> Result<Option<PathBuf>, Error> {
+    let exe = std::env::current_exe().map_err(Error::CurrentExecutable)?;
+    let Some(root) = installed_root(&exe) else {
+        return Ok(None);
+    };
+    if !paths_equal(launcher, &root.join(SHELL)) {
+        return Ok(None);
     }
     let _lock = lock_update_journal()?;
     let Some(mut record) = read(&root)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    if record.phase != Phase::Failed || !permitted() {
-        return Ok(false);
+    if record.phase != Phase::Failed || !record.selected(&root)? || !permitted() {
+        return Ok(None);
     }
+    let parent = if paths_equal(&exe, launcher) {
+        None
+    } else {
+        if record.current.fixed
+            || record.current.version != VERSION
+            || !paths_equal(&exe, &payload(&root, VERSION)?.join(SHELL))
+            || record.prior.as_ref().is_none_or(|p| p.fixed)
+            || record.current != identify(&root, false, VERSION)?
+        {
+            return Ok(None);
+        }
+        let Some(parent) = owner::launched_by(launcher) else {
+            return Ok(None);
+        };
+        Some(parent)
+    };
     record.phase = Phase::Closed;
     record.save(&root)?;
     let Some(prior) = record.fallback(&root)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    if !record.selected(&root)? || !permitted() {
-        return Ok(false);
+    let target = directory(&root, prior.fixed, &prior.version)?.join(SHELL);
+    if !record.selected(&root)?
+        || !permitted()
+        || parent.is_some_and(|p| !p.is_running().unwrap_or(false))
+    {
+        return Ok(None);
     }
     if prior.fixed {
         if prior.version != VERSION {
-            return Ok(false);
+            return Ok(None);
         }
         fs::remove_file(root.join(RECEIPT)).map_err(delivery)?;
     } else {
@@ -459,5 +512,5 @@ pub fn recover_startup(
         phase: Phase::Healthy,
     };
     restored.save(&root)?;
-    Ok(true)
+    Ok(Some(target))
 }
