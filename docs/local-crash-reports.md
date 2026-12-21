@@ -1,16 +1,54 @@
 # Local crash reports
 
-Run `powershell.exe -NoProfile -File scripts/diagnostics/read-crashes.ps1` from
-the repository. It reads the current and previous Lotus log and lists local dump
-timestamps and sizes. It does not read dump contents. No uploads are performed.
+## Open the automatic report
 
-The supervisor records nonzero desktop and dock exits, including the stage,
-exit status, lifetime and component version. The root launcher can also record
-a failed versioned supervisor once the launcher itself has been updated.
-The log header version belongs to the observer. During a rolling update it
-can differ from the payload. A timeout, intentional termination or nonzero
-exit is not proof of an unhandled exception. A panic hook can also see caught
-panics. A fail-fast may skip that hook and every in-process cleanup path.
+Press Win+R and open `%LOCALAPPDATA%\Lotus\crashes`. Read `timeline.txt` in
+Notepad, then `timeline.previous.txt` for older events. Each holds up to 64 KiB.
+These files are written by the observing parent, independently of Windows Error
+Reporting, dump settings and the child's panic hook. No setup, debugger, network
+connection or upload is involved. The first event creates the folder.
+
+From a repository checkout, this read-only command also merges panic markers
+and older exits from both application logs and lists dump times and sizes.
+It does not read dump contents or print arbitrary log messages.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/diagnostics/read-crashes.ps1
+```
+
+## Read an incident
+
+Find the local time and follow the same `observer_pid`. The observer is the
+parent process. `role`, `pid` and `version` identify the child and its selected
+release directory, assuming the observer's version for an unversioned sibling.
+For example, a pre.7 supervisor can start a pre.7 DesktopView and a pre.10 Dock.
+Check each component's latest Started and Ready rows. DesktopView includes
+native services and DesktopOnly runs the browser alone. The desktop thread ID
+at readiness identifies the registered shell window owner.
+
+* SpawnFailed means process creation failed. PID zero is a placeholder and
+  win32 gives the OS error when available. An exit during Starting or Replacing
+  occurred before observed readiness. A timeout can lead to forced termination.
+* Exit shows the full unsigned Windows status. elapsed_ms measures time since
+  the launch attempt until observation. When available, lifetime_ms and cpu_ms
+  come from Windows process creation, exit and CPU times on the retained handle.
+  CPU time sums all threads. The supervisor may notice an exit on a later tick.
+* For desktop recovery look for Replacing / Started with a new PID, then
+  Replaced / Ready. RecoveryUnavailable means the supervisor lost the view.
+  For dock failures follow Retry through the next Started and Ready, or
+  RetriesExhausted. A retry decision alone does not establish recovery.
+* A panic marker means the Rust panic hook ran, even for a caught panic.
+  A fail-fast can bypass every hook. Status `0xC0000409` is consistent with
+  fail-fast. An exit code alone cannot establish the exception, subcode,
+  faulting module, stack or cause. A process can also return a status explicitly.
+
+The updated supervisor must be running to observe dock and desktop events.
+An updated root launcher can observe a separate versioned supervisor. An
+unobserved process cannot report its own sudden death reliably. Existing
+installations gain no retroactive evidence. Writes are best effort. An
+unwritable timeline leaves nonzero exits in the normal numeric log when
+possible. The support export retains those numeric states. The local timeline
+contains no paths, window titles, command lines, panic text or memory.
 
 ## Optional Windows dumps
 

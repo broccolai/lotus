@@ -1,3 +1,4 @@
+pub mod child;
 pub(crate) mod process_resources;
 pub mod responsiveness;
 mod support_report;
@@ -66,30 +67,12 @@ pub fn record_state(context: &'static str, fields: &[(&'static str, u64)]) {
     write_entry("state", context, &format!("@state {details}"));
 }
 
-/// The log header identifies the observer. During a staged update the observed
-/// binary may be newer. Never export payload paths or command lines.
-pub fn record_child_failure(
-    context: &'static str,
-    payload: &Path,
-    status: std::process::ExitStatus,
-    elapsed: std::time::Duration,
-) {
-    let release = payload.parent().filter(|directory| {
-        directory.parent().and_then(Path::file_name)
-            == Some(std::ffi::OsStr::new("releases"))
-    });
-    let version = release
-        .and_then(Path::file_name)
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or(env!("CARGO_PKG_VERSION"));
-    record_exit_state(context, version, status, elapsed);
-}
-
-pub(crate) fn record_exit_state(
+fn record_exit_state(
     context: &'static str,
     version: &str,
     status: std::process::ExitStatus,
     elapsed: std::time::Duration,
+    reported: bool,
 ) {
     let Some(code) = status.code().filter(|code| *code != 0) else {
         return;
@@ -115,6 +98,9 @@ pub(crate) fn record_exit_state(
         {
             fields.push(("prerelease", pre));
         }
+    }
+    if reported {
+        fields.push(("local_report", 1));
     }
     record_state(context, &fields);
 }

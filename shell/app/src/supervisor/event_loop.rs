@@ -128,7 +128,9 @@ fn tick(
         Poll::Stopped { next, .. } => Ok(Some(next)),
         Poll::Failed => {
             *failures += 1;
-            if *failures > 2 {
+            let retry = *failures <= 2;
+            dock.failure(*failures, retry);
+            if !retry {
                 return Err("Stopped after three consecutive dock failures".into());
             }
             record_message("shell.recovery", "Retrying dock after failure");

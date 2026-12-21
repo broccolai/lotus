@@ -11,6 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::{Supervisor, desktop_view};
+use crate::diagnostics::child::{Report, Role, Stage};
 use crate::diagnostics::record_message;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -89,7 +90,7 @@ enum Phase {
 pub(super) struct DesktopView {
     host: HWND,
     child: Child,
-    launched: Instant,
+    report: Report,
     phase: Phase,
     with_services: bool,
 }
@@ -108,14 +109,21 @@ impl DesktopView {
         let deadline = Instant::now() + START_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(status) = view.child.try_wait()? {
-                view.log_exit(status, "startup");
+                view.report.exit(
+                    &view.child,
+                    status,
+                    Stage::Starting,
+                    "shell.exit.desktop_starting",
+                );
                 return Err("Desktop child exited before readiness".into());
             }
-            if view.thread().is_some() {
+            if let Some(tid) = view.thread() {
+                view.report.ready(Stage::Running, tid);
                 return Ok(view);
             }
             std::thread::sleep(Duration::from_millis(40));
         }
+        view.report.timeout(Stage::Starting, 0);
         Err("Timed out waiting for Windows desktop".into())
     }
 
@@ -125,18 +133,23 @@ impl DesktopView {
         }
         let mut command = Command::new(std::env::current_exe()?);
         super::attach(&mut command, false);
+        let (argument, role) = if with_services {
+            ("--desktop-view", Role::DesktopView)
+        } else {
+            ("--desktop-only", Role::DesktopOnly)
+        };
+        let stage = if matches!(phase, Phase::Original) {
+            Stage::Starting
+        } else {
+            Stage::Replacing
+        };
+        let (child, report) = Report::spawn(command.arg(argument), role, stage)?;
         let view = Self {
             host,
-            launched: Instant::now(),
-            with_services,
-            child: command
-                .arg(if with_services {
-                    "--desktop-view"
-                } else {
-                    "--desktop-only"
-                })
-                .spawn()?,
+            child,
+            report,
             phase,
+            with_services,
         };
         // SAFETY: The host outlives this child guard, including all error exits.
         unsafe {
@@ -151,33 +164,14 @@ impl DesktopView {
         Ok(view)
     }
 
-    fn log_exit(&self, status: std::process::ExitStatus, stage: &str) {
-        if !status.success() {
-            let context = match self.phase {
-                Phase::Original => "shell.exit.desktop",
-                Phase::Replacing(_) => "shell.exit.replacement_starting",
-                Phase::Replaced => "shell.exit.replacement",
-                Phase::Stopping => "shell.exit.replacement_timeout",
-            };
-            crate::diagnostics::record_exit_state(
-                context,
-                env!("CARGO_PKG_VERSION"),
-                status,
-                self.launched.elapsed(),
-            );
-        }
-        let code = status.code().map_or_else(
-            || "unknown".to_owned(),
-            |code| format!("0x{:08X}", code.cast_unsigned()),
-        );
-        crate::diagnostics::record_diagnostic(
-            LOG,
-            &format!(
-                "Desktop child exited pid={} stage={stage} code={code} lifetime_ms={}",
-                self.child.id(),
-                self.launched.elapsed().as_millis()
-            ),
-        );
+    fn log_exit(&self, status: std::process::ExitStatus) {
+        let (stage, context) = match self.phase {
+            Phase::Original => (Stage::Running, "shell.exit.desktop"),
+            Phase::Replacing(_) => (Stage::Replacing, "shell.exit.replacement_starting"),
+            Phase::Replaced => (Stage::Replaced, "shell.exit.replacement"),
+            Phase::Stopping => (Stage::Timeout, "shell.exit.replacement_timeout"),
+        };
+        self.report.exit(&self.child, status, stage, context);
     }
 
     fn thread(&self) -> Option<u32> {
@@ -206,15 +200,7 @@ impl DesktopView {
                 return Unchanged;
             }
             Ok(Some(status)) => {
-                self.log_exit(
-                    status,
-                    match self.phase {
-                        Phase::Original => "original",
-                        Phase::Replacing(_) => "replacement-startup",
-                        Phase::Replaced => "replacement",
-                        Phase::Stopping => "replacement-timeout",
-                    },
-                );
+                self.log_exit(status);
                 if matches!(self.phase, Phase::Original) {
                     match Self::spawn(
                         self.host,
@@ -223,27 +209,24 @@ impl DesktopView {
                     ) {
                         Ok(next) => {
                             *self = next;
-                            crate::diagnostics::record_diagnostic(
-                                LOG,
-                                "Replacing desktop child",
-                            );
                             return Replacing;
                         }
                         Err(error) => record_message(LOG, &error.to_string()),
                     }
                 }
+                self.report.desktop_lost();
                 return Lost;
             }
             Ok(None) => {}
         }
         if let Phase::Replacing(since) = self.phase {
-            if self.thread().is_some() {
+            if let Some(tid) = self.thread() {
                 self.phase = Phase::Replaced;
-                crate::diagnostics::record_diagnostic(LOG, "Replacement desktop ready");
+                self.report.ready(Stage::Replaced, tid);
                 return Recovered;
             }
             if since.elapsed() >= START_TIMEOUT {
-                record_message(LOG, "Replacement desktop timed out");
+                self.report.timeout(Stage::Replacing, 0);
                 self.phase = Phase::Stopping;
             }
         }
@@ -266,6 +249,12 @@ impl DesktopView {
                 }
             }
             if let Ok(Some(status)) = self.child.try_wait() {
+                self.report.exit(
+                    &self.child,
+                    status,
+                    Stage::Stopping,
+                    "shell.exit.desktop_stopping",
+                );
                 return status.success() && matches!(self.phase, Phase::Original);
             }
             let _ = self.child.kill();

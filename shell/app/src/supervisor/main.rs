@@ -13,6 +13,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use lotus_windows::desktop::{host, return_to_windows, shell_present};
+use lotus_windows::diagnostics::child::{Report, Role, Stage};
 use lotus_windows::diagnostics::record_message;
 use lotus_windows::system::dialog::show_unowned_error;
 use lotus_windows::system::single_instance::SingleInstance;
@@ -90,26 +91,7 @@ fn run() -> Result<()> {
             }
             match lotus_windows::update::boot_payload(&launcher) {
                 Ok(Some(payload)) if executable == launcher => {
-                    let started = std::time::Instant::now();
-                    return match Command::new(&payload).status() {
-                        Ok(status) if status.success() => Ok(()),
-                        Ok(status) => {
-                            lotus_windows::diagnostics::record_child_failure(
-                                "shell.exit.supervisor",
-                                &payload,
-                                status,
-                                started.elapsed(),
-                            );
-                            return_to_windows()
-                        }
-                        Err(error) => {
-                            lotus_windows::diagnostics::record_error(
-                                "shell.supervisor_start",
-                                &error,
-                            );
-                            return_to_windows()
-                        }
-                    };
+                    return supervise(&payload);
                 }
                 Ok(Some(payload)) if payload == executable => (),
                 Ok(None) if launcher == executable => (),
@@ -193,4 +175,25 @@ fn start(executable: &Path, rehearsal: bool) -> Result<()> {
         return_to_windows()?;
     }
     result.map(|_| ())
+}
+
+fn supervise(payload: &Path) -> Result<()> {
+    let result = Report::spawn(
+        &mut Command::new(payload),
+        Role::Supervisor,
+        Stage::Starting,
+    )
+    .and_then(|(mut child, report)| {
+        let status = child.wait()?;
+        report.exit(&child, status, Stage::Supervised, "shell.exit.supervisor");
+        Ok(status)
+    });
+    match result {
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => return_to_windows(),
+        Err(error) => {
+            lotus_windows::diagnostics::record_error("shell.supervisor_start", &error);
+            return_to_windows()
+        }
+    }
 }

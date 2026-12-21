@@ -5,7 +5,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use lotus_windows::desktop::{dock_blocked, host};
-use lotus_windows::diagnostics::{record_diagnostic, record_error, record_message};
+use lotus_windows::diagnostics::child::{Report, Role, Stage};
+use lotus_windows::diagnostics::record_error;
 
 use super::Result;
 
@@ -35,8 +36,7 @@ pub(super) enum Poll {
 
 pub(super) struct Dock {
     child: Child,
-    launched: Instant,
-    payload: std::path::PathBuf,
+    report: Report,
     phase: Phase,
     misses: u8,
     healthy: u8,
@@ -62,16 +62,14 @@ impl Dock {
         if settings {
             command.arg("--open-settings");
         }
-        let child = command
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        record_message("shell.dock", &format!("Started PID {}", child.id()));
+            .stderr(Stdio::null());
+        let (child, report) = Report::spawn(&mut command, Role::Dock, Stage::Starting)?;
         Ok(Self {
             child,
-            launched: Instant::now(),
-            payload,
+            report,
             phase: Phase::Starting,
             misses: 0,
             healthy: 0,
@@ -80,6 +78,10 @@ impl Dock {
 
     pub(super) fn id(&self) -> u32 {
         self.child.id()
+    }
+
+    pub(super) fn failure(&self, consecutive: u8, retry: bool) {
+        self.report.dock_failure(consecutive, retry);
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -116,6 +118,9 @@ impl Dock {
     }
 
     fn confirm_ready(&mut self) {
+        if matches!(self.phase, Phase::Starting) {
+            self.report.ready(Stage::Running, 0);
+        }
         // A failed property publication is retried independently of first frame.
         if !matches!(self.phase, Phase::Ready { published: true }) {
             let result = host::confirm_dock_ready(self.id());
@@ -131,24 +136,20 @@ impl Dock {
 
     pub(super) fn poll(&mut self) -> Result<Poll> {
         let exited = self.child.try_wait()?;
-        if let Some(status) = exited.filter(|status| !status.success()) {
-            let context = match self.phase {
-                Phase::Starting => "shell.exit.dock_starting",
-                Phase::Ready { .. } => "shell.exit.dock_running",
-                Phase::Stopping(..) => "shell.exit.dock_stopping",
+        if let Some(status) = exited {
+            let (stage, context) = match self.phase {
+                Phase::Starting => (Stage::Starting, "shell.exit.dock_starting"),
+                Phase::Ready { .. } => (Stage::Running, "shell.exit.dock_running"),
+                Phase::Stopping(..) => (Stage::Stopping, "shell.exit.dock_stopping"),
             };
-            lotus_windows::diagnostics::record_child_failure(
-                context,
-                &self.payload,
-                status,
-                self.launched.elapsed(),
-            );
+            self.report.exit(&self.child, status, stage, context);
         }
         if let Phase::Stopping(since, next) = self.phase {
             if exited.is_none() {
                 if since.elapsed() < STOP_GRACE {
                     return Ok(Poll::Waiting);
                 }
+                self.report.timeout(Stage::Stopping, 0);
                 self.terminate()?;
             }
             return Ok(Poll::Stopped {
@@ -157,7 +158,6 @@ impl Dock {
             });
         }
         if let Some(status) = exited {
-            record_diagnostic("shell.dock", &format!("pid={} {status}", self.id()));
             return Ok(if status.success() {
                 Poll::Stopped {
                     next: Next::Quit,
@@ -181,14 +181,13 @@ impl Dock {
             if self.misses < limit {
                 return Ok(Poll::Waiting);
             }
-            let phase = if matches!(self.phase, Phase::Starting) {
-                "startup"
-            } else {
-                "running"
-            };
-            record_message(
-                "shell.dock",
-                &format!("pid={} phase={phase} missed_probes={limit}", self.id()),
+            self.report.timeout(
+                if matches!(self.phase, Phase::Starting) {
+                    Stage::Starting
+                } else {
+                    Stage::Running
+                },
+                limit,
             );
             self.terminate()?;
             return Ok(Poll::Failed);
