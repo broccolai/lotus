@@ -16,6 +16,28 @@ exited 0 without timeout. The parent reported stable owners and processes.
 Source is the two query.txt reports under emoji-pre13-20261221-214541.
 These elapsed times include probe setup. No key or activation was attempted.
 
+The follow-up reports under `services-pre13-20261221-215443` compare the
+same build and pinned pre.13 configuration. All six query processes exited
+0 without timeout. Shell owners and processes remained stable across the
+checks. No activation was attempted.
+
+| External query | Explorer | Filtered Lotus |
+| --- | --- | --- |
+| Monitor | S_OK | S_OK |
+| Frame (IApplicationFrameFactory) | 0x80040155 | 0x80040155 |
+| Identity (keyboard SID, IUnknown) | S_OK | E_NOTIMPL |
+
+Monitor confirms both providers can return a known service. Asking for
+IUnknown on the keyboard SID preserves the difference seen with the exact
+keyboard IID. That points to the service being unavailable on filtered
+Lotus, consistent with the SID lookup miss described below. A problem
+specific to marshaling the keyboard IID alone would not explain both misses.
+
+Frame returned REGDB_E_IIDNOTREG (interface not registered) even under
+Explorer. This external check cannot establish whether either in-process
+manager can obtain the factory or create a frame. It supplies no evidence
+of a Lotus-specific frame failure or a cause for the earlier desktop exits.
+
 * **Win+period** has a known Explorer receiver and selector. The same external
   caller cannot obtain that receiver on filtered Lotus. No picker or insertion
   has been verified there.
