@@ -139,7 +139,11 @@ impl Recent {
 impl ContextMenuRuntime {
     pub(super) fn request_recent(&mut self, dock: &DockRuntime, index: usize) {
         if let Some(source) = Source::resolve(dock.items(), index)
-            && let Some(menu) = RecentMenu::request(source.app_id.clone())
+            && let Some(menu) = RecentMenu::request(
+                source.app_id.clone(),
+                self.theme.interface_font.clone(),
+                self.scene.dpi(),
+            )
         {
             self.recent = Some(Recent {
                 source,

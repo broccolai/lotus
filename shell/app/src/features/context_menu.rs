@@ -91,7 +91,11 @@ impl ContextMenuRuntime {
     }
 
     pub(crate) fn apply_settings(&mut self, settings: &DockSettings) {
-        self.theme = theme_for(settings);
+        let theme = theme_for(settings);
+        if self.recent.is_some() && self.theme.interface_font != theme.interface_font {
+            self.hide();
+        }
+        self.theme = theme;
         let _ = self.scene.set_theme(self.theme.clone());
         self.surface.apply_settings(settings);
     }

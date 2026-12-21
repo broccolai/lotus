@@ -22,6 +22,10 @@ const PADDING_DIP: u32 = 4;
 const GAP_DIP: u32 = 4;
 const APP_WIDTH_DIP: u32 = 196;
 const APP_ROW_DIP: u32 = 42;
+pub const RECENT_PREFIX: &str = "Recent  ·  ";
+pub const LABEL_SIZE_DIP: f32 = 13.5;
+// One row height for the icon, both margins, and a trailing rounding inset.
+pub const RECENT_TEXT_DIP: u32 = COMPACT_WIDTH_DIP - APP_ROW_DIP - 3 * PADDING_DIP;
 const POWER_WIDTH_DIP: u32 = 220;
 const POWER_ROW_DIP: u32 = 44;
 const COMPACT_WIDTH_DIP: u32 = 320;
@@ -311,7 +315,7 @@ impl<Asset: Clone> DockPopup<Asset> {
                     generation,
                     index: *index,
                 },
-                label: format!("Recent  ·  {name}"),
+                label: format!("{RECENT_PREFIX}{name}"),
                 symbol: PopupSymbol::Open,
             }),
         );

@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::{fs, ptr};
 
 use lotus_core::application::is_reliable_registered_id;
+use lotus_ui::theme::InterfaceFont;
 use windows::Management::Policies::NamedPolicy;
 use windows::System::{Launcher, User};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -28,6 +29,7 @@ use windows::core::{HRESULT, HSTRING, IUnknown, Interface, h};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Value};
 
 use crate::com::take_task_string;
+use crate::graphics::context_menu_surface::recent_labels;
 
 const LIMIT: u32 = 8;
 const MAX_ROWS: usize = 4;
@@ -59,7 +61,7 @@ pub struct RecentMenu {
 }
 
 impl RecentMenu {
-    pub fn request(app_id: String) -> Option<Self> {
+    pub fn request(app_id: String, font: InterfaceFont, dpi: u32) -> Option<Self> {
         WORKERS
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < 2).then_some(n + 1)
@@ -87,15 +89,14 @@ impl RecentMenu {
                     let _ = PostThreadMessageW(thread, WM_NULL, WPARAM(0), LPARAM(0));
                 };
                 {
+                    let labels = recent_labels(&font, dpi, documents.labels());
+                    if labels.is_empty() || !history_enabled() {
+                        return;
+                    }
                     let Some(reply) = worker.upgrade() else {
                         return;
                     };
-                    let _ = reply.labels.set(
-                        documents
-                            .labels()
-                            .map(|(i, name)| (i, name.to_owned()))
-                            .collect(),
-                    );
+                    let _ = reply.labels.set(labels);
                     wake();
                 }
                 loop {

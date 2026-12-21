@@ -36,7 +36,7 @@ impl<Asset: Clone> DockPopup<Asset> {
                     as_f32(size.height()),
                 ),
                 style: TextStyle {
-                    size: 13.5 * as_f32(self.dpi()) / 96.0,
+                    size: super::LABEL_SIZE_DIP * as_f32(self.dpi()) / 96.0,
                     family: lotus_ui::presentation::FontFamily::Interface,
                     weight: FontWeight::Normal,
                     horizontal: HorizontalAlignment::Center,
@@ -150,7 +150,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             value: entry.label.clone(),
             bounds,
             style: TextStyle {
-                size: 13.5 * as_f32(self.dpi()) / 96.0,
+                size: super::LABEL_SIZE_DIP * as_f32(self.dpi()) / 96.0,
                 family: lotus_ui::presentation::FontFamily::Interface,
                 weight: FontWeight::Normal,
                 horizontal: HorizontalAlignment::Leading,
