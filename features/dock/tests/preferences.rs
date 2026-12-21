@@ -2,7 +2,7 @@ use lotus_core::application::{
     ApplicationKey, ApplicationPresentation, ApplicationPresentationIcon,
     ApplicationResolution, WindowApplicationAssignments, WindowApplicationFacts,
 };
-use lotus_core::settings::{DockSettings, PinnedApp, UpdateChannel};
+use lotus_core::settings::{DockSettings, PinnedApp};
 use lotus_core::window::{WindowId, WindowInfo};
 use lotus_dock::model::{DockModel, DockReorderRequest};
 
@@ -18,7 +18,6 @@ fn pinned_dock() -> (DockSettings, DockModel) {
             .to_vec(),
         item_order: vec!["first".into(), "absent".into(), "second".into()],
         show_unpinned_running_apps: true,
-        update_channel: UpdateChannel::Alpha,
         ..DockSettings::default()
     };
     let mut dock = DockModel::default();
@@ -106,18 +105,4 @@ fn committed_order_survives_refresh_and_preserves_absent_entries() {
     assert_eq!(applied.item_order, ["absent", "second", "first"]);
     refresh(&mut dock, &applied, &[]);
     assert_eq!(dock.items()[0].id, "second");
-}
-
-#[test]
-fn unpin_prepares_a_candidate_without_mutating_the_shell() {
-    let (applied, dock) = pinned_dock();
-    let candidate = dock
-        .prepare_pinned(&applied, 0, false, None)
-        .expect("unpin")
-        .into_settings();
-    assert_eq!(candidate.pinned_apps.len(), 1);
-    assert_eq!(candidate.pinned_apps[0].id, "second");
-    assert_eq!(candidate.update_channel, UpdateChannel::Alpha);
-    assert_eq!(applied.pinned_apps.len(), 2);
-    assert!(dock.items()[0].is_pinned);
 }

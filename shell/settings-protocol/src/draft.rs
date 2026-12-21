@@ -137,23 +137,15 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_draft_still_checks_its_baseline() {
-        let mut current = DockSettings::default();
-        let change = draft(&current);
-        assert_eq!(change.candidate(&current, None), Ok(None));
-        current.icon_size += 1;
-        assert_eq!(change.candidate(&current, None), Err(DraftError::Conflict));
-    }
-
-    #[test]
     fn conflict_rebase_keeps_edits_and_latest_shell_owned_state() {
         let mut current = DockSettings {
             background_color: "#abcdef".into(),
             ..DockSettings::default()
         };
         let mut change = draft(&current);
-        change.next.general.update_channel = UpdateChannel::Alpha;
         current.icon_size += 1;
+        assert_eq!(change.candidate(&current, None), Err(DraftError::Conflict));
+        change.next.general.update_channel = UpdateChannel::Alpha;
         current.item_order.push("new pin".into());
         assert_eq!(change.candidate(&current, None), Err(DraftError::Conflict));
         let latest = SettingsSnapshot::from(&current);

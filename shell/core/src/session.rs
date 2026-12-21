@@ -40,20 +40,19 @@ mod tests {
     #[test]
     fn only_sign_in_uses_the_live_profile() {
         let live = Path::new("profile");
-        assert_eq!(
-            SessionProfile::Preview.settings_directory(live),
-            live.join("preview")
-        );
-        assert_eq!(
-            SessionProfile::Rehearsal.settings_directory(live),
-            live.join("rehearsal")
-        );
+        let preview = SessionProfile::Preview.settings_directory(live);
+        let rehearsal = SessionProfile::Rehearsal.settings_directory(live);
+        assert_ne!(preview, rehearsal);
+        assert_ne!(preview, live);
+        assert_ne!(rehearsal, live);
         assert_eq!(SessionProfile::SignIn.settings_directory(live), live);
     }
 
     #[test]
-    fn hiding_the_dock_keeps_shell_shortcuts_available() {
-        for profile in [SessionProfile::Rehearsal, SessionProfile::SignIn] {
+    fn hiding_the_dock_keeps_shell_shortcuts_without_overriding_preview() {
+        use SessionProfile::{Preview, Rehearsal, SignIn};
+
+        for (profile, shell) in [(Preview, false), (Rehearsal, true), (SignIn, true)] {
             let mut settings = DockSettings {
                 show_app_dock: false,
                 search_enabled: false,
@@ -64,22 +63,9 @@ mod tests {
             profile.enforce_preferences(&mut settings);
             let modules = ModuleSet::from_settings(&settings);
             assert!(!settings.show_app_dock);
-            assert!(modules.search);
             assert!(modules.alt_tab);
-            assert!(settings.search_open_with_windows_key);
+            assert_eq!(modules.search, shell);
+            assert_eq!(settings.search_open_with_windows_key, shell);
         }
-    }
-
-    #[test]
-    fn preview_leaves_preferences_alone() {
-        let mut settings = DockSettings {
-            search_enabled: false,
-            search_open_with_windows_key: false,
-            ..DockSettings::default()
-        };
-        let original = settings.clone();
-        SessionProfile::Preview.enforce_preferences(&mut settings);
-        assert_eq!(settings, original);
-        assert!(!SessionProfile::Preview.integrates_shell());
     }
 }

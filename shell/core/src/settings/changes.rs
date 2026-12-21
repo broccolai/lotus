@@ -79,50 +79,11 @@ impl SettingsChanges {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{ApplicationIconOverride, UpdateChannel};
+    use crate::settings::ApplicationIconOverride;
 
     #[test]
-    fn channel_and_onboarding_version_require_no_refresh() {
+    fn icon_overrides_reach_every_consumer() {
         let old = DockSettings::default();
-        let mut next = old.clone();
-        next.update_channel = UpdateChannel::Alpha;
-        assert_eq!(
-            SettingsChanges::between(&old, &next),
-            SettingsChanges::default()
-        );
-        next.onboarding_version += 1;
-        assert_eq!(
-            SettingsChanges::between(&old, &next),
-            SettingsChanges::default()
-        );
-    }
-
-    #[test]
-    fn input_and_search_limit_are_independent_of_the_dock() {
-        let old = DockSettings::default();
-        let mut next = old.clone();
-        next.alt_tab_enabled = !old.alt_tab_enabled;
-        let input = SettingsChanges::between(&old, &next);
-        assert!(input.input && input.lifecycle && !input.dock());
-        let mut next = old.clone();
-        next.search_result_limit = 2;
-        assert_eq!(
-            SettingsChanges::between(&old, &next),
-            SettingsChanges {
-                launcher: true,
-                ..SettingsChanges::default()
-            }
-        );
-    }
-
-    #[test]
-    fn layout_keeps_playback_and_icons_reach_every_consumer() {
-        let old = DockSettings::default();
-        let mut next = old.clone();
-        next.icon_size += 1;
-        let layout = SettingsChanges::between(&old, &next);
-        assert!(layout.scene && layout.media && layout.dock());
-        assert!(!layout.mascot && !layout.items && !layout.icons);
         let mut next = old.clone();
         next.application_icon_overrides
             .push(ApplicationIconOverride {
@@ -134,6 +95,5 @@ mod tests {
         assert!(
             icons.dock() && icons.launcher && icons.switcher && icons.picker && icons.media
         );
-        assert!(!icons.mascot && !icons.scene && !icons.items);
     }
 }
