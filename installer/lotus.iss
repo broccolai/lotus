@@ -63,10 +63,12 @@ Type: files; Name: "{app}\lotus-release.json"
 Type: files; Name: "{app}\lotus-first-run.pending"
 
 [Run]
-Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: "Use Lotus at sign-in (admin approval)"; Check: not UpdatingDesktop; Flags: postinstall skipifsilent runasoriginaluser nowait
+Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: "Use Lotus at sign-in (admin approval)"; Check: OfferDesktopChoice(False); Flags: postinstall skipifsilent runasoriginaluser nowait
+Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: "Use Lotus at sign-in (admin approval)"; Check: OfferDesktopChoice(True); Flags: postinstall skipifsilent runasoriginaluser nowait unchecked
 
 [Icons]
 Name: "{group}\Lotus desktop choice"; Filename: "{code:PayloadDir}\lotus-shell.exe"; Parameters: "--choose-desktop"
+Name: "{group}\Restore Windows at sign-in"; Filename: "{code:PayloadDir}\lotus-shell.exe"; Parameters: "--restore-desktop"
 Name: "{group}\Lotus setup and recovery"; Filename: "{app}\Lotus setup and recovery.txt"
 
 [Code]
@@ -91,6 +93,7 @@ function CloseHandle(Handle: THandle): Boolean;
 var
   ShellLease: THandle;
   ManualPayload, MigrateDesktop, WelcomeBeforeUpdate: Boolean;
+  ExistingInstall: Boolean;
 
 function WelcomeRegistered(): Boolean;
 var
@@ -105,6 +108,19 @@ end;
 function UpdatingDesktop(): Boolean;
 begin
   Result := ManualPayload or MigrateDesktop;
+end;
+
+function HasDesktopPolicy(): Boolean;
+begin
+  Result := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Policies\System', 'Shell');
+end;
+
+function OfferDesktopChoice(ForExistingInstall: Boolean): Boolean;
+begin
+  { The helper toggles the current selection. Never offer it as an enable
+    action if a desktop has been selected since Setup opened. }
+  Result := not UpdatingDesktop() and (ExistingInstall = ForExistingInstall) and
+    not HasDesktopPolicy();
 end;
 
 function SelectedLauncher(): Boolean;
@@ -208,7 +224,8 @@ begin
     Result := 'Use the default per-user Lotus folder.';
     Exit;
   end;
-  if UpdatingDesktop() and not SelectedLauncher() then
+  if (UpdatingDesktop() and not SelectedLauncher()) or
+     (not IsPayloadUpdate() and not MigrateDesktop and HasDesktopPolicy()) then
   begin
     Result := 'The desktop selection changed. Open Setup again.';
     Exit;
@@ -259,7 +276,7 @@ begin
     Exit;
   end;
   Prompt := '--installer --install';
-  if RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Policies\System', 'Shell') then
+  if HasDesktopPolicy() then
   begin
     if not SelectedLauncher() or not PreviousSetup(Version) then
     begin
@@ -287,10 +304,19 @@ begin
       Exit;
     end;
   end
-  else if not AcquireShellLease() then
+  else
   begin
-    SuppressibleMsgBox('A different Lotus desktop is still running. No files were changed.', mbError, MB_OK, IDOK);
-    Exit;
+    if not AcquireShellLease() then
+    begin
+      SuppressibleMsgBox('A different Lotus desktop is still running. No files were changed.', mbError, MB_OK, IDOK);
+      Exit;
+    end;
+    { Snapshot before copying. The released 1.3 dock had no shell launcher.
+      These files only change the prompt default, never authorize an update. }
+    ExistingInstall := FileExists(ExpandConstant('{localappdata}\Programs\Lotus\lotus.exe')) or
+      FileExists(ExpandConstant('{localappdata}\Programs\Lotus\lotus-shell.exe')) or
+      FileExists(ExpandConstant('{localappdata}\Programs\Lotus\unins000.exe'));
+    if ExistingInstall then Prompt := '--installer --reinstall';
   end;
   Result := True;
   if WizardSilent then Exit;
@@ -407,7 +433,10 @@ begin
     else
     begin
       WizardForm.FinishedHeadingLabel.Caption := 'Lotus installed';
-      WizardForm.FinishedLabel.Caption := 'Change this later in Lotus desktop choice.';
+      if ExistingInstall then
+        WizardForm.FinishedLabel.Caption := 'Keep Windows at sign-in or select Lotus below.'
+      else
+        WizardForm.FinishedLabel.Caption := 'Change this later in Lotus desktop choice.';
     end;
     WizardForm.NextButton.Caption := 'Done';
   end;

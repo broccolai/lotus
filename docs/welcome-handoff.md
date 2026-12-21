@@ -1,8 +1,9 @@
 # Welcome handoff
 
 Choosing Lotus registers the fixed launcher during the same Windows approval
-as desktop selection. Returning through Lotus desktop choice removes that
-launcher's DWORD 1. Other values are left alone. A versioned update keeps
+as desktop selection. [Restoring Windows at sign-in](standalone-shell.md#return-to-windows)
+removes the Lotus policy first, then tries to remove that launcher's DWORD 1.
+Other values are left alone. A versioned update keeps
 the fixed launcher and checks the registration without elevating. For an
 existing installation with no registration, open **About > Tools and recovery**
 in Settings and choose **Desktop at sign-in > Repair**. Approve with the same account.
@@ -73,7 +74,9 @@ Registry readback and timing alone cannot establish success.
 
 ## Undo
 
-Lotus desktop choice removes the registration automatically on return to Explorer.
+Returning for this session only leaves the registration intact. When restoring
+future sign-ins, a locked machine key can leave the registration behind.
+Check diagnostics for `setup.welcome_cleanup` if cleanup fails.
 For manual rollback, undo **before** changing policy or reverting the build.
 Use the same elevated account. Undo checks the selected launcher path even
 if a failed startup consumed permission or the installation is damaged.

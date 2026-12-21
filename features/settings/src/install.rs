@@ -120,6 +120,7 @@ pub(super) fn run() -> iced::Result {
             {
                 Some("--update") => Some("updates at next sign-in"),
                 Some("--migrate") => Some("windows until next sign-in"),
+                Some("--reinstall") => Some("keeps windows at sign-in by default"),
                 _ => None,
             },
             ..Prompt::default()

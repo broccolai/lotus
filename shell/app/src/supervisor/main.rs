@@ -40,6 +40,7 @@ fn run() -> Result<()> {
         return Err("Expected a single shell command".into());
     }
     let rehearsal = match argument.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--restore-desktop") => return host::setup::restore_desktop(&executable, cancel),
         Some("--choose-desktop") => {
             return host::setup::choose(&executable, permission::arm_full, cancel);
         }

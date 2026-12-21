@@ -4,6 +4,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Registry::{KEY_QUERY_VALUE, KEY_SET_VALUE};
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, INFINITE, WaitForSingleObject,
 };
@@ -16,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOWNORMAL,
 };
 use windows::core::{HSTRING, w};
-use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
+use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Transaction, Value};
 
 use super::welcome::{self, Registration};
 
@@ -90,6 +91,16 @@ pub fn apply_repair(exe: &Path) -> Result<()> {
     Ok(())
 }
 
+// Match exactly what set_string wrote, including REG_SZ and the terminator.
+// A damaged installation may no longer have a file to canonicalize.
+fn check_restore(key: &Key, exe: &Path) -> Result<()> {
+    let path = exe.to_str().ok_or("Unsupported launcher path.")?;
+    if key.get_value("Shell")? != Value::from(format!("\"{path}\"").as_str()) {
+        return Err("The desktop choice changed. No policy was removed.".into());
+    }
+    Ok(())
+}
+
 fn check(exe: &Path, enable: bool) -> Result<()> {
     let expected = crate::system::folders::known_folder(&FOLDERID_LocalAppData)
         .ok_or("Cannot find the current user profile.")?
@@ -99,14 +110,10 @@ fn check(exe: &Path, enable: bool) -> Result<()> {
             "Use the installed launcher and approve with the same Windows account.".into(),
         );
     }
-    let current = shell(CURRENT_USER, POLICY)?;
     if !enable {
-        if current.as_deref() != Some(&format!("\"{}\"", exe.display())) {
-            return Err("The desktop choice changed. No policy was removed.".into());
-        }
-        return Ok(());
+        return check_restore(&CURRENT_USER.open(POLICY)?, exe);
     }
-    if current.is_some()
+    if shell(CURRENT_USER, POLICY)?.is_some()
         || shell(LOCAL_MACHINE, POLICY)?.is_some()
         || shell(CURRENT_USER, WINLOGON)?.is_some()
         || !shell(LOCAL_MACHINE, WINLOGON)?
@@ -146,7 +153,7 @@ pub fn apply(exe: &Path, enable: bool) -> Result<()> {
     let question = if enable {
         "Replace Windows Explorer with Lotus at sign-in?\n\nTo undo, open Lotus desktop choice. Windows Home may ignore this setting."
     } else {
-        "Use Windows Explorer at next sign-in? Your settings stay saved."
+        "Remove Lotus as your sign-in desktop?\n\nThis leaves your current session open and keeps your Lotus settings. Windows normally starts Explorer the next time you sign in."
     };
     // SAFETY: Both modal dialog strings remain valid until the dialog returns.
     if unsafe {
@@ -160,9 +167,9 @@ pub fn apply(exe: &Path, enable: bool) -> Result<()> {
     {
         return Err("Desktop selection cancelled.".into());
     }
-    check(exe, enable)?;
-    let key = CURRENT_USER.create(POLICY)?;
     if enable {
+        check(exe, true)?;
+        let key = CURRENT_USER.create(POLICY)?;
         let added = welcome::change(exe, true)?;
         if let Err(error) = key.set_string("Shell", format!("\"{}\"", exe.display())) {
             if added {
@@ -171,7 +178,18 @@ pub fn apply(exe: &Path, enable: bool) -> Result<()> {
             return Err(error.into());
         }
     } else {
+        // Compare and remove together after consent. Never create a missing
+        // policy key or retry a conflicting removal outside the transaction.
+        let transaction = Transaction::new()?;
+        let key = CURRENT_USER
+            .options()
+            .access((KEY_QUERY_VALUE | KEY_SET_VALUE).0)
+            .transaction(&transaction)
+            .open(POLICY)?;
+        check_restore(&key, exe)?;
         key.remove_value("Shell")?;
+        drop(key);
+        transaction.commit()?;
         // Never trap the user in Lotus if machine configuration is locked.
         if let Err(error) = welcome::change(exe, false) {
             crate::diagnostics::record_message("setup.welcome_cleanup", &error.to_string());
@@ -224,11 +242,29 @@ pub fn choose(
     arm: fn(&Path, bool) -> Result<()>,
     cancel: fn() -> Result<()>,
 ) -> Result<()> {
+    desktop_choice(exe, Some(arm), cancel)
+}
+
+/// Recovery shortcuts must never offer to enable Lotus, even on a second click.
+pub fn restore_desktop(exe: &Path, cancel: fn() -> Result<()>) -> Result<()> {
+    desktop_choice(exe, None, cancel)
+}
+
+type Arm = fn(&Path, bool) -> Result<()>;
+
+fn desktop_choice(
+    helper: &Path,
+    arm: Option<Arm>,
+    cancel: fn() -> Result<()>,
+) -> Result<()> {
     let result = (|| -> Result<()> {
-        let helper = exe;
         let fixed = launcher(helper)?;
         let exe = fixed.as_path();
-        let enable = !super::selected_by_policy(exe);
+        let arm = match shell(CURRENT_USER, POLICY)? {
+            Some(_) => None,
+            None => Some(arm.ok_or("No Lotus sign-in policy to remove. Nothing changed.")?),
+        };
+        let enable = arm.is_some();
         check(exe, enable)?;
         if !request(
             helper,
@@ -240,7 +276,7 @@ pub fn choose(
         )? {
             return Err("Desktop unchanged. Approve with the same Windows account.".into());
         }
-        if enable {
+        if let Some(arm) = arm {
             if let Err(error) = arm(exe, true) {
                 if super::selected_by_policy(exe)
                     && !matches!(request(helper, w!("--restore-windows")), Ok(true))
@@ -253,12 +289,16 @@ pub fn choose(
             if shell(CURRENT_USER, POLICY)?.is_some() {
                 return Err("Windows still has a custom desktop selected.".into());
             }
-            cancel()?;
+            cancel().map_err(|error| {
+                format!("Lotus sign-in policy was removed, but permission cleanup failed.\n\n{error}")
+            })?;
         }
         let text = if enable {
             w!("Sign out and back in to start Lotus.")
         } else {
-            w!("Sign back in to Windows before uninstalling Lotus.")
+            w!(
+                "Lotus sign-in policy removed. Save your work, then sign out and back in. Check that the Windows desktop appears before uninstalling Lotus."
+            )
         };
         // SAFETY: Modal dialog uses only static strings.
         unsafe {

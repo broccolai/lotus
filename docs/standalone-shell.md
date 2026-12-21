@@ -4,9 +4,27 @@ The [Windows shell component catalogue](windows-shell-components.md) lists the r
 
 Lotus can run a dock, notification area and wallpaper on a desktop without an Explorer taskbar. Windows still handles window creation, sizing, composition and ordinary app activation. The standalone dock delegates folder windows to Windows. Use the standalone supervisor for sign-in and rehearsals.
 
-**Target.** [Windows 11 26H2 x64, build 26300.10251](research/windows-26h2.md). Older Windows results below are historical and do not certify this port. Lotus does not write shell policy during setup.
+**Target.** [Windows 11 26H2 x64, build 26300.10251](research/windows-26h2.md). Older Windows results below are historical and do not certify this port. Desktop selection requires a separate interactive approval.
 
 Use the [deployment checklist](deployment-checklist.md) before staging and again after sign-in.
+
+## Return to Windows
+
+**For this session only**, right-click the wallpaper and choose **Lotus > Return to Windows**. The launcher command `--return` asks a running supervisor to hand over to Explorer. This leaves the next sign-in choice in place.
+
+**If the desktop has stopped**, press **Ctrl+Shift+Esc** or **Ctrl+Alt+Delete > Task Manager**. Choose **Run new task** and leave administrator privileges unchecked. If both Lotus and Explorer are gone, run `explorer.exe`. Check for the Windows taskbar and desktop. A folder window alone does not confirm recovery. If Lotus is still running, use its return command instead.
+
+**For future sign-ins**, use **Run new task** with the installed launcher. On an updated installation, browse to the current release and append `--restore-desktop` after the closing quote. Replace `<version>` with the installed release folder name.
+
+    "%LOCALAPPDATA%\Programs\Lotus\releases\<version>\lotus-shell.exe" --restore-desktop
+
+On a fresh installation with the new launcher at the root, use
+
+    "%LOCALAPPDATA%\Programs\Lotus\lotus-shell.exe" --restore-desktop
+
+Approve with the same Windows account, then confirm removal. Save your work and sign out when ready. Verify the Explorer desktop on the next sign-in before uninstalling. The command never selects Lotus or ends the live session. Older root launchers may silently ignore the switch. If all installed versions predate it, use **Lotus desktop choice** and proceed only if the confirmation offers to remove Lotus.
+
+The installed helper can recover an exact Lotus policy even when the fixed launcher is missing. It checks the quoted per-user path and registry type again after consent. A conflict or unavailable registry transaction stops removal. After removal it attempts [Welcome cleanup](welcome-handoff.md) and the original process checks policy absence before clearing permissions. Do not run the internal `--restore-windows` helper directly. If no installed helper works, keep Task Manager available and use the independent administrator recovery plan to restore the recorded policy. Never delete a policy key or overwrite a different shell.
 
 ## Recurring sign-in
 
