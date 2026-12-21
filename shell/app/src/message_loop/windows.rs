@@ -52,28 +52,33 @@ pub(super) fn drain_window_events(
         )?;
     }
 
-    let remaining = limit.saturating_sub(drained_events);
-    drained_events += shell.drain_launcher_events_up_to(
-        primary_dock.window(),
-        graphics,
-        remaining.min(SOURCE_QUANTUM),
-    )?;
+    // An animation tick often has only dock work. Check each queue just before
+    // draining it because an earlier handler can enqueue work for a later one.
+    if drained_events < limit && shell.launcher.has_pending_events() {
+        drained_events += shell.drain_launcher_events_up_to(
+            primary_dock.window(),
+            graphics,
+            (limit - drained_events).min(SOURCE_QUANTUM),
+        )?;
+    }
 
-    let remaining = limit.saturating_sub(drained_events);
-    drained_events += shell.drain_context_menu_events_up_to(
-        primary_dock.window().handle(),
-        graphics,
-        dock_model,
-        remaining.min(SOURCE_QUANTUM),
-    )?;
+    if drained_events < limit && shell.context_menu.has_pending_events() {
+        drained_events += shell.drain_context_menu_events_up_to(
+            primary_dock.window().handle(),
+            graphics,
+            dock_model,
+            (limit - drained_events).min(SOURCE_QUANTUM),
+        )?;
+    }
 
-    let remaining = limit.saturating_sub(drained_events);
-    drained_events += shell.drain_status_events_up_to(
-        primary_dock.window(),
-        dock_model,
-        graphics,
-        remaining.min(SOURCE_QUANTUM),
-    )?;
+    if drained_events < limit && shell.status.has_pending_events() {
+        drained_events += shell.drain_status_events_up_to(
+            primary_dock.window(),
+            dock_model,
+            graphics,
+            (limit - drained_events).min(SOURCE_QUANTUM),
+        )?;
+    }
     Ok(WindowDrainOutcome {
         animation_tick,
         drained_events,
