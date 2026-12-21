@@ -8,7 +8,7 @@ use lotus_core::window::{WindowId, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
@@ -27,7 +27,7 @@ const CLASS_NAME_CAPACITY: usize = 128;
 pub(super) struct ObservedWindow {
     pub info: WindowInfo,
     pub origin: WindowOrigin,
-    pub observed_at: u32,
+    pub observed_at: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -81,7 +81,7 @@ fn window_info(
         return None;
     }
     // A destroy during enumeration must not look older than the window we saw.
-    let observed_at = unsafe { GetTickCount() };
+    let observed_at = unsafe { GetTickCount64() };
     let mut process_id = 0;
     let thread_id = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut process_id)) };
     if thread_id == 0 || process_id == 0 || process_id == own_process_id {

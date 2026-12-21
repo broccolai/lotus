@@ -55,7 +55,7 @@ struct TrackedWindowRegistry {
 struct TrackedWindowLifetime {
     key: TrackedWindowKey,
     origin: enumeration::WindowOrigin,
-    observed_at: u32,
+    observed_at: u64,
 }
 
 impl TrackedWindowLifetime {
@@ -131,12 +131,9 @@ impl TrackedWindowRegistry {
         self.windows.retain(|candidate| candidate.key != key);
     }
 
-    fn retirement_key(&self, id: WindowId, event_time: u32) -> Option<TrackedWindowKey> {
+    fn retire_destroyed(&mut self, id: WindowId, event_time: u64) {
         self.windows
-            .iter()
-            .find(|lifetime| lifetime.key.id == id)
-            .filter(|lifetime| !event_precedes(event_time, lifetime.observed_at))
-            .map(|lifetime| lifetime.key)
+            .retain(|lifetime| lifetime.key.id != id || event_time < lifetime.observed_at);
     }
 
     fn invalidate_all(&mut self) {
@@ -180,10 +177,6 @@ pub(crate) fn with_live_tracked_window<T>(
 
     let result = operation(hwnd);
     (matches_owner() && is_current_tracked_window(key)).then_some(result)
-}
-
-const fn event_precedes(event_time: u32, observed_at: u32) -> bool {
-    event_time != observed_at && observed_at.wrapping_sub(event_time) < (u32::MAX / 2)
 }
 
 pub(crate) fn report_stale_target(key: TrackedWindowKey) {
@@ -503,6 +496,7 @@ fn run_worker(
         application_facts: HashMap::new(),
         identity_stabilization: HashMap::new(),
     };
+    events::activate_callbacks();
     state.refresh();
     if !state.shared.running.load(AtomicOrdering::Acquire) {
         let _ = startup.send(Err(
@@ -514,7 +508,6 @@ fn run_worker(
     drop(startup);
     // Empty discovery must also wake the UI to acknowledge replacement readiness.
     state.publish();
-    events::activate_callbacks();
 
     worker_message_loop(&mut state);
 }
@@ -564,7 +557,7 @@ impl WorkerState {
             return;
         }
         METRICS.record_tracker_worker_refresh_execution();
-        self.apply_retirement_evidence();
+        let before = events::destroy_sequence();
         let enumeration_started = Instant::now();
         let Ok(mut observed) =
             enumeration::enumerate_windows(self.own_process_id, &mut self.process_cache)
@@ -578,6 +571,13 @@ impl WorkerState {
         if !self.shared.running.load(AtomicOrdering::Acquire) {
             return;
         }
+        // Don't resurrect a destroyed HWND from a partial pass. The callback
+        // already requested a fresh observation, so no failure backoff is due.
+        if events::destroy_sequence() != before {
+            METRICS.record_window_enumeration(enumeration_started.elapsed());
+            self.prune_retired_windows();
+            return;
+        }
         let Ok(mut registry) = TRACKED_WINDOWS.lock() else {
             return;
         };
@@ -586,6 +586,14 @@ impl WorkerState {
         let mut windows = observed.into_iter().map(|window| window.info).collect();
         suppress_stale_targets(&mut windows, Instant::now());
         self.hydrate_application_facts(&mut windows);
+        // Property providers can pump WinEvents. Drop only the keys retired
+        // during hydration, even when the HWND has already been recycled.
+        if events::destroy_sequence() != before {
+            let Ok(registry) = TRACKED_WINDOWS.lock() else {
+                return;
+            };
+            windows.retain(|window| registry.contains(window.key()));
+        }
         if !self.shared.running.load(AtomicOrdering::Acquire) {
             return;
         }
@@ -644,31 +652,6 @@ impl WorkerState {
             .collect();
         drop(registry);
         self.update_snapshot(windows, false);
-    }
-
-    fn apply_retirement_evidence(&mut self) {
-        let evidence = events::take_retirement_evidence();
-        if evidence.overflowed {
-            if let Ok(mut registry) = TRACKED_WINDOWS.lock() {
-                registry.invalidate_all();
-            }
-            self.application_facts.clear();
-            self.identity_stabilization.clear();
-            return;
-        }
-
-        if evidence.destroyed.is_empty() {
-            return;
-        }
-        if let Ok(mut registry) = TRACKED_WINDOWS.lock() {
-            for destroyed in evidence.destroyed {
-                if let Some(key) =
-                    registry.retirement_key(destroyed.id, destroyed.event_time)
-                {
-                    registry.retire(key);
-                }
-            }
-        }
     }
 
     fn snapshot(&self) -> PublishedSnapshot {
