@@ -5,10 +5,13 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, mpsc};
 
 use image::imageops::FilterType;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetPixel, HDC, PaintDesktop,
     SetDIBitsToDevice,
 };
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
 use crate::diagnostics::record_diagnostic;
 use crate::window::display::{ScreenArea, all_displays};
@@ -53,10 +56,22 @@ impl Wallpaper {
             .map(|screen| screen.bounds)
             .collect::<Vec<_>>();
         let (tx, rx) = mpsc::channel();
+        let owner = unsafe { GetCurrentThreadId() };
         if std::thread::Builder::new()
             .name("lotus-wallpaper".into())
             .spawn(move || {
-                let _ = tx.send(render(&bounds).unwrap_or_default());
+                if tx.send(render(&bounds).unwrap_or_default()).is_ok() {
+                    // Only the channel carries frames. A modal loop can swallow
+                    // the wake, so desktop maintenance still polls the receiver.
+                    let _ = unsafe {
+                        PostThreadMessageW(
+                            owner,
+                            super::WALLPAPER_READY,
+                            WPARAM(0),
+                            LPARAM(0),
+                        )
+                    };
+                }
             })
             .is_ok()
         {

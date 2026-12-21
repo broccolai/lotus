@@ -26,6 +26,7 @@ use crate::window::native::{
 const OPEN_MENU: u32 = WM_APP + 53;
 const REPOSITION: u32 = WM_APP + 54;
 const RETURN: u32 = WM_APP + 55;
+const WALLPAPER_READY: u32 = WM_APP + 61;
 
 #[derive(Clone, Copy)]
 pub enum DesktopChange {
@@ -165,10 +166,14 @@ impl DesktopHost {
                 }
             }
         }
+        self.poll_wallpaper();
+        change
+    }
+
+    fn poll_wallpaper(&self) {
         if self.window.is_visible() && self.window.state().poll() {
             let _ = unsafe { InvalidateRect(Some(self.window.hwnd()), None, false) };
         }
-        change
     }
 
     pub fn next_action(
@@ -178,6 +183,10 @@ impl DesktopHost {
             let Some(message) = next_message()? else {
                 return Ok(Action::SignOut);
             };
+            if message.is_thread_message() && message.id() == WALLPAPER_READY {
+                self.poll_wallpaper();
+                continue;
+            }
             if message.target_window() == Some(self.window.handle()) {
                 match message.id() {
                     WM_TIMER if message.parameter() == 1 => {
