@@ -1,9 +1,10 @@
 # Native notification banners in standalone Lotus
 
-19 December 2026. **Standalone Lotus reached a sized but shell-cloaked
-CoreWindow.** The dock and controller now forward two missing Windows
-presentation events. Visible delivery and callbacks still need a guest
-comparison with both binaries updated. Normal session startup is unchanged.
+21 December 2026. **Visible Lotus delivery is still unverified.** The
+current route already forwards both readiness events. Matching symbols
+confirm separate session and notification subscriptions. The
+[paired observer](#paired-guest-observation) samples both change stamps without
+signalling readiness or forcing presentation.
 
 ## What the guest actually established
 
@@ -120,24 +121,108 @@ They explain the change independently of the particular guest HWND.
   application frames with their clients. A standalone shell view has no such
   frame to repair. Leave its visibility and focus to Windows.
 
-## Verify in a disposable guest
+## What changed by pre.10, 21 December
 
-Update the dock and controller together. Repeat the untouched and single
-completion runs separately. Keep the completion step guest-only. The new
-route cannot start a presenter before the Windows subscription is active.
+For the 26300.10253 comparison I checked the local x64 images against the
+[image hashes and symbol keys](native-dock-views.md#evidence-boundary-and-reproduction).
+Both PE CodeView GUIDs matched PDB stream 1 and both DBI ages were 1.
+The following are **new RVAs** from S_PUB32 records and RIP-relative
+operands on these images. The 19 December addresses above are historical.
 
-1. Keep the same fixture, display and policy. Sample every 250 ms as before.
-   For each fixture host CoreWindow record the existing geometry and cloak
-   plus whether GetPropW for `CoreWindowResizeManager_ShouldWaitForLayoutCompletion`
-   equals 1 (helper at `0x202e0c`). Record the HRESULT and four-byte value
-   of DwmGetWindowAttribute attribute 15 (`0x137237`). These are the inputs
-   to the layout and freeze checks, not the internal wait bits. Omit titles
-   and payloads. Missing enumeration alone is inconclusive.
-2. If still hidden, trace code, HWND and relative time at dock receipt,
-   validated PostMessageW result and controller post_lifecycle HRESULT for
-   `0x24` and `0x26` in a disposable diagnostic build. Match the resized
-   HWND. Distinguish absent input, failed routing and accepted posts before
-   investigating later presentation. A successful post cannot prove display.
-3. Require a visible frame and a body click yielding activation, then a new
-   send with explicit close yielding UserCanceled. Separate cleanup. Check
-   Settings restore and input because the readiness route serves other views.
+* Explorer 26100.8875, `CLogonTaskFramework::NotifyShellCompletionIfNecessary`
+  at `0x16edd0`, loads `WNF_SHEL_SESSION_LOGON_COMPLETE` from `0x213dc8` at
+  `0x16ef68`. The next call at `0x16ef6f` uses the `RtlPublishWnfStateData`
+  import at `0x203328`.
+* In twinui.pcshell 26100.9278, the toast manager's
+  `SubscribeToShellReadyWnf` loads the identical eight bytes at `0x2579fa`
+  from `0x809a90`. `OnShellReady` at `0xf9798` calls
+  `SubscribeToNewNotificationWnf` at `0xf9b51` (target `0xf9690`).
+  Its load at `0xf9696` selects `WNF_SHEL_TOAST_PUBLISHED` at `0x7fa4d0`.
+  The observer uses those two little-endian values for read-only queries.
+
+At `dce6da4` the [embedded controller](../../windows/native/src/desktop/host/controller.rs)
+runs the host that publishes `Lotus.ViewEventReceiver` on its own shell HWND.
+The dock filters the registered message with the shared allowlist, validates
+both owners and posts to that receiver. The host checks the destination and
+code before calling the service. Neither post result reaches the observer.
+The host can report ready with the route disabled. The limited one-use
+controller follows another path and cannot substitute for this comparison.
+
+[Welcome](../../windows/native/src/desktop/host/welcome.rs) signals
+`ShellDesktopSwitchEvent`. [Tray readiness](../../windows/native/src/desktop/notification_area/readiness.rs)
+sets the local TaskbarCreated event and broadcasts the registered message.
+I found no Lotus publisher for session completion and no supported contract
+establishing that either of those actions makes Windows publish it. Whether
+Windows now does so on its own needs a fresh sign-in measurement. Leave the
+production shell unchanged. Publishing Explorer's private state would make
+a session-wide assertion beyond the evidence for this one consumer.
+
+## Paired guest observation
+
+Use [banner-observe.ps1](../../scripts/diagnostics/lotus-lab/banner-observe.ps1)
+alongside the existing synthetic fixture. It never sends a notification,
+starts a presenter, changes a window or publishes a state. The old forced
+completion is historical evidence only. Do not repeat it in this pair.
+
+1. Use two clean offline checkpoint branches on the same 26H2 image.
+   Keep 1280 x 800 at 100%, an unlocked desktop, identical notification
+   preferences, Do Not Disturb off, no fullscreen app or other sends.
+   Record build, work area, fixture and Lotus hashes, shell owner and
+   controller receipt. First use Explorer, then matching dock and supervisor
+   from the candidate in recurring native mode with no Explorer. Require
+   stable ownership and native services ready before preparing the fixture.
+2. Use the original read-only LOTUSNOTIFY disc from the 19 December runs
+   (toast.iso SHA-256 `28f7c1eef9b3fb1cd4c097bc1830da28552dfff40081dcfdd86969014f01fa16`).
+   Use its guarded Probe.exe modes `prepare`, `toast`, `toast`, `clean`
+   from the guest harness. Require verified registration for
+   `LotusLab.Synthetic.NotificationProbe`. Keep prepare and clean outside
+   the measured sends. Never transplant the older VM launch or shell setup.
+3. For each send start a fresh, hidden, non-elevated x64 Windows PowerShell
+   5.1 observer in the same interactive LOTUSLAB\Tester session with the
+   ordinary C:\LotusLab\guest-only marker. Capture stdout separately.
+   Run `powershell.exe -NoProfile -NonInteractive -File C:\LotusLab\banner-observe.ps1`.
+   Wait for the first BANNER line, collect 2 seconds of baseline, then send
+   once. Require SHOW begin by observer +5 s and coverage through OBSERVE.
+   Align fixture UTC with sample UTC, retain elapsed ms and sample cost.
+   Capture the guest display externally every 500 ms from baseline through
+   the 30 s observation. No observer UI or input. Require END near 38 s.
+4. At +5 s from SHOW begin, click the body of the visible matching nonce
+   on send one. On send two use its visible close button. Never click
+   guessed coordinates. Require matching pixels and respectively activated
+   and UserCanceled during observe. Exclude cleanup, history and timeouts.
+   Wait for cleanup and observer exit before the next send. If no banner
+   appears, finish that observation without input and stop that arm.
+   Stop on invalid identity, hash, ownership, competing notification,
+   fixture error, missing coverage or observer overrun (45 s maximum per
+   observer). Clean the fixture and restore the checkpoint. A failed
+   Explorer control invalidates the comparison. No retries or shell changes.
+
+### Read the first divergence
+
+* Compare numeric `logon` and `published` change stamps separately. A
+  publication change near Show in both arms with Lotus logon still zero
+  and no new host or view prioritizes session readiness. A missing change
+  in Lotus with a positive Explorer change calls for checking fixture and
+  platform publication first. Stamps are shared, lack sender identity and
+  cannot prove subscription. An NT error is unknown. A pre-existing host
+  or a nonzero logon stamp alone says little about delivery.
+* Compare nonzero `shellPid` and `receiverPid` to the verified Lotus desktop
+  child. Missing or mismatched receiver warrants checking route setup.
+  Equality establishes only a candidate destination. Explorer needs no
+  Lotus property. If publication and a sized, persistently shell-cloaked
+  view recur, the next discriminant is the dock receipt, PostMessageW
+  result and controller HRESULT for that HWND and codes 0x24/0x26.
+  No such event trace is implied by this sampler. Any later route change
+  also needs a Settings restore and input check because other views share it.
+* [EnumWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows)
+  has a desktop-app limitation. The observer samples
+  [nonchild windows by thread](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumthreadwindows)
+  in same-session ShellExperienceHost processes and rechecks PID and class.
+  No host field means none observed, and observed=0 cannot rule out a view.
+  Races, gaps and short appearances remain possible. No titles are read.
+* Rectangles are left, top, right, bottom. `layout=1` records the property
+  at sampling time, `?` means absent or unreadable. DWM fields give
+  HRESULT/value. A successful cloak mask with bit 2 indicates shell cloak.
+  Microsoft documents [attribute 15](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute)
+  for setting freeze representation. Reading it here is an experiment.
+  A failed read is unknown. Neither field exposes the internal wait flags.
