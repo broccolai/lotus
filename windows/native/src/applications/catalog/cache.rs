@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 use windows::core::HSTRING;
 
 use super::shortcuts::{missing_local_file, stale_shortcut};
-use super::sources::discover_start_menu_entries;
+use super::sources::{discover_start_menu_entries, program_folders};
 use crate::applications::launch::{
     command_line_parameters, resolve_executable, shortcut_arguments,
 };
@@ -38,8 +38,56 @@ pub struct SearchCatalogCache {
     owner_thread: u32,
 }
 
+// One-shot directory signals. Arm before discovery on the existing worker so
+// changes during a scan remain visible. Never open directories on the UI thread.
+#[derive(Debug)]
+struct MenuWatch(usize);
+
+impl MenuWatch {
+    fn open(path: &Path) -> Option<Self> {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+            FILE_NOTIFY_CHANGE_LAST_WRITE, FindFirstChangeNotificationW,
+        };
+        let path = HSTRING::from(path.as_os_str());
+        // SAFETY: The path lives through the call. This object owns the notification.
+        unsafe {
+            FindFirstChangeNotificationW(
+                &path,
+                true,
+                FILE_NOTIFY_CHANGE_FILE_NAME
+                    | FILE_NOTIFY_CHANGE_DIR_NAME
+                    | FILE_NOTIFY_CHANGE_LAST_WRITE,
+            )
+        }
+        .ok()
+        .map(|handle| Self(handle.0.expose_provenance()))
+    }
+
+    fn handle(&self) -> windows::Win32::Foundation::HANDLE {
+        windows::Win32::Foundation::HANDLE(std::ptr::with_exposed_provenance_mut(self.0))
+    }
+
+    fn changed(&self) -> bool {
+        use windows::Win32::Foundation::WAIT_TIMEOUT;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: Borrowed handle is live. Failure also invalidates the cache.
+        unsafe { WaitForSingleObject(self.handle(), 0) != WAIT_TIMEOUT }
+    }
+}
+
+impl Drop for MenuWatch {
+    fn drop(&mut self) {
+        // SAFETY: This is the sole owner of a FindFirstChangeNotification handle.
+        let _ = unsafe {
+            windows::Win32::Storage::FileSystem::FindCloseChangeNotification(self.handle())
+        };
+    }
+}
+
 #[derive(Debug)]
 struct CacheState {
+    watches: Vec<MenuWatch>,
     snapshot: Arc<ApplicationCatalogSnapshot>,
     refreshed_at: Option<Instant>,
     active_refresh: Option<u64>,
@@ -50,6 +98,7 @@ struct CacheState {
 impl Default for CacheState {
     fn default() -> Self {
         Self {
+            watches: Vec::new(),
             snapshot: Arc::new(ApplicationCatalogSnapshot::new(0, Vec::new())),
             refreshed_at: None,
             active_refresh: None,
@@ -83,6 +132,7 @@ impl SearchCatalogCache {
             if state
                 .refreshed_at
                 .is_some_and(|updated| updated.elapsed() < maximum_age)
+                && !state.watches.iter().any(MenuWatch::changed)
             {
                 return Ok(RefreshStatus::Fresh);
             }
@@ -106,6 +156,9 @@ impl SearchCatalogCache {
                     refresh,
                 };
                 let build_started = Instant::now();
+                let watches = program_folders()
+                    .filter_map(|path| MenuWatch::open(&path))
+                    .collect();
                 let catalog = build_registered_catalog(discovery());
                 let entry_count = catalog.applications.len();
                 let snapshot = Arc::new(ApplicationCatalogSnapshot::with_launchers(
@@ -121,6 +174,7 @@ impl SearchCatalogCache {
                     if state.active_refresh != Some(refresh) {
                         return;
                     }
+                    state.watches = watches;
                     state.refreshed_at = Some(Instant::now());
                     let replaced = std::mem::replace(&mut state.snapshot, snapshot);
                     (replaced, lock_wait, lock_hold_started.elapsed())
@@ -352,4 +406,34 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    use super::MenuWatch;
+
+    #[test]
+    fn menu_changes_invalidate_a_fresh_snapshot() {
+        let dir = std::env::temp_dir().join(format!("lotus-menu-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let nested = dir.join("tools");
+        fs::create_dir(&nested).unwrap();
+        let link = nested.join("launch.lnk");
+        let watch = MenuWatch::open(&dir).unwrap();
+        assert!(!watch.changed());
+        fs::write(&link, []).unwrap();
+        let until = Instant::now() + Duration::from_secs(2);
+        while !watch.changed() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let changed = watch.changed();
+        drop(watch);
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(nested).unwrap();
+        fs::remove_dir(dir).unwrap();
+        assert!(changed);
+    }
 }

@@ -5,11 +5,11 @@ use lotus_core::application::ApplicationEntry;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_CommonPrograms,
+    BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_CommonPrograms, FOLDERID_CommonStartup,
     FOLDERID_ControlPanelFolder, FOLDERID_Desktop, FOLDERID_Programs,
-    FOLDERID_PublicDesktop, IEnumShellItems, IShellItem, IShellItem2, KF_FLAG_DEFAULT,
-    SHGetKnownFolderItem, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
-    SIGDN_PARENTRELATIVEPARSING,
+    FOLDERID_PublicDesktop, FOLDERID_Startup, IEnumShellItems, IShellItem, IShellItem2,
+    KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN_DESKTOPABSOLUTEPARSING,
+    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::core::{BSTR, GUID, Interface};
 
@@ -27,12 +27,17 @@ const LINK_TARGET_PARSING_PATH: PROPERTYKEY = PROPERTYKEY {
     pid: 2,
 };
 
-pub(super) fn discover_start_menu_entries() -> Vec<ApplicationEntry> {
-    let roots = [
+pub(super) fn program_folders() -> impl Iterator<Item = PathBuf> {
+    [
         known_folder(&FOLDERID_Programs),
         known_folder(&FOLDERID_CommonPrograms),
-    ];
-    let mut entries = discover_entries(roots.into_iter().flatten());
+    ]
+    .into_iter()
+    .flatten()
+}
+
+pub(super) fn discover_start_menu_entries() -> Vec<ApplicationEntry> {
+    let mut entries = discover_entries(program_folders());
     entries.extend(discover_apps_folder_entries());
     entries.extend(discover_desktop_web_apps());
     let control_panel =
@@ -204,8 +209,20 @@ fn shell_item_text(
 
 fn discover_entries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<ApplicationEntry> {
     let mut candidates = Vec::new();
+    // Startup links often carry background-only arguments. They belong to
+    // sign-in dispatch and can otherwise outrank the interactive shortcut.
+    let startup = [
+        known_folder(&FOLDERID_Startup),
+        known_folder(&FOLDERID_CommonStartup),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     for (root_index, root) in roots.into_iter().enumerate() {
         for path in supported_files(&root) {
+            if startup.iter().any(|folder| path.starts_with(folder)) {
+                continue;
+            }
             let Some(name) = display_name(&path) else {
                 continue;
             };
