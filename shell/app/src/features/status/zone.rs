@@ -234,7 +234,7 @@ impl StatusZone {
                     pointer,
                     LayoutOperation::StatusHitTest,
                 );
-                (click.map(|(target, _)| target), changed)
+                (click, changed)
             }
             StatusEvent::DpiChanged { .. } => {
                 self.sync(dock, self.zone, settings, media, graphics)?;
@@ -306,10 +306,10 @@ fn build_scene(
     Ok(scene)
 }
 
-fn auxiliary_action(target: DockHitTarget) -> Option<ZoneAction> {
+fn auxiliary_action((target, shift_held): (DockHitTarget, bool)) -> Option<ZoneAction> {
     match target {
         DockHitTarget::Media(target) => Some(ZoneAction::Media(target)),
-        DockHitTarget::SystemStatus(kind) => Some(ZoneAction::Status(kind)),
+        DockHitTarget::SystemStatus(kind) => Some(ZoneAction::Status(kind, shift_held)),
         DockHitTarget::Item(_) | DockHitTarget::Jirachi | DockHitTarget::ShowDesktop => {
             None
         }

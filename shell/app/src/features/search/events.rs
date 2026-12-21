@@ -74,7 +74,7 @@ impl LauncherRuntime {
                     }
                     false
                 }
-                PointerEvent::LeftButtonReleased { x, y } => {
+                PointerEvent::LeftButtonReleased { x, y, .. } => {
                     let row = self.result_at(x, y);
                     if let Some(index) = self
                         .scene

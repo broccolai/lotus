@@ -26,6 +26,7 @@ use windows::core::w;
 use self::registry::Registry;
 use self::wire::Request;
 use crate::NativeError;
+use crate::assets::native_icon::NativeIconCache;
 use crate::window::SignedPoint;
 use crate::window::native::{NativeWindow, WindowCreation, current_instance};
 
@@ -74,6 +75,32 @@ pub struct Item {
     pub token: u64,
     pub title: String,
     pub artwork: Option<RasterIcon>,
+    fallback_owner: Option<u32>,
+}
+
+impl Item {
+    fn fill_missing_identity(
+        &mut self,
+        path: &std::path::Path,
+        icons: &mut NativeIconCache,
+    ) {
+        use std::path::{Component, Prefix};
+
+        if self.title.is_empty()
+            && let Some(name) = path.file_stem()
+        {
+            self.title = format!("{} (hidden)", name.to_string_lossy());
+        }
+        if self.artwork.is_none()
+            && path.is_absolute()
+            && matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            self.artwork = icons.icon(path, 32).ok().flatten();
+        }
+    }
 }
 
 impl NotificationArea {
@@ -153,11 +180,27 @@ impl NotificationArea {
         self.window.state().tasks.borrow_mut().take_changes()
     }
 
-    pub fn items(&self) -> Vec<Item> {
-        use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
-
-        let reveal = crate::window::interaction::key_is_pressed(VK_SHIFT);
-        self.window.state().registry.borrow_mut().items(reveal)
+    pub fn items(&self, reveal: bool) -> Vec<Item> {
+        let mut items = self.window.state().registry.borrow_mut().items(reveal);
+        // Shell icon extraction can pump messages. Release the registry borrow
+        // first, and use only the process that owns the callback window.
+        let mut icons = None;
+        for item in &mut items {
+            let Some(pid) = item.fallback_owner.take() else {
+                continue;
+            };
+            if let Some(path) = crate::applications::window_tracker::process_image_path(pid)
+            {
+                item.fill_missing_identity(
+                    &path,
+                    icons.get_or_insert_with(NativeIconCache::default),
+                );
+            }
+            if item.title.is_empty() {
+                item.title = "Hidden background app".into();
+            }
+        }
+        items
     }
 
     pub fn activate(

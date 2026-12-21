@@ -166,6 +166,7 @@ impl ShellRuntime {
                 self.activate_status(
                     crate::presentation::visuals::SystemStatusKind::BackgroundApps,
                     self.status.status_owner().unwrap_or_else(|| dock.handle()),
+                    false,
                     graphics,
                 )?;
                 return Ok(());

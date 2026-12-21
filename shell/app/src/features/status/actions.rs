@@ -89,8 +89,8 @@ impl ShellRuntime {
             ZoneAction::Media(target) => {
                 self.media.activate(target, dock_model, owner);
             }
-            ZoneAction::Status(kind) => {
-                let outcome = self.activate_status(kind, owner, graphics)?;
+            ZoneAction::Status(kind, shift_held) => {
+                let outcome = self.activate_status(kind, owner, shift_held, graphics)?;
                 if outcome.advanced_color_changed {
                     dock_model.advanced_color_changed();
                     self.status.refresh(&self.applied);

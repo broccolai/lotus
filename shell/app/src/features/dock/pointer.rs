@@ -23,7 +23,7 @@ pub(crate) enum Action {
     HideContextMenu,
     HideLauncher,
     Reorder(DockMove, SignedPoint),
-    Activate(DockHitTarget, Option<SignedPoint>),
+    Activate(DockHitTarget, Option<SignedPoint>, bool),
     Context {
         target: DockHitTarget,
         anchor: SignedPoint,
@@ -91,13 +91,16 @@ impl DockSource {
                 let outcome = dock_event(scene, interaction, pointer, hit);
                 let kind = match pointer {
                     PointerEvent::LeftButtonPressed { .. } => Action::HideContextMenu,
-                    PointerEvent::LeftButtonReleased { x, y } => release_action(
-                        outcome.intent.as_ref(),
-                        SignedPoint { x, y },
-                        scene,
-                        surface,
-                        popup,
-                    ),
+                    PointerEvent::LeftButtonReleased { x, y, shift_held } => {
+                        release_action(
+                            shift_held,
+                            outcome.intent.as_ref(),
+                            SignedPoint { x, y },
+                            scene,
+                            surface,
+                            popup,
+                        )
+                    }
                     _ => return (outcome.changed, None),
                 };
                 (outcome.changed, action(kind))
@@ -108,6 +111,7 @@ impl DockSource {
 }
 
 fn release_action(
+    shift_held: bool,
     intent: Option<&DockInteractionIntent>,
     client: SignedPoint,
     scene: &DockScene,
@@ -123,9 +127,11 @@ fn release_action(
                 popup_target_anchor(scene, surface.handle(), screen, client, operation)
                     .map(|(_, anchor, _)| anchor)
             });
-            Action::Activate(*target, anchor)
+            Action::Activate(*target, anchor, shift_held)
         }
-        Some(DockInteractionIntent::Activate(target)) => Action::Activate(*target, None),
+        Some(DockInteractionIntent::Activate(target)) => {
+            Action::Activate(*target, None, shift_held)
+        }
         None => Action::HideLauncher,
     }
 }
@@ -159,7 +165,7 @@ fn dock_event(
             let target = hit_test(scene, x, y, operation);
             interaction.pointer_pressed(scene, target, x, y)
         }
-        PointerEvent::LeftButtonReleased { x, y } => {
+        PointerEvent::LeftButtonReleased { x, y, .. } => {
             let had_drag = scene.drag().is_some();
             let started = Instant::now();
             let target = hit_test(scene, x, y, operation);
@@ -182,7 +188,7 @@ pub(crate) fn button_event(
     scene: &mut DockScene,
     event: PointerEvent,
     operation: LayoutOperation,
-) -> (Option<(DockHitTarget, SignedPoint)>, bool) {
+) -> (Option<(DockHitTarget, bool)>, bool) {
     match event {
         PointerEvent::Moved { x, y } => {
             let target = hit_test(scene, x, y, operation);
@@ -193,11 +199,11 @@ pub(crate) fn button_event(
             let target = hit_test(scene, x, y, operation);
             (None, scene.set_pressed(target))
         }
-        PointerEvent::LeftButtonReleased { x, y } => {
+        PointerEvent::LeftButtonReleased { x, y, shift_held } => {
             let pressed = scene.interaction().pressed;
             let action = pressed
                 .filter(|target| Some(*target) == hit_test(scene, x, y, operation))
-                .map(|target| (target, SignedPoint { x, y }));
+                .map(|target| (target, shift_held));
             (action, scene.set_pressed(None))
         }
         PointerEvent::Cancelled => (None, scene.set_pressed(None)),

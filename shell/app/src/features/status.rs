@@ -16,7 +16,7 @@ use crate::presentation::visuals::{MediaItem, SystemStatusKind};
 #[derive(Clone, Copy)]
 pub(crate) enum ZoneAction {
     Media(MediaHitTarget),
-    Status(SystemStatusKind),
+    Status(SystemStatusKind, bool),
 }
 
 pub(crate) struct StatusRuntime {

@@ -53,7 +53,7 @@ pub enum PointerEvent {
     Moved { x: i32, y: i32 },
     Left,
     LeftButtonPressed { x: i32, y: i32 },
-    LeftButtonReleased { x: i32, y: i32 },
+    LeftButtonReleased { x: i32, y: i32, shift_held: bool },
     Cancelled,
 }
 

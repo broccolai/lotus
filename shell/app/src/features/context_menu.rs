@@ -117,6 +117,7 @@ impl ContextMenuRuntime {
         &mut self,
         anchor: SignedPoint,
         area: &lotus_windows::desktop::NotificationArea,
+        reveal: bool,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
         use lotus_dock::popup::TrayItem;
@@ -125,7 +126,7 @@ impl ContextMenuRuntime {
 
         let fallback = Icon::Embedded(EmbeddedIcon::FluentTray);
         let items = area
-            .items()
+            .items(reveal)
             .into_iter()
             .map(|item| TrayItem {
                 token: item.token,

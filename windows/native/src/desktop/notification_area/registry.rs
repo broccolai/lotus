@@ -100,17 +100,23 @@ impl Registry {
         self.entries
             .iter()
             .filter(|entry| entry.in_popup())
-            .map(|entry| Item {
-                token: entry.token,
-                title: match (entry.revealed, entry.title.is_empty()) {
-                    (true, true) => "Hidden background app".to_owned(),
-                    (true, false) => format!("{} (hidden)", entry.title),
-                    (false, _) => entry.title.clone(),
-                },
-                artwork: entry
+            .map(|entry| {
+                let artwork = entry
                     .icon
                     .as_ref()
-                    .and_then(|icon| rasterize_icon(icon.get(), "tray", 32).ok()),
+                    .and_then(|icon| rasterize_icon(icon.get(), "tray", 32).ok());
+                let missing =
+                    entry.revealed && (artwork.is_none() || entry.title.is_empty());
+                Item {
+                    token: entry.token,
+                    title: if entry.revealed && !entry.title.is_empty() {
+                        format!("{} (hidden)", entry.title)
+                    } else {
+                        entry.title.clone()
+                    },
+                    artwork,
+                    fallback_owner: missing.then_some(entry.process),
+                }
             })
             .collect()
     }
@@ -387,12 +393,16 @@ mod tests {
         assert!(tray.items(false).is_empty());
         let shown = tray.items(true);
         assert_eq!(shown[0].title, "App (hidden)");
+        assert_eq!(shown[0].fallback_owner, Some(std::process::id()));
+        assert!(shown[0].artwork.is_none());
         assert!(tray.items(false).is_empty());
         assert_ne!(tray.items(true)[0].token, shown[0].token);
         assert!(tray.apply(request(NIM_MODIFY, None, Some(0))));
         assert!(tray.items(true).is_empty());
         assert!(tray.apply(request(NIM_MODIFY, Some(false), Some(WM_USER + 1))));
-        assert_eq!(tray.items(false)[0].title, "App");
+        let visible = tray.items(false);
+        assert_eq!(visible[0].title, "App");
+        assert_eq!(visible[0].fallback_owner, None);
         // SAFETY: No callback was posted. The registry must prune the dead owner.
         unsafe { DestroyWindow(owner).unwrap() };
         assert!(tray.items(true).is_empty());

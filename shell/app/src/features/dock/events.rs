@@ -168,7 +168,7 @@ pub(crate) fn execute_dock_action(
             }
             shell.hide_launcher();
         }
-        Action::Activate(target, anchor) => match target {
+        Action::Activate(target, anchor, shift_held) => match target {
             DockHitTarget::Item(source_index) => activate_dock_item(
                 source_index,
                 anchor,
@@ -197,7 +197,7 @@ pub(crate) fn execute_dock_action(
             DockHitTarget::SystemStatus(kind) => {
                 shell.hide_launcher();
                 shell.activate_zone(
-                    ZoneAction::Status(kind),
+                    ZoneAction::Status(kind, shift_held),
                     owner,
                     dock_model,
                     graphics,

@@ -1,4 +1,4 @@
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
@@ -7,7 +7,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::{PointerEvent, push_pointer_event, with_window_state};
 use crate::window::interaction::{capture_pointer, release_pointer, track_pointer_leave};
 
-pub(super) fn dispatch(hwnd: HWND, message: u32, lparam: LPARAM) -> Option<LRESULT> {
+pub(super) fn dispatch(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    use windows::Win32::System::SystemServices::MK_SHIFT;
+    let shift = wparam.0 & MK_SHIFT.0 as usize != 0;
     let event = match message {
         WM_MOUSEMOVE => {
             begin_mouse_leave_tracking(hwnd);
@@ -19,22 +26,25 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, lparam: LPARAM) -> Option<LRESU
             PointerEvent::Left
         }
         WM_LBUTTONDOWN => {
-            with_window_state(hwnd, |state| state.left_button_pressed.set(true));
+            with_window_state(hwnd, |state| state.left_press_shift.set(Some(shift)));
             capture_pointer(hwnd);
             let (x, y) = client_point_from_lparam(lparam);
             PointerEvent::LeftButtonPressed { x, y }
         }
         WM_LBUTTONUP => {
-            let mut was_pressed = false;
-            with_window_state(hwnd, |state| {
-                was_pressed = state.left_button_pressed.replace(false);
-            });
+            let mut pressed = None;
+            with_window_state(hwnd, |state| pressed = state.left_press_shift.take());
             release_pointer(hwnd);
-            if !was_pressed {
+            let Some(shift_at_press) = pressed else {
                 return Some(LRESULT(0));
-            }
+            };
             let (x, y) = client_point_from_lparam(lparam);
-            PointerEvent::LeftButtonReleased { x, y }
+            // Keep the mouse message's modifiers across queued UI work.
+            PointerEvent::LeftButtonReleased {
+                x,
+                y,
+                shift_held: shift_at_press || shift,
+            }
         }
         WM_CANCELMODE | WM_CAPTURECHANGED => {
             cancel_pointer_if_pressed(hwnd);
@@ -60,7 +70,7 @@ fn begin_mouse_leave_tracking(hwnd: HWND) {
 fn cancel_pointer_if_pressed(hwnd: HWND) {
     let mut was_pressed = false;
     with_window_state(hwnd, |state| {
-        was_pressed = state.left_button_pressed.replace(false);
+        was_pressed = state.left_press_shift.take().is_some();
     });
     if was_pressed {
         push_pointer_event(hwnd, PointerEvent::Cancelled);

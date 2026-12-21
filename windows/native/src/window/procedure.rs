@@ -62,7 +62,7 @@ pub struct WindowState {
     pub(super) sliding_dock_top: Cell<Option<i32>>,
     display_refresh_pending: Cell<bool>,
     pub(super) tracking_mouse_leave: Cell<bool>,
-    pub(super) left_button_pressed: Cell<bool>,
+    pub(super) left_press_shift: Cell<Option<bool>>,
     pub(super) animation_active: Cell<bool>,
     pub(super) mascot_animation_deadline: Cell<Option<std::time::Instant>>,
     pub(super) text_input: RefCell<Utf16TextInput>,
@@ -105,7 +105,7 @@ impl WindowState {
             sliding_dock_top: Cell::new(None),
             display_refresh_pending: Cell::new(false),
             tracking_mouse_leave: Cell::new(false),
-            left_button_pressed: Cell::new(false),
+            left_press_shift: Cell::new(None),
             animation_active: Cell::new(false),
             mascot_animation_deadline: Cell::new(None),
             text_input: RefCell::default(),
@@ -154,7 +154,7 @@ impl WindowState {
                     self.push_event(ContextMenuEvent::PointerMoved { x, y });
                 }
                 PointerEvent::Left => self.push_event(ContextMenuEvent::PointerLeft),
-                PointerEvent::LeftButtonReleased { x, y } => {
+                PointerEvent::LeftButtonReleased { x, y, .. } => {
                     self.push_event(ContextMenuEvent::PointerReleased { x, y });
                 }
                 PointerEvent::Cancelled => {
@@ -167,7 +167,7 @@ impl WindowState {
                     self.push_event(SwitcherEvent::PointerMoved { x, y });
                 }
                 PointerEvent::Left => self.push_event(SwitcherEvent::PointerLeft),
-                PointerEvent::LeftButtonReleased { x, y } => {
+                PointerEvent::LeftButtonReleased { x, y, .. } => {
                     self.push_event(SwitcherEvent::PointerReleased { x, y });
                 }
                 PointerEvent::LeftButtonPressed { x, y } => {
@@ -189,7 +189,7 @@ impl WindowState {
     pub fn clear_events(&self) {
         self.pending.clear();
         self.text_input.borrow_mut().reset();
-        self.left_button_pressed.set(false);
+        self.left_press_shift.set(None);
     }
 
     pub(super) fn advance_interaction(&self) {
@@ -202,20 +202,20 @@ impl WindowState {
         if !self.pending.discard_dock_input() {
             return false;
         }
-        self.left_button_pressed.set(false);
+        self.left_press_shift.set(None);
         true
     }
 
     pub(super) fn discard_search_pointer(&self) {
         self.pending.clear_search_pointer();
-        self.left_button_pressed.set(false);
+        self.left_press_shift.set(None);
     }
 
     pub(super) fn advance_switcher_input(&self) {
         self.interaction_generation
             .set(self.interaction_generation.get().wrapping_add(1));
         self.pending.clear_switcher_input();
-        self.left_button_pressed.set(false);
+        self.left_press_shift.set(None);
     }
 
     pub(super) fn accepts_dismiss(&self, request: DismissRequest) -> bool {
@@ -353,7 +353,7 @@ unsafe extern "system" fn window_procedure(
 }
 
 fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    pointer_capture::dispatch(hwnd, message, lparam)
+    pointer_capture::dispatch(hwnd, message, wparam, lparam)
         .or_else(|| timer_paint::dispatch_timer(hwnd, message, wparam))
         .or_else(|| keyboard_text::dispatch(hwnd, message, wparam, lparam))
         .or_else(|| lifecycle::dispatch(hwnd, message, wparam, lparam))

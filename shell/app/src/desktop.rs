@@ -88,13 +88,15 @@ impl ShellRuntime {
         &mut self,
         kind: SystemStatusKind,
         owner: WindowHandle,
+        shift_held: bool,
         graphics: &mut DeviceState,
     ) -> Result<SystemActionOutcome, AppError> {
         let action = match kind {
             SystemStatusKind::BackgroundApps => {
                 if let DesktopServices::Shell { tray, .. } = &self.desktop {
                     let point = NotificationArea::dock_anchor(owner)?;
-                    self.context_menu.open_tray(point, tray, graphics)?;
+                    self.context_menu
+                        .open_tray(point, tray, shift_held, graphics)?;
                 }
                 return Ok(SystemActionOutcome::default());
             }
