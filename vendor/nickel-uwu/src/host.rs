@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "windows")]
 use windows::core::Interface;
 
-use crate::controller::start_immersive_shell_controller;
+use crate::controller::{Components, start_immersive_shell_controller};
 use crate::presentation_callbacks::{
     probe_frame_fit_to_work_area, probe_frame_set_position,
     probe_frame_set_presented_window, probe_view_wrapper_discovery,
@@ -220,7 +220,7 @@ pub fn run_runtimebroker_controller_probe(log_path: &std::path::Path) -> u32 {
         return 2;
     }
     log("runtimebroker-controller-starting");
-    let controller = match start_immersive_shell_controller(false) {
+    let controller = match start_immersive_shell_controller(Components::Unfiltered) {
         Ok(controller) => controller,
         Err(error) => {
             log(&format!("runtimebroker-controller-failed error={error}"));
@@ -370,7 +370,9 @@ fn run_host_with_parent(
         return ExitCode::FAILURE;
     }
     let mut presenter = auto_present::AutoPresent::new();
-    let desktop = if readiness.0.is_some() {
+    // Only run_embedded_host supplies a readiness callback.
+    let embedded = readiness.0.is_some();
+    let desktop = if embedded {
         ShellWindowGuard::local_desktop()
     } else {
         None
@@ -394,7 +396,12 @@ fn run_host_with_parent(
             return ExitCode::FAILURE;
         }
     };
-    let controller = match start_immersive_shell_controller(true) {
+    let components = if embedded {
+        Components::Embedded
+    } else {
+        Components::Standalone
+    };
+    let controller = match start_immersive_shell_controller(components) {
         Ok(controller) => controller,
         Err(error) => {
             eprintln!("phase=host-controller error={error}");

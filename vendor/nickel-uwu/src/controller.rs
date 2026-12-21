@@ -19,8 +19,16 @@ pub(crate) unsafe trait IController: IUnknown {
     fn start(&self) -> HRESULT;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Components {
+    #[cfg(feature = "diagnostics")]
+    Unfiltered,
+    Standalone,
+    Embedded,
+}
+
 pub(crate) fn start_immersive_shell_controller(
-    exclude_touch_keyboard: bool,
+    components: Components,
 ) -> Result<IController, String> {
     // SAFETY: The host initializes COM and retains the returned controller
     // on this STA until the message pump stops.
@@ -40,8 +48,12 @@ pub(crate) fn start_immersive_shell_controller(
     if controller.vtable().start as usize != crate::symbols::START_CONTROLLER.address()? {
         return Err("controller vtable does not match its loaded symbols".into());
     }
-    if exclude_touch_keyboard {
-        exclude_touch_keyboard_ui(&controller)?;
+    match components {
+        #[cfg(feature = "diagnostics")]
+        Components::Unfiltered => {}
+        Components::Standalone | Components::Embedded => {
+            filter_components(&controller, components)?;
+        }
     }
     // SAFETY: Verified Start on this controller takes no parameters.
     unsafe { controller.start() }
@@ -50,15 +62,18 @@ pub(crate) fn start_immersive_shell_controller(
     Ok(controller)
 }
 
-// Restore the previous sign-in exclusion for the input UI alone. Keep the
-// clipboard broker, window management and all other Windows decisions intact.
 const TOUCH_KEYBOARD_UI: GUID = GUID::from_u128(0xf580a09b_ea6e_4d83_9a03_add6cb756ab3);
+// On 26100.10248 this optional view listener twice passed a null wrapper
+// to FrameFactory during view destruction. Omit it before it subscribes.
+// Its table index changed between Windows builds. Match only the class.
+const GAMING_OVERLAY: GUID = GUID::from_u128(0x7ab267ea_2def_418f_9751_37f9c3fff9cd);
 type ShouldCreate =
     unsafe extern "system" fn(*mut c_void, u32, *mut i32, *mut GUID) -> HRESULT;
 
 // COM can retain the behavior beyond Start, including on an error path.
 // Keep its verified original and private table alive for the process lifetime.
 struct CreationPolicy {
+    components: Components,
     original: ShouldCreate,
     table: [usize; 12],
 }
@@ -78,15 +93,24 @@ unsafe extern "system" fn select_component(
     let result = unsafe { (policy.original)(this, index, enabled, class) };
     if result == HRESULT(0) && !enabled.is_null() && !class.is_null() {
         unsafe {
-            if enabled.read() != 0 && class.read() == TOUCH_KEYBOARD_UI {
-                enabled.write(0);
+            if enabled.read() != 0 {
+                let selected = class.read();
+                if selected == TOUCH_KEYBOARD_UI
+                    || (policy.components == Components::Embedded
+                        && selected == GAMING_OVERLAY)
+                {
+                    enabled.write(0);
+                }
             }
         }
     }
     result
 }
 
-fn exclude_touch_keyboard_ui(controller: &IController) -> Result<(), String> {
+fn filter_components(
+    controller: &IController,
+    components: Components,
+) -> Result<(), String> {
     // CImmersiveShellController stores the behavior COM interface at +0x60
     // in the validated layout. The builder has already installed it before returning.
     // SAFETY: This private offset was verified against the matching PDB and
@@ -118,11 +142,12 @@ fn exclude_touch_keyboard_ui(controller: &IController) -> Result<(), String> {
         let mut table = unsafe { original_vtable.cast::<[usize; 12]>().read() };
         table[8] = select_component as *const () as usize;
         CreationPolicy {
+            components,
             original: unsafe { std::mem::transmute::<usize, ShouldCreate>(method) },
             table,
         }
     });
-    if policy.original as usize != method {
+    if policy.original as usize != method || policy.components != components {
         return Err("creation behavior changed within this process".into());
     }
     // SAFETY: Only this controller's behavior is updated before Start, on
