@@ -50,6 +50,11 @@ function Get-ComponentPlan([string]$tag, $current) {
             $dock = $true
             continue
         }
+        # Dock surfaces own these window messages. They never cross the supervisor or Settings protocols.
+        if ($file -match '^windows/native/src/window/(events|procedure|procedure/pointer_capture)\.rs$') {
+            $dock = $true
+            continue
+        }
         if ($file -match '^shell/settings-protocol/') {
             $uiMatch = $false
             $settings = $dock = $true
