@@ -8,7 +8,7 @@ when the first finding lands. Check related areas before filing a duplicate.
 | --- | --- |
 | Automatic update rollback | `rollback.md` |
 | Windows update compatibility | [compatibility.md](compatibility.md) |
-| Native window tracking | `tracking.md` |
+| Native window tracking | [tracking.md](tracking.md) |
 | Jump Lists | `jump-lists.md` |
 | Native notification banners | `banners.md` |
 | Emoji picker and clipboard history | `emoji.md` |
