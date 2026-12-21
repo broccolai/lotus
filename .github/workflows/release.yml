@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*"
+      # v2 prereleases use scripts/ci/Publish-Prerelease.ps1 on the maintainer PC.
+      - "!v2.*-pre.*"
 
 permissions:
   contents: read
@@ -43,28 +45,7 @@ jobs:
       - name: build
         shell: cmd
         run: cargo build --release --locked -p lotus-app -p lotus-settings-window
-      - name: package portable build
-        shell: pwsh
-        run: |
-          $archive = "lotus-v$env:LOTUS_VERSION-windows-x86_64.zip"
-          $stage = Join-Path $env:RUNNER_TEMP "lotus"
-          New-Item -ItemType Directory -Path $stage | Out-Null
-          Copy-Item target\release\lotus.exe, target\release\lotus-settings.exe, target\release\lotus-shell.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage
-          $docs = Join-Path $stage "docs"
-          New-Item -ItemType Directory -Path $docs | Out-Null
-          Copy-Item docs\standalone-shell.md -Destination $docs
-          $licenses = Join-Path $stage "licenses"
-          New-Item -ItemType Directory -Path $licenses | Out-Null
-          Copy-Item vendor\lotus-framework\crates\core\assets\fonts\InstrumentSans-OFL.txt -Destination $licenses
-          Copy-Item vendor\lotus-framework\crates\ui\assets\lucide\LICENSE -Destination (Join-Path $licenses "Lucide.txt")
-          Copy-Item vendor\lotus-framework\crates\ui\assets\tabler\LICENSE -Destination (Join-Path $licenses "Tabler.txt")
-          Copy-Item vendor\lotus-framework\crates\ui\assets\phosphor\LICENSE -Destination (Join-Path $licenses "Phosphor.txt")
-          Copy-Item licenses\*.txt -Destination $licenses
-          Compress-Archive -Path "$stage\*" -DestinationPath $archive
-          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $archive" | Set-Content "$archive.sha256" -Encoding ascii
-          "LOTUS_ARCHIVE=$archive" >> $env:GITHUB_ENV
-      - name: package installer
+      - name: package Windows builds
         shell: pwsh
         run: |
           $candidates = @(
@@ -82,13 +63,7 @@ jobs:
           if (-not $iscc) {
             throw "Inno Setup is unavailable after installation"
           }
-          $setup = ./vendor/lotus-framework/scripts/Build-WindowsInstaller.ps1 `
-            -Product lotus -Version $env:LOTUS_VERSION -Script installer/lotus.iss `
-            -OutputDirectory dist -MaximumInstallerBytes 64MB -Compiler $iscc
-          $bundle = Join-Path $env:RUNNER_TEMP "release-bundle"
-          New-Item -ItemType Directory -Path $bundle | Out-Null
-          Copy-Item $env:LOTUS_ARCHIVE, "$env:LOTUS_ARCHIVE.sha256", $setup, "$setup.sha256" -Destination $bundle
-          ./scripts/ci/Write-UpdatePlans.ps1 -Version $env:LOTUS_VERSION -Destination $bundle
+          ./scripts/ci/Package-Windows.ps1 -Version $env:LOTUS_VERSION -OutputDirectory $env:RUNNER_TEMP
       - name: upload release bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
