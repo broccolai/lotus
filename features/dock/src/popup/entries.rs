@@ -7,22 +7,22 @@ use super::{
     power_entries, system_entries,
 };
 
+pub(super) struct PopupHit {
+    pub(super) index: usize,
+    pub(super) close: bool,
+    pub(super) action: PopupAction,
+}
+
 impl<Asset: Clone> DockPopup<Asset> {
     pub fn desired_size(&self) -> NonZeroPhysicalSize {
         match &self.kind {
             PopupKind::Tray(items) => self.tray_grid(items.len()).size,
-            PopupKind::System => self.vertical_size(APP_WIDTH_DIP, APP_ROW_DIP, 3),
-            PopupKind::Power => self.vertical_size(
-                POWER_WIDTH_DIP,
-                POWER_ROW_DIP,
-                u32::try_from(power_entries().len()).unwrap_or(u32::MAX),
-            ),
-            PopupKind::FileLocation(_) => self.vertical_size(APP_WIDTH_DIP, APP_ROW_DIP, 1),
-            PopupKind::App { entries, .. } => self.vertical_size(
-                APP_WIDTH_DIP,
-                APP_ROW_DIP,
-                u32::try_from(entries.len()).unwrap_or(u32::MAX),
-            ),
+            PopupKind::System | PopupKind::FileLocation(_) | PopupKind::App { .. } => {
+                self.vertical_size(APP_WIDTH_DIP, APP_ROW_DIP, self.entry_count())
+            }
+            PopupKind::Power => {
+                self.vertical_size(POWER_WIDTH_DIP, POWER_ROW_DIP, self.entry_count())
+            }
             PopupKind::Picker { style, entries, .. } => {
                 self.picker_size(*style, entries.len())
             }
@@ -35,67 +35,64 @@ impl<Asset: Clone> DockPopup<Asset> {
             PopupKind::System => system_entries()
                 .into_iter()
                 .enumerate()
-                .map(|(index, (action, label, symbol))| PopupEntry {
-                    action: PopupAction::System(action),
-                    label: label.to_owned(),
-                    icon: PopupIcon::Symbol(symbol),
-                    bounds: self.vertical_row(index, APP_WIDTH_DIP, APP_ROW_DIP),
-                    preview: None,
-                    close: None,
-                    active: false,
-                    highlighted: self.highlighted(index),
-                    close_highlighted: false,
+                .map(|(index, (action, label, symbol))| {
+                    self.menu_row(index, PopupAction::System(action), label, symbol)
                 })
                 .collect(),
             PopupKind::Power => power_entries()
                 .into_iter()
                 .enumerate()
-                .map(|(index, (action, label, symbol))| PopupEntry {
-                    action: PopupAction::Power(action),
-                    label: label.to_owned(),
-                    icon: PopupIcon::Symbol(symbol),
-                    bounds: self.vertical_row(index, POWER_WIDTH_DIP, POWER_ROW_DIP),
-                    preview: None,
-                    close: None,
-                    active: false,
-                    highlighted: self.highlighted(index),
-                    close_highlighted: false,
+                .map(|(index, (action, label, symbol))| {
+                    self.menu_row(index, PopupAction::Power(action), label, symbol)
                 })
                 .collect(),
-            PopupKind::FileLocation(path) => vec![PopupEntry {
-                action: PopupAction::OpenFileLocation(path.clone()),
-                label: "Open file location".to_owned(),
-                icon: PopupIcon::Symbol(PopupSymbol::Open),
-                bounds: self.vertical_row(0, APP_WIDTH_DIP, APP_ROW_DIP),
-                preview: None,
-                close: None,
-                active: false,
-                highlighted: self.highlighted(0),
-                close_highlighted: false,
-            }],
+            PopupKind::FileLocation(path) => vec![self.menu_row(
+                0,
+                PopupAction::OpenFileLocation(path.clone()),
+                "Open file location",
+                PopupSymbol::Open,
+            )],
             PopupKind::App {
                 identity, entries, ..
             } => entries
                 .iter()
                 .enumerate()
-                .map(|(index, entry)| PopupEntry {
-                    action: PopupAction::App {
+                .map(|(index, entry)| {
+                    let action = PopupAction::App {
                         action: entry.action.clone(),
                         identity: identity.clone(),
-                    },
-                    label: entry.label.to_owned(),
-                    icon: PopupIcon::Symbol(entry.symbol),
-                    bounds: self.vertical_row(index, APP_WIDTH_DIP, APP_ROW_DIP),
-                    preview: None,
-                    close: None,
-                    active: false,
-                    highlighted: self.highlighted(index),
-                    close_highlighted: false,
+                    };
+                    self.menu_row(index, action, entry.label, entry.symbol)
                 })
                 .collect(),
             PopupKind::Picker { style, entries, .. } => {
                 self.picker_entries(*style, entries)
             }
+        }
+    }
+
+    fn menu_row(
+        &self,
+        index: usize,
+        action: PopupAction,
+        label: &str,
+        symbol: PopupSymbol,
+    ) -> PopupEntry<Asset> {
+        let bounds = if matches!(self.kind, PopupKind::Power) {
+            self.vertical_row(index, POWER_WIDTH_DIP, POWER_ROW_DIP)
+        } else {
+            self.vertical_row(index, APP_WIDTH_DIP, APP_ROW_DIP)
+        };
+        PopupEntry {
+            action,
+            label: label.to_owned(),
+            icon: PopupIcon::Symbol(symbol),
+            bounds,
+            preview: None,
+            close: None,
+            active: false,
+            highlighted: self.highlighted(index),
+            close_highlighted: false,
         }
     }
 
@@ -236,8 +233,9 @@ impl<Asset: Clone> DockPopup<Asset> {
         &self,
         width_dips: u32,
         row_dips: u32,
-        count: u32,
+        count: usize,
     ) -> NonZeroPhysicalSize {
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
         NonZeroPhysicalSize::new(
             self.scale.physical(width_dips),
             self.scale.physical(
@@ -252,22 +250,22 @@ impl<Asset: Clone> DockPopup<Asset> {
             || self.selected.index() == Some(index)
     }
 
-    pub(super) fn entry_at(&self, x: i32, y: i32) -> Option<(usize, bool)> {
+    pub(super) fn entry_at(&self, x: i32, y: i32) -> Option<PopupHit> {
         let point =
             PhysicalUnsignedPoint::new(u32::try_from(x).ok()?, u32::try_from(y).ok()?);
         if self.navigation_at(point).is_some() {
             return None;
         }
         self.entries()
-            .iter()
+            .into_iter()
             .enumerate()
             .find_map(|(visual, entry)| {
-                let index = self.offset + visual;
-                entry
-                    .close
-                    .filter(|close| close.contains(point))
-                    .map(|_| (index, true))
-                    .or_else(|| entry.bounds.contains(point).then_some((index, false)))
+                let close = entry.close.is_some_and(|bounds| bounds.contains(point));
+                (close || entry.bounds.contains(point)).then_some(PopupHit {
+                    index: self.offset + visual,
+                    close,
+                    action: entry.action,
+                })
             })
     }
 

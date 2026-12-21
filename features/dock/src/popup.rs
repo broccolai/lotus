@@ -444,7 +444,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     }
 
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
-        let hovered = self.entry_at(x, y);
+        let hovered = self.entry_at(x, y).map(|hit| (hit.index, hit.close));
         let changed = self.hovered != hovered || self.selected.index().is_some();
         self.hovered = hovered;
         self.selected = PopupSelection::Cleared;
@@ -456,17 +456,11 @@ impl<Asset: Clone> DockPopup<Asset> {
     }
 
     pub fn pointer_action(&self, x: i32, y: i32) -> Option<PopupAction> {
-        let (index, close) = self.entry_at(x, y)?;
-        let visual_index = index.checked_sub(self.offset)?;
-        let entry = self.entries().into_iter().nth(visual_index)?;
-        if close {
-            entry.close.map(|_| match entry.action {
-                PopupAction::Activate(window) => PopupAction::CloseWindow(window),
-                ref action => action.clone(),
-            })
-        } else {
-            Some(entry.action)
-        }
+        let hit = self.entry_at(x, y)?;
+        Some(match hit.action {
+            PopupAction::Activate(window) if hit.close => PopupAction::CloseWindow(window),
+            action => action,
+        })
     }
 
     pub fn selected_action(&self) -> Option<PopupAction> {

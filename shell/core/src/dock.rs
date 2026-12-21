@@ -62,18 +62,21 @@ pub struct DockProjection<'a> {
 }
 
 pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec<DockItem> {
-    let visible_windows = windows
+    let mut remaining = windows
         .iter()
         .filter(|window| !window.taskbar_suppressed)
         .filter(|window| {
+            if settings.hidden_executables.is_empty() {
+                return true;
+            }
+            let identity = window.application_identity();
             !settings
                 .hidden_executables
                 .iter()
-                .any(|hidden| window.application_identity().has_executable_alias(hidden))
+                .any(|hidden| identity.has_executable_alias(hidden))
         })
         .map(|window| (window, settings.assignments.group_key(window.key())))
         .collect::<Vec<_>>();
-    let mut unmatched = vec![true; visible_windows.len()];
     let mut items = Vec::new();
 
     for (pin_index, pinned) in settings.pinned_apps.iter().enumerate() {
@@ -90,26 +93,7 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
         let launcher = assignment
             .and_then(|pin| pin.launcher.as_ref())
             .filter(|_| registered.is_some());
-        let mut matches = Vec::new();
-        for (index, (window, group)) in visible_windows.iter().enumerate() {
-            if !unmatched[index] || *group != key {
-                continue;
-            }
-            // An exact variant wins over the first pin for a shared group.
-            let preferred_pin = settings
-                .assignments
-                .launcher_by_window
-                .get(&window.key())
-                .and_then(|entry| {
-                    settings.pinned_applications.iter().position(|pin| {
-                        pin.key == key && pin.launcher.as_ref() == Some(entry)
-                    })
-                });
-            if preferred_pin.is_none_or(|preferred| preferred == pin_index) {
-                unmatched[index] = false;
-                matches.push((*window).clone());
-            }
-        }
+        let matches = claim_windows(&mut remaining, &key, pin_index, settings);
         let executable_path = matches.first().map_or_else(
             || {
                 registered
@@ -171,8 +155,7 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
     if settings.show_unpinned_running_apps {
         append_unpinned(
             &mut items,
-            &visible_windows,
-            &unmatched,
+            &remaining,
             settings.assignments,
             settings.applications,
         );
@@ -182,10 +165,41 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
     items
 }
 
+/// Pins claim windows in saved pin order, except that an exact launcher
+/// match reserves a window for that variant. Preserve tracker order in both lists.
+fn claim_windows(
+    remaining: &mut Vec<(&WindowInfo, ApplicationKey)>,
+    key: &ApplicationKey,
+    pin_index: usize,
+    settings: DockProjection<'_>,
+) -> Vec<WindowInfo> {
+    let mut matches = Vec::new();
+    remaining.retain(|(window, group)| {
+        if group != key {
+            return true;
+        }
+        let preferred_pin = settings
+            .assignments
+            .launcher_by_window
+            .get(&window.key())
+            .and_then(|entry| {
+                settings
+                    .pinned_applications
+                    .iter()
+                    .position(|pin| &pin.key == key && pin.launcher.as_ref() == Some(entry))
+            });
+        if preferred_pin.is_some_and(|preferred| preferred != pin_index) {
+            return true;
+        }
+        matches.push((*window).clone());
+        false
+    });
+    matches
+}
+
 fn append_unpinned(
     items: &mut Vec<DockItem>,
-    visible_windows: &[(&WindowInfo, ApplicationKey)],
-    unmatched: &[bool],
+    remaining: &[(&WindowInfo, ApplicationKey)],
     assignments: &WindowApplicationAssignments,
     applications: &[RegisteredApplication],
 ) {
@@ -198,11 +212,7 @@ fn append_unpinned(
     let mut group_indices = HashMap::<&ApplicationKey, usize>::new();
     let mut groups = Vec::new();
 
-    for ((window, key), is_unmatched) in visible_windows.iter().zip(unmatched) {
-        if !is_unmatched {
-            continue;
-        }
-
+    for (window, key) in remaining {
         let registered_index = match assignments.by_window.get(&window.key()) {
             Some(ApplicationResolution::Resolved {
                 registered_index, ..
