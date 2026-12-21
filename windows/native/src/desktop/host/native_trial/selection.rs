@@ -31,7 +31,7 @@ pub(super) const COMPONENTS: [(GUID, &str); 7] = [
     (verified::NOTIFICATIONS, "monitor notifications"),
     (verified::ACRYLIC, "acrylic policy"),
     // WinRT delayed image providers need the Windows broker even when
-    // SetContent and Flush both succeed. See docs/native-clipboard.md.
+    // SetContent and Flush both succeed.
     (verified::BROKER_HOST, "immersive shell broker host"),
 ];
 

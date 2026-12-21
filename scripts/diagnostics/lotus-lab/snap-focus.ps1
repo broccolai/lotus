@@ -1,4 +1,4 @@
-# One editor per hidden-console process. See docs/research/snap-focus.md.
+# One editor per hidden-console process.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('A','B')][string]$Editor,

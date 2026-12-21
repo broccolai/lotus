@@ -133,7 +133,7 @@ fn candidate(number: u8) -> Result<(u128, &'static str, Library)> {
         .ok_or_else(|| "Unknown guest component".into())
 }
 
-// Global slots from docs/windows-shell-components.md for the hash-pinned build.
+// Global slots for the hash-pinned build.
 const CANDIDATES: &[(u8, u128, &str, Library)] = &[
     (
         5,

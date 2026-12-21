@@ -1,5 +1,4 @@
 //! x64 Windows.ApplicationModel.dll, guarded by registration and SHA-256.
-//! See docs/research/windows-26h2.md for the reviewed 26H2 build.
 //! Treat returned COM references as `IUnknown` until the expected IID is confirmed.
 //! The reviewed statics, task and activator tables are at RVAs 99338, 964f8 and 9ce08.
 use std::ffi::c_void;

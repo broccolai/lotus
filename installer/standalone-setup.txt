@@ -12,13 +12,29 @@ Or open Setup and choose Update. Lotus 2 keeps running until next sign-in.
 Lotus 1.3 hands this session back to Explorer. Your apps stay open.
 If Welcome ends too early, use Desktop at sign-in > Repair in Lotus recovery settings.
 
-Return to Windows
-Open Lotus desktop choice, approve with the same account and confirm restore.
-Sign out and back in to Explorer before uninstalling.
-If the desktop does not appear, press Ctrl+Shift+Esc and use Run new task:
-"%LOCALAPPDATA%\Programs\Lotus\lotus-shell.exe" --choose-desktop
+Portable ZIP
+Keep the three executables together. For rehearsal only, run
+lotus-shell.exe --rehearse on a separate desktop with no shell running.
 
-If the launcher is missing, run explorer.exe from Task Manager. In Registry
-Editor, check HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\System.
-Only if the Shell value is the exact installed Programs\Lotus\lotus-shell.exe
-path, remove that value alone. Do not remove the key. Sign out and back in.
+Return to Windows
+Open Restore Windows at sign-in and confirm with the same account.
+Sign out and back in to Explorer before uninstalling.
+
+If the desktop is missing, press Ctrl+Shift+Esc and choose Run new task.
+Leave administrator privileges unchecked. If neither desktop is running,
+run explorer.exe to bring Windows back for this session.
+
+To restore Windows for future sign-ins, run the installed helper.
+For a fresh install use:
+"%LOCALAPPDATA%\Programs\Lotus\lotus-shell.exe" --restore-desktop
+
+For an updated install, replace <version> with the installed folder name:
+"%LOCALAPPDATA%\Programs\Lotus\releases\<version>\lotus-shell.exe" --restore-desktop
+
+Older versions may only offer Lotus desktop choice. Proceed only if it
+offers to remove Lotus. Save your work before signing out.
+
+If the helper is missing, check this key in Registry Editor:
+HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\System
+Only if Shell points exactly to your installed Programs\Lotus\lotus-shell.exe,
+remove the Shell value alone. Never delete the key or another shell's entry.

@@ -1,5 +1,4 @@
 //! Route launcher and task-switch requests from the verified desktop to the dock.
-//! See docs/research/shortcut-routing.md for the pinned message layout.
 pub(crate) mod switch;
 
 use std::sync::atomic::{AtomicUsize, Ordering};

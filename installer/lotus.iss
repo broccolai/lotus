@@ -45,9 +45,7 @@ Source: "..\vendor\lotus-framework\crates\ui\assets\lucide\LICENSE"; DestDir: "{
 Source: "..\vendor\lotus-framework\crates\ui\assets\tabler\LICENSE"; DestDir: "{app}\licenses"; DestName: "Tabler.txt"; Flags: ignoreversion
 Source: "..\vendor\lotus-framework\crates\ui\assets\phosphor\LICENSE"; DestDir: "{app}\licenses"; DestName: "Phosphor.txt"; Flags: ignoreversion
 Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "standalone-setup.txt"; DestDir: "{app}"; DestName: "Lotus setup and recovery.txt"; Flags: ignoreversion
-Source: "..\docs\standalone-shell.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 #define FrameworkHealthMarker GetEnv("LOTUS_FRAMEWORK_HEALTH_MARKER")
 Source: "{#FrameworkHealthMarker}"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion
 

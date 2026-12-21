@@ -14,10 +14,8 @@ New-Item -ItemType Directory -Path $bundle | Out-Null
 $archive = Join-Path $bundle "lotus-v$Version-windows-x86_64.zip"
 $stage = Join-Path $OutputDirectory "portable"
 New-Item -ItemType Directory -Path $stage | Out-Null
-Copy-Item target\release\lotus.exe, target\release\lotus-settings.exe, target\release\lotus-shell.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage
-$docs = Join-Path $stage "docs"
-New-Item -ItemType Directory -Path $docs | Out-Null
-Copy-Item docs\standalone-shell.md -Destination $docs
+Copy-Item target\release\lotus.exe, target\release\lotus-settings.exe, target\release\lotus-shell.exe, LICENSE, THIRD_PARTY_NOTICES.md -Destination $stage
+Copy-Item installer\standalone-setup.txt -Destination (Join-Path $stage 'Lotus setup and recovery.txt')
 $licenses = Join-Path $stage "licenses"
 New-Item -ItemType Directory -Path $licenses | Out-Null
 Copy-Item vendor\lotus-framework\crates\core\assets\fonts\InstrumentSans-OFL.txt -Destination $licenses

@@ -1,5 +1,5 @@
 #requires -Version 5.1
-# One disposable LOTUSLAB checkpoint. See README.md before staging.
+# Use only on a disposable LOTUSLAB checkpoint. Run the plan action first.
 [CmdletBinding(SupportsShouldProcess)]
 param([ValidateSet('plan', 'stage', 'report', 'undo')] [string] $Action = 'plan')
 
