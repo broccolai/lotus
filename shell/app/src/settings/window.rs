@@ -3,7 +3,6 @@
 use std::io::{self, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -25,7 +24,22 @@ use super::applications::SettingsApplicationRecord;
 use super::apps::AppDraft;
 
 pub(crate) type SettingsReplies = SyncSender<Reply>;
-type Inbox = Arc<Mutex<Option<Request>>>;
+
+// Both pipes belong to one Settings generation. Losing either direction makes
+// activation unusable, even if the process and the other pipe are still alive.
+#[derive(Default)]
+struct Inbox {
+    pending: Option<Request>,
+    disconnected: bool,
+}
+
+fn disconnect(inbox: &Mutex<Inbox>, wake: UiThreadWake) {
+    let mut state = inbox.lock().expect("Settings inbox poisoned");
+    if !std::mem::replace(&mut state.disconnected, true) {
+        drop(state);
+        let _ = wake.wake();
+    }
+}
 
 #[derive(Default)]
 pub(super) struct SettingsWindow {
@@ -43,6 +57,11 @@ impl SettingsWindow {
         setup: Option<SetupOptions>,
     ) -> io::Result<bool> {
         if let Some(session) = &mut self.session
+            && !session
+                .inbox
+                .lock()
+                .expect("Settings inbox poisoned")
+                .disconnected
             && session.child.try_wait()?.is_none()
             && (setup.is_none() || session.first_run)
             && session.activate(focus)
@@ -79,14 +98,17 @@ impl SettingsWindow {
                 .inbox
                 .lock()
                 .expect("Settings inbox poisoned")
+                .pending
                 .is_some()
         })
     }
 
     pub(super) fn disconnected(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.disconnected.load(Ordering::Acquire))
+        self.session.as_ref().is_some_and(|session| {
+            let inbox = session.inbox.lock().expect("Settings inbox poisoned");
+            // An accepted request can race the event loop's earlier pending check.
+            inbox.disconnected && inbox.pending.is_none()
+        })
     }
 
     pub(super) fn first_run(&self) -> bool {
@@ -101,6 +123,7 @@ impl SettingsWindow {
             .inbox
             .lock()
             .expect("Settings inbox poisoned")
+            .pending
             .take()?;
         Some((self.generation, request, session.replies.clone()))
     }
@@ -203,12 +226,11 @@ impl SettingsWindow {
 
 struct Session {
     child: Child,
-    inbox: Inbox,
+    inbox: Arc<Mutex<Inbox>>,
     replies: SettingsReplies,
     imported_mascot: Option<String>,
     apps: AppDraft,
     first_run: bool,
-    disconnected: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -246,12 +268,11 @@ impl Session {
         let (replies, outbound) = mpsc::sync_channel(16 + 100);
         let mut session = Self {
             child,
-            inbox: Inbox::default(),
+            inbox: Arc::default(),
             replies,
             imported_mascot: None,
             apps: AppDraft::default(),
             first_run: setup.is_some(),
-            disconnected: Arc::new(AtomicBool::new(false)),
         };
         let reader = session
             .child
@@ -264,6 +285,8 @@ impl Session {
             .take()
             .expect("Settings stdin was piped");
 
+        let wake = UiThreadWake::settings_persistence();
+        let inbox = Arc::clone(&session.inbox);
         thread::Builder::new()
             .name("lotus-settings-writer".into())
             .spawn(move || {
@@ -276,33 +299,28 @@ impl Session {
                         && lotus_windows::desktop::host::setup::needs_welcome_repair(),
                     setup,
                 };
-                if protocol::write(&mut writer, &opened).is_err() {
-                    return;
-                }
-                for reply in outbound {
+                for reply in std::iter::once(opened).chain(outbound) {
                     if protocol::write(&mut writer, &reply).is_err() {
+                        disconnect(&inbox, wake);
                         break;
                     }
                 }
             })?;
         let inbox = Arc::clone(&session.inbox);
-        let disconnected = Arc::clone(&session.disconnected);
-        let wake = UiThreadWake::settings_persistence();
         thread::Builder::new()
             .name("lotus-settings-reader".into())
             .spawn(move || {
                 let mut reader = BufReader::new(reader);
                 while let Ok(Some(request)) = protocol::read(&mut reader) {
-                    let mut pending = inbox.lock().expect("Settings inbox poisoned");
-                    if pending.is_some() {
+                    let mut state = inbox.lock().expect("Settings inbox poisoned");
+                    if state.disconnected || state.pending.is_some() {
                         break;
                     }
-                    *pending = Some(request);
-                    drop(pending);
+                    state.pending = Some(request);
+                    drop(state);
                     let _ = wake.wake();
                 }
-                disconnected.store(true, Ordering::Release);
-                let _ = wake.wake();
+                disconnect(&inbox, wake);
             })?;
         Ok(session)
     }
@@ -310,7 +328,10 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Windows completes termination asynchronously. Never block the dock
+        // on outstanding child I/O or wait indefinitely after a failed kill.
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+        }
     }
 }
