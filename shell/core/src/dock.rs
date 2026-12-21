@@ -61,31 +61,60 @@ pub struct DockProjection<'a> {
     pub pinned_applications: &'a [PinnedApplicationAssignment],
 }
 
-pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec<DockItem> {
-    let mut remaining = windows
+fn visible_on_dock(window: &WindowInfo, hidden: &[String]) -> bool {
+    if window.taskbar_suppressed {
+        return false;
+    }
+    if hidden.is_empty() {
+        return true;
+    }
+    let identity = window.application_identity();
+    !hidden
         .iter()
-        .filter(|window| !window.taskbar_suppressed)
-        .filter(|window| {
-            if settings.hidden_executables.is_empty() {
-                return true;
-            }
-            let identity = window.application_identity();
-            !settings
-                .hidden_executables
-                .iter()
-                .any(|hidden| identity.has_executable_alias(hidden))
-        })
-        .map(|window| (window, settings.assignments.group_key(window.key())))
-        .collect::<Vec<_>>();
-    let mut items = Vec::new();
+        .any(|name| identity.has_executable_alias(name))
+}
 
-    for (pin_index, pinned) in settings.pinned_apps.iter().enumerate() {
-        let assignment = settings.pinned_applications.get(pin_index);
+pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec<DockItem> {
+    let mut pins = Vec::with_capacity(settings.pinned_apps.len());
+    let mut groups = HashMap::<ApplicationKey, Vec<usize>>::new();
+    for (index, pinned) in settings.pinned_apps.iter().enumerate() {
+        let assignment = settings.pinned_applications.get(index);
         let launch = LaunchSpec::new(&pinned.launch_target, pinned.arguments.as_deref());
         let key = assignment.map_or_else(
             || ApplicationKey::from_pin_fallback(pinned, launch.as_ref()),
             |assignment| assignment.key.clone(),
         );
+        groups.entry(key.clone()).or_default().push(index);
+        pins.push(ProjectedPin {
+            key,
+            launch,
+            assignment,
+            windows: Vec::new(),
+        });
+    }
+
+    let mut remaining = Vec::new();
+    for window in windows
+        .iter()
+        .filter(|window| visible_on_dock(window, settings.hidden_executables))
+    {
+        let key = settings.assignments.group_key(window.key());
+        if let Some(indices) = groups.get(&key) {
+            let owner = pin_owner(indices, &pins, window, settings.assignments);
+            pins[owner].windows.push(window.clone());
+        } else if settings.show_unpinned_running_apps {
+            remaining.push((window, key));
+        }
+    }
+
+    let mut items = Vec::with_capacity(pins.len());
+    for (pinned, pin) in settings.pinned_apps.iter().zip(pins) {
+        let ProjectedPin {
+            key,
+            launch,
+            assignment,
+            windows: matches,
+        } = pin;
         let registered = assignment
             .and_then(|assignment| assignment.registered_index)
             .and_then(|index| settings.applications.get(index))
@@ -93,7 +122,6 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
         let launcher = assignment
             .and_then(|pin| pin.launcher.as_ref())
             .filter(|_| registered.is_some());
-        let matches = claim_windows(&mut remaining, &key, pin_index, settings);
         let executable_path = matches.first().map_or_else(
             || {
                 registered
@@ -165,36 +193,45 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
     items
 }
 
-/// Pins claim windows in saved pin order, except that an exact launcher
-/// match reserves a window for that variant. Preserve tracker order in both lists.
-fn claim_windows(
-    remaining: &mut Vec<(&WindowInfo, ApplicationKey)>,
-    key: &ApplicationKey,
-    pin_index: usize,
-    settings: DockProjection<'_>,
-) -> Vec<WindowInfo> {
-    let mut matches = Vec::new();
-    remaining.retain(|(window, group)| {
-        if group != key {
-            return true;
+struct ProjectedPin<'a> {
+    key: ApplicationKey,
+    launch: Option<LaunchSpec>,
+    assignment: Option<&'a PinnedApplicationAssignment>,
+    windows: Vec<WindowInfo>,
+}
+
+/// Only compare invocations within one resolved application. A saved command
+/// can still match while the installed shortcut is missing or changing.
+/// Equivalent launcher aliases come next, then saved pin order breaks ties.
+fn pin_owner(
+    indices: &[usize],
+    pins: &[ProjectedPin<'_>],
+    window: &WindowInfo,
+    assignments: &WindowApplicationAssignments,
+) -> usize {
+    let first = indices[0];
+    if indices.len() == 1 {
+        return first;
+    }
+    if let Some(command) = &window.application_facts.relaunch {
+        let signature = command.signature();
+        if let Some(&index) = indices.iter().find(|&&index| {
+            pins[index]
+                .launch
+                .as_ref()
+                .is_some_and(|launch| launch.signature() == signature)
+        }) {
+            return index;
         }
-        let preferred_pin = settings
-            .assignments
-            .launcher_by_window
-            .get(&window.key())
-            .and_then(|entry| {
-                settings
-                    .pinned_applications
-                    .iter()
-                    .position(|pin| &pin.key == key && pin.launcher.as_ref() == Some(entry))
-            });
-        if preferred_pin.is_some_and(|preferred| preferred != pin_index) {
-            return true;
-        }
-        matches.push((*window).clone());
-        false
-    });
-    matches
+    }
+    if let Some(entry) = assignments.launcher_by_window.get(&window.key())
+        && let Some(&index) = indices.iter().find(|&&index| {
+            pins[index].assignment.and_then(|pin| pin.launcher.as_ref()) == Some(entry)
+        })
+    {
+        return index;
+    }
+    first
 }
 
 fn append_unpinned(
