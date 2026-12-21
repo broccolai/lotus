@@ -30,6 +30,8 @@ pub(super) struct Lease {
 
 impl Lease {
     pub(super) fn acquire(window: HWND) -> Option<Self> {
+        let msg =
+            *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) });
         if !Supervisor::inherited()?.active_sign_in() {
             return None;
         }
@@ -41,7 +43,6 @@ impl Lease {
                 std::mem::transmute(GetProcAddress(lib, s!("GetTaskmanWindow"))?);
             let set: SetTaskman =
                 std::mem::transmute(GetProcAddress(lib, s!("SetTaskmanWindow"))?);
-            let msg = *MESSAGE.get_or_init(|| RegisterWindowMessageW(w!("SHELLHOOK")));
             if msg == 0 || !get().is_invalid() || !set(window).as_bool() {
                 return None;
             }
@@ -129,6 +130,10 @@ impl Targets {
 
     pub(super) fn app_command(message: u32, w: WPARAM) -> bool {
         w.0 == HSHELL_APPCOMMAND as usize && message != 0 && MESSAGE.get() == Some(&message)
+    }
+
+    pub(super) fn membership(message: u32, w: WPARAM) -> bool {
+        matches!(w.0, 1 | 2) && message != 0 && MESSAGE.get() == Some(&message)
     }
 
     pub(super) fn lifecycle(message: u32, w: WPARAM) -> bool {

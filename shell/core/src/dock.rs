@@ -64,6 +64,7 @@ pub struct DockProjection<'a> {
 pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec<DockItem> {
     let visible_windows = windows
         .iter()
+        .filter(|window| !window.taskbar_suppressed)
         .filter(|window| {
             !settings
                 .hidden_executables
@@ -86,9 +87,25 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
             .and_then(|assignment| assignment.registered_index)
             .and_then(|index| settings.applications.get(index))
             .filter(|application| application.key == key);
+        let launcher = assignment
+            .and_then(|pin| pin.launcher.as_ref())
+            .filter(|_| registered.is_some());
         let mut matches = Vec::new();
         for (index, (window, group)) in visible_windows.iter().enumerate() {
-            if unmatched[index] && *group == key {
+            if !unmatched[index] || *group != key {
+                continue;
+            }
+            // An exact variant wins over the first pin for a shared group.
+            let preferred_pin = settings
+                .assignments
+                .launcher_by_window
+                .get(&window.key())
+                .and_then(|entry| {
+                    settings.pinned_applications.iter().position(|pin| {
+                        pin.key == key && pin.launcher.as_ref() == Some(entry)
+                    })
+                });
+            if preferred_pin.is_none_or(|preferred| preferred == pin_index) {
                 unmatched[index] = false;
                 matches.push((*window).clone());
             }
@@ -109,7 +126,11 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
                     .clone()
                     .unwrap_or_else(|| executable_path.clone())
             },
-            |application| application.icon_source.clone(),
+            |application| {
+                launcher
+                    .map_or(&application.icon_source, |entry| &entry.icon_source)
+                    .clone()
+            },
         );
 
         items.push(DockItem {
@@ -117,7 +138,11 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
             id: pinned.id.clone(),
             display_name: registered.map_or_else(
                 || pinned.name.clone(),
-                |application| application.name.clone(),
+                |application| {
+                    launcher
+                        .map_or(&application.name, |entry| &entry.name)
+                        .clone()
+                },
             ),
             launch,
             icon_source: icon_source.clone(),
@@ -209,11 +234,34 @@ fn append_unpinned(
         let registered = registered_index
             .and_then(|index| applications.get(index))
             .filter(|app| app.key == key);
+        // A mixed group keeps its registered default, independent of Z order.
+        let variant = registered.and_then(|_| {
+            let first = assignments
+                .launcher_by_window
+                .get(&windows.first()?.key())?;
+            windows
+                .iter()
+                .all(|window| {
+                    assignments.launcher_by_window.get(&window.key()) == Some(first)
+                })
+                .then_some(first)
+        });
+        let mut presentation = presentation;
         let (launch, pin_source, pin_eligible) = if let Some(app) = registered {
             let allowed = windows
                 .iter()
                 .any(|window| assignments.can_pin(window.key()));
-            (Some(app.launch.clone()), None, allowed)
+            let mut launch = app.launch.clone();
+            if let Some(entry) = variant
+                && let Some(command) =
+                    LaunchSpec::new(&entry.launch_target, entry.invocation_arguments())
+            {
+                launch = command;
+                presentation.display_name.clone_from(&entry.name);
+                presentation.icon =
+                    ApplicationPresentationIcon::Source(entry.icon_source.clone());
+            }
+            (Some(launch), None, allowed)
         } else {
             let (command, source) = running_launch(&windows, assignments);
             (command, source, source.is_some())

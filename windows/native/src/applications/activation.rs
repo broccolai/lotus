@@ -12,8 +12,8 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, IsWindow, PostMessageW, SC_CLOSE, SW_MINIMIZE,
-    SW_SHOWNORMAL, ShowWindowAsync, WM_SYSCOMMAND,
+    GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, PostMessageW,
+    SC_CLOSE, SW_MINIMIZE, SW_SHOWNORMAL, ShowWindowAsync, WM_SYSCOMMAND, WS_MINIMIZEBOX,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -125,6 +125,26 @@ pub fn foreground_owner(process_id: u32) -> Option<crate::WindowHandle> {
     Some(crate::WindowHandle::from_raw(window))
 }
 
+/// Associate a foreground dialog with its own task button only for app clicks.
+/// Explicit window picks always preserve the exact HWND.
+#[must_use]
+pub fn task_foreground(item: &DockItem, foreground: Option<WindowId>) -> Option<WindowId> {
+    let id = foreground?;
+    if let [only] = item.windows.as_slice()
+        && !can_minimize(existing_window(only.key()).ok()?.hwnd)
+    {
+        return None;
+    }
+    if item.windows.iter().any(|window| window.id == id) {
+        return Some(id);
+    }
+    let active = hwnd_from_id(id).ok()?;
+    item.windows
+        .iter()
+        .find(|window| restore::application_popup(window.key()) == Some(active))
+        .map(|window| window.id)
+}
+
 pub fn execute_activation(
     decision: ActivationDecision<TrackedWindowKey>,
     item: &DockItem,
@@ -141,15 +161,35 @@ pub fn execute_activation(
 fn minimize(window: TrackedWindowKey) -> Result<ActivationCompletion, ActivationError> {
     let existing = existing_window(window)?;
     restore::cancel();
+    if !can_minimize(existing.hwnd) {
+        return Err(ActivationError::PresentationDenied {
+            window,
+            operation: "minimize",
+        });
+    }
+    ensure_current(window)?;
     let requested = unsafe { ShowWindowAsync(existing.hwnd, SW_MINIMIZE) }.as_bool();
     ensure_current(window)?;
     if requested {
+        restore::observe_minimize(window);
         Ok(ActivationCompletion::Requested)
     } else {
         Err(ActivationError::PresentationDenied {
             window,
             operation: "minimize",
         })
+    }
+}
+
+fn can_minimize(hwnd: HWND) -> bool {
+    // A modal owner must yield to its dialog. Do not minimize it behind the
+    // dialog or treat a non-minimizable task as a failed restore.
+    unsafe {
+        windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetWindowLongPtrW(hwnd, GWL_STYLE).cast_unsigned()
+                & WS_MINIMIZEBOX.0 as usize
+                != 0
     }
 }
 
@@ -162,9 +202,7 @@ fn focus(
     if unsafe { IsIconic(existing.hwnd) }.as_bool() {
         return restore::switch(window, target);
     }
-    let existing = existing_window(window)?;
-    let claim = activate_exact_window(existing.hwnd);
-    ensure_current(window)?;
+    let claim = restore::activate(window, target)?;
     match claim {
         FocusClaim::Owned => Ok(ActivationCompletion::Completed),
         FocusClaim::Requested => Ok(ActivationCompletion::Requested),

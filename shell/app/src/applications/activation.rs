@@ -95,7 +95,7 @@ pub(crate) fn activate_application(
 ) -> Result<ActivationOutcome, ActivationError> {
     activate_application_with(
         item,
-        foreground,
+        lotus_windows::applications::activation::task_foreground(item, foreground),
         |decision| native_activation(decision, item),
         || native_activation(ActivationDecision::Launch, item),
     )

@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use super::{
-    ApplicationCandidates, ApplicationKey, ApplicationResolution, InstalledLauncher,
-    LaunchSpec, PinnedApplicationAssignment, RegisteredApplication, ResolutionEvidence,
-    is_reliable_registered_id, is_shared_host_executable, normalized_executable_name,
-    normalized_path, normalized_value,
+    ApplicationCandidates, ApplicationEntry, ApplicationKey, ApplicationResolution,
+    InstalledLauncher, LaunchSpec, PinnedApplicationAssignment, RegisteredApplication,
+    ResolutionEvidence, is_reliable_registered_id, is_shared_host_executable,
+    normalized_executable_name, normalized_path, normalized_value,
 };
 use crate::settings::PinnedApp;
 use crate::window::WindowInfo;
@@ -16,6 +16,7 @@ struct ApplicationCatalogIndex {
     application_keys: HashMap<ApplicationKey, CandidateSet>,
     application_ids: HashMap<String, CandidateSet>,
     registered_ids: HashMap<String, CandidateSet>,
+    launcher_aliases: HashMap<(usize, String), CandidateSet>,
     pin_launch_signatures: HashMap<String, CandidateSet>,
     launch_signatures: HashMap<String, CandidateSet>,
     provider_keys: HashMap<String, CandidateSet>,
@@ -109,6 +110,15 @@ impl ApplicationCatalogSnapshot {
                 );
             }
         }
+        for (position, launcher) in launchers.iter().enumerate() {
+            for alias in &launcher.launch_aliases {
+                insert(
+                    &mut index.launcher_aliases,
+                    Some((launcher.application_index, alias.signature())),
+                    position,
+                );
+            }
+        }
         Self {
             generation,
             applications: applications.into_boxed_slice(),
@@ -128,6 +138,22 @@ impl ApplicationCatalogSnapshot {
         key: &ApplicationKey,
     ) -> Option<&RegisteredApplication> {
         self.application(self.application_index_for_key(key)?)
+    }
+
+    /// A shortcut may have several aliases. Shared aliases cannot choose a
+    /// profile, even if we already know which registered app owns the window.
+    #[must_use]
+    pub fn launcher_for(
+        &self,
+        index: usize,
+        launch: &LaunchSpec,
+    ) -> Option<&ApplicationEntry> {
+        let position = self
+            .index
+            .launcher_aliases
+            .get(&(index, launch.signature()))?
+            .unique()?;
+        Some(&self.launchers.get(*position)?.entry)
     }
 
     fn application_index_for_key(&self, key: &ApplicationKey) -> Option<usize> {
@@ -219,6 +245,7 @@ impl ApplicationCatalogSnapshot {
             return ExecutableMatch::Shared;
         }
         let path = normalized_path(executable).filter(|path| path.contains('\\'));
+        let has_path = path.is_some();
         let path = lookup(&self.index.executable_paths, path);
         let (result, evidence) = match path {
             Lookup::Missing => (
@@ -232,6 +259,21 @@ impl ApplicationCatalogSnapshot {
         };
         match result {
             Lookup::Unique(index) if !self.applications[index].is_shared_host() => {
+                // A portable copy can share a filename with the installed app.
+                // Keep aliases for launchers whose actual binary is a different name.
+                if has_path && evidence == ResolutionEvidence::UniqueExecutableAlias {
+                    let name = normalized_executable_name(executable);
+                    if self.applications[index]
+                        .canonical_executables
+                        .iter()
+                        .any(|known| {
+                            known.contains(['/', '\\'])
+                                && normalized_executable_name(known) == name
+                        })
+                    {
+                        return ExecutableMatch::Missing;
+                    }
+                }
                 ExecutableMatch::Unique(index, evidence)
             }
             Lookup::Missing => ExecutableMatch::Missing,
@@ -275,7 +317,12 @@ impl ApplicationAssociations {
                 |launch| catalog.key_for_pin(pin, launch),
             );
             let registered_index = catalog.application_index_for_key(&key);
+            let launcher = registered_index
+                .zip(launch.as_ref())
+                .and_then(|(index, spec)| catalog.launcher_for(index, spec))
+                .cloned();
             assignments.push(PinnedApplicationAssignment {
+                launcher,
                 registered_index,
                 key: key.clone(),
             });
@@ -358,7 +405,8 @@ impl ApplicationCatalogSnapshot {
         }
         let executable = self.executable_match(&executable_path);
         if let ExecutableMatch::Unique(index, evidence) = executable {
-            if let Some(alias) = normalized_executable_name(&executable_path)
+            if evidence == ResolutionEvidence::UniqueExecutableAlias
+                && let Some(alias) = normalized_executable_name(&executable_path)
                 && let Some(association) = associations.executable_aliases.get(&alias)
             {
                 return match association.unique() {

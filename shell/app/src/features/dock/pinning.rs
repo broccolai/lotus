@@ -28,8 +28,8 @@ impl DockRuntime {
                 .safe_executable_aliases(&application);
             Some(PinMetadata {
                 id: application.id,
-                name: application.name,
-                icon_source: Some(application.icon_source),
+                name: item.display_name.clone(),
+                icon_source: Some(item.icon_source.clone()),
                 app_user_model_id: application.app_user_model_id,
                 match_executables,
             })

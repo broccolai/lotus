@@ -220,6 +220,8 @@ pub struct WindowApplicationAssignments {
     pub window_revision: u64,
     pub by_window: HashMap<TrackedWindowKey, ApplicationResolution>,
     pub pin_eligibility_by_window: HashMap<TrackedWindowKey, PinEligibility>,
+    /// Catalog-owned shortcuts matched by exact relaunch evidence.
+    pub launcher_by_window: HashMap<TrackedWindowKey, ApplicationEntry>,
     pub presentation_by_window: HashMap<TrackedWindowKey, ApplicationPresentation>,
 }
 
@@ -264,6 +266,7 @@ impl WindowApplicationAssignments {
 pub struct PinnedApplicationAssignment {
     pub key: ApplicationKey,
     pub registered_index: Option<usize>,
+    pub launcher: Option<ApplicationEntry>,
 }
 
 /// A fully materialized installed application record. Windows-specific discovery owns

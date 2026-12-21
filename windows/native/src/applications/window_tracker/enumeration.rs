@@ -15,7 +15,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
-    GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
+    GetPropW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, Result as WindowsResult, w};
@@ -103,6 +103,9 @@ fn window_info(
         id,
         process_id,
         incarnation: 0,
+        taskbar_suppressed: !unsafe { GetPropW(hwnd, w!("ITaskList_Deleted")) }
+            .0
+            .is_null(),
         title: window_title(hwnd),
         executable_path: process.executable_path.clone(),
         application_facts,
@@ -112,6 +115,13 @@ fn window_info(
         thread_id,
         hosted_content: hosted_content(hwnd, &info),
     };
+    // Metadata and taskbar properties must belong to the same live owner.
+    let mut current_pid = 0;
+    if unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut current_pid)) } != thread_id
+        || current_pid != process_id
+    {
+        return None;
+    }
     Some(ObservedWindow {
         info,
         origin,

@@ -72,6 +72,7 @@ struct Observation {
     window: TrackedWindowKey,
     popup: Option<Popup>,
     started: Instant,
+    minimizing: bool,
 }
 
 // Only the latest UI-thread switch matters. Never retry after the user moves on.
@@ -106,14 +107,12 @@ pub(super) fn switch(
     target: Target,
 ) -> Result<ActivationCompletion, ActivationError> {
     let switch = task_switch();
-    let owner = existing_window(window)?.hwnd;
-    let popup = match target {
-        Target::Application if switch.is_some() => Popup::resolve(owner, window.process_id),
-        _ => None,
+    let target = if switch.is_some() {
+        target
+    } else {
+        Target::Exact
     };
-    ensure_current(window)?;
-    let popup = popup
-        .filter(|candidate| Popup::resolve(owner, window.process_id) == Some(*candidate));
+    let (owner, popup) = destination(window, target)?;
     let destination = popup.map_or(owner, |p| p.hwnd);
     let denied = ActivationError::PresentationDenied {
         window,
@@ -147,12 +146,55 @@ pub(super) fn switch(
         return Err(denied);
     }
     ensure_current(window)?;
+    observe(window, popup, false);
+    Ok(ActivationCompletion::Requested)
+}
+
+fn observe(window: TrackedWindowKey, popup: Option<Popup>, minimizing: bool) {
     PENDING.set(Some(Observation {
         window,
         popup,
+        minimizing,
         started: Instant::now(),
     }));
-    Ok(ActivationCompletion::Requested)
+}
+
+pub(super) fn observe_minimize(window: TrackedWindowKey) {
+    observe(window, None, true);
+}
+
+pub(super) fn application_popup(window: TrackedWindowKey) -> Option<HWND> {
+    destination(window, Target::Application)
+        .ok()?
+        .1
+        .map(|p| p.hwnd)
+}
+
+fn destination(
+    window: TrackedWindowKey,
+    target: Target,
+) -> Result<(HWND, Option<Popup>), ActivationError> {
+    let owner = existing_window(window)?.hwnd;
+    let popup = match target {
+        Target::Application => Popup::resolve(owner, window.process_id),
+        Target::Exact => None,
+    };
+    ensure_current(window)?;
+    let popup = popup.filter(|p| Popup::resolve(owner, window.process_id) == Some(*p));
+    Ok((owner, popup))
+}
+
+pub(super) fn activate(
+    window: TrackedWindowKey,
+    target: Target,
+) -> Result<super::FocusClaim, ActivationError> {
+    let (owner, popup) = destination(window, target)?;
+    let claim = super::activate_exact_window(popup.map_or(owner, |p| p.hwnd));
+    ensure_current(window)?;
+    if matches!(claim, super::FocusClaim::Requested) {
+        observe(window, popup, false);
+    }
+    Ok(claim)
 }
 
 /// A late sample cannot distinguish a failed switch from a user who already
@@ -162,6 +204,7 @@ pub fn poll_restore() {
         window,
         popup,
         started,
+        minimizing,
     }) = PENDING.get()
     else {
         return;
@@ -179,12 +222,21 @@ pub fn poll_restore() {
                 && Popup::resolve(owner, window.process_id) == Some(p)
                 && !unsafe { IsIconic(active) }.as_bool()
         });
-    if ensure_current(window).is_err() || (!minimized && foreground) {
+    let observed = if minimizing {
+        minimized
+    } else {
+        !minimized && foreground
+    };
+    if ensure_current(window).is_err() || observed {
         cancel();
     } else if started.elapsed() >= Duration::from_secs(1) {
         cancel();
         record_diagnostic(
-            "activation.restore_unconfirmed",
+            if minimizing {
+                "activation.minimize_unconfirmed"
+            } else {
+                "activation.restore_unconfirmed"
+            },
             &format!("window={window:?} minimized={minimized} foreground={foreground}"),
         );
     }

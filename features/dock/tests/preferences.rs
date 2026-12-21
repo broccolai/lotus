@@ -69,10 +69,11 @@ fn preview(dock: &mut DockModel, applied: &DockSettings) -> Vec<String> {
 fn tracker_refresh_uses_preview_until_a_failed_save_rolls_back() {
     let (applied, mut dock) = pinned_dock();
     preview(&mut dock, &applied);
-    let windows = [WindowInfo {
+    let mut windows = [WindowInfo {
         id: WindowId::new(1),
         process_id: 2,
         incarnation: 3,
+        taskbar_suppressed: false,
         title: "New window".into(),
         executable_path: "third.exe".into(),
         application_facts: WindowApplicationFacts::default(),
@@ -86,6 +87,15 @@ fn tracker_refresh_uses_preview_until_a_failed_save_rolls_back() {
     refresh(&mut dock, &applied, &windows);
     assert_eq!(dock.items()[0].id, "first");
     assert_eq!(dock.items()[2].windows, windows);
+
+    // DeleteTab and AddTab change membership without replacing the window.
+    let key = windows[0].key();
+    windows[0].taskbar_suppressed = true;
+    refresh(&mut dock, &applied, &windows);
+    assert_eq!(dock.items().len(), 2);
+    windows[0].taskbar_suppressed = false;
+    refresh(&mut dock, &applied, &windows);
+    assert_eq!(dock.items()[2].windows[0].key(), key);
 }
 
 #[test]

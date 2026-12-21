@@ -34,6 +34,8 @@ pub struct WindowInfo {
     pub process_id: u32,
     /// Minted by the platform tracker whenever this HWND enters its registry.
     pub incarnation: u64,
+    /// The application removed its taskbar button without closing the window.
+    pub taskbar_suppressed: bool,
     pub title: String,
     pub executable_path: PathBuf,
     pub application_facts: WindowApplicationFacts,

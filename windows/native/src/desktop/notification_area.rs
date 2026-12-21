@@ -345,6 +345,12 @@ unsafe extern "system" fn receive(
             let handled = receiver().is_some_and(|state| state.volume.submit(l));
             return LRESULT(isize::from(handled));
         }
+        message if minimize::Targets::membership(message, w) => {
+            // AddTab/DeleteTab share the create/destroy codes. Never retire an
+            // HWND from this message or trust its sender to identify the window.
+            crate::applications::window_tracker::request_refresh();
+            return LRESULT(0);
+        }
         message if minimize::Targets::lifecycle(message, w) => {
             if let Some(parent) = super::host::Supervisor::inherited() {
                 parent.forward_view_event(w.0, l.0);

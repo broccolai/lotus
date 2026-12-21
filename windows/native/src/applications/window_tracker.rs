@@ -1,6 +1,7 @@
 mod diagnostics;
 mod enumeration;
 mod events;
+pub(crate) use events::request_refresh;
 mod foreground;
 mod lifecycle;
 
@@ -1005,6 +1006,7 @@ fn compare_window_info(left: &WindowInfo, right: &WindowInfo) -> Ordering {
         .cmp(&right.id)
         .then_with(|| left.process_id.cmp(&right.process_id))
         .then_with(|| left.incarnation.cmp(&right.incarnation))
+        .then_with(|| left.taskbar_suppressed.cmp(&right.taskbar_suppressed))
         .then_with(|| left.title.cmp(&right.title))
         .then_with(|| left.executable_path.cmp(&right.executable_path))
         .then_with(|| left.application_facts.cmp(&right.application_facts))

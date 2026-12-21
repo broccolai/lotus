@@ -60,6 +60,7 @@ impl ApplicationResolver {
         }
         let mut by_window = HashMap::with_capacity(windows.len());
         let mut pin_eligibility_by_window = HashMap::with_capacity(windows.len());
+        let mut launcher_by_window = HashMap::new();
         let mut presentation_by_window = HashMap::with_capacity(windows.len());
         for window in windows {
             let key = window.key();
@@ -90,6 +91,14 @@ impl ApplicationResolver {
                 );
                 resolution
             });
+            if let ApplicationResolution::Resolved {
+                registered_index, ..
+            } = &resolution
+                && let Some(spec) = &window.application_facts.relaunch
+                && let Some(entry) = catalog.launcher_for(*registered_index, spec)
+            {
+                launcher_by_window.insert(key, entry.clone());
+            }
             let presentation = application_presentation(window, &resolution, catalog);
             METRICS.record_application_resolution(was_cached, &resolution);
             by_window.insert(key, resolution);
@@ -110,6 +119,7 @@ impl ApplicationResolver {
             window_revision,
             by_window,
             pin_eligibility_by_window,
+            launcher_by_window,
             presentation_by_window,
         }
     }

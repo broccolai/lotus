@@ -160,6 +160,13 @@ unsafe extern "system" fn win_event_callback(
         record_retirement(hwnd, event_time);
     }
 
+    request_refresh();
+}
+
+pub(crate) fn request_refresh() {
+    if !CALLBACKS_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
     if REFRESH_QUEUED.swap(true, Ordering::AcqRel) {
         METRICS.record_tracker_refresh_request(true);
         return;

@@ -33,22 +33,7 @@ impl InstalledCatalog {
                     .map(str::to_lowercase)
             })
             .collect::<Vec<_>>();
-        let mut owners = HashMap::<String, Vec<usize>>::new();
-        for (index, candidate) in candidates.iter().enumerate() {
-            for key in strong_merge_keys(&candidate.application) {
-                if let Some(existing) = owners.get(&key) {
-                    for &existing in existing {
-                        union_if_compatible(
-                            &mut parents,
-                            &mut component_ids,
-                            existing,
-                            index,
-                        );
-                    }
-                }
-                owners.entry(key).or_default().push(index);
-            }
-        }
+        group_candidates(candidates, &mut parents, &mut component_ids);
         let mut groups = BTreeMap::<usize, Vec<usize>>::new();
         for index in 0..candidates.len() {
             let root = find(&mut parents, index);
@@ -117,11 +102,59 @@ impl InstalledCatalog {
     }
 }
 
+// Merge ID-less records together before attaching them to a registered group.
+// Otherwise a shortcut shared by two IDs silently adopts the first ID scanned.
+fn group_candidates(
+    candidates: &[InstalledCatalogCandidate],
+    parents: &mut [usize],
+    component_ids: &mut [Option<String>],
+) {
+    #[derive(Default)]
+    struct Owners {
+        anonymous: Option<usize>,
+        registered: Vec<usize>,
+    }
+
+    let mut owners = HashMap::<String, Owners>::new();
+    let mut ids = HashMap::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        if let Some(id) = component_ids[index].clone()
+            && let Some(other) = ids.insert(id, index)
+        {
+            union_if_compatible(parents, component_ids, other, index);
+        }
+        for key in strong_merge_keys(&candidate.application) {
+            let bucket = owners.entry(key).or_default();
+            if candidate.application.app_user_model_id.is_some() {
+                bucket.registered.push(index);
+            } else if let Some(other) = bucket.anonymous.replace(index) {
+                union_if_compatible(parents, component_ids, other, index);
+            }
+        }
+    }
+    let mut matches = HashMap::<usize, super::ApplicationCandidates<usize>>::new();
+    for bucket in owners.values() {
+        let Some(index) = bucket.anonymous else {
+            continue;
+        };
+        let root = find(parents, index);
+        for &id in &bucket.registered {
+            let owner = find(parents, id);
+            matches
+                .entry(root)
+                .and_modify(|set| set.insert(owner))
+                .or_insert_with(|| super::ApplicationCandidates::new(owner));
+        }
+    }
+    for (root, owners) in matches {
+        if let Some(&owner) = owners.unique() {
+            union_if_compatible(parents, component_ids, root, owner);
+        }
+    }
+}
+
 fn strong_merge_keys(application: &RegisteredApplication) -> Vec<String> {
     let mut keys = Vec::new();
-    if let Some(id) = application.app_user_model_id.as_deref() {
-        keys.push(format!("registered:{}", id.to_lowercase()));
-    }
     if !application.is_shared_host() {
         keys.push(format!("launch:{}", application.launch.signature()));
         keys.extend(
