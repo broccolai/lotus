@@ -7,8 +7,17 @@ use lotus_core::dock::DockItem;
 
 use super::SearchCatalog;
 
-const WINDOWS_SETTINGS_NAME: &str = "Windows Settings";
+pub(super) const WINDOWS_SETTINGS_NAME: &str = "Windows Settings";
 const WINDOWS_SETTINGS_TARGET: &str = "ms-settings:";
+
+pub(super) fn is_windows_settings(entry: &ApplicationEntry) -> bool {
+    const SETTINGS_ID: &str = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+    entry.arguments.is_none()
+        && entry
+            .app_user_model_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(SETTINGS_ID))
+}
 
 /// Combines dock pins with the launchers owned by installed applications.
 pub fn compose_catalog(
@@ -51,11 +60,13 @@ pub fn compose_catalog(
         (!has_pinned_alias(application, launcher, dock_items)).then_some(entry)
     }));
 
-    entries.push(ApplicationEntry::new(
-        WINDOWS_SETTINGS_NAME,
-        WINDOWS_SETTINGS_TARGET,
-        Some(WINDOWS_SETTINGS_TARGET.into()),
-    ));
+    if !entries.iter().any(is_windows_settings) {
+        entries.push(ApplicationEntry::new(
+            WINDOWS_SETTINGS_NAME,
+            WINDOWS_SETTINGS_TARGET,
+            Some(WINDOWS_SETTINGS_TARGET.into()),
+        ));
+    }
     SearchCatalog::new(entries)
 }
 

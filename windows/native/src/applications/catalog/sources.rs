@@ -4,20 +4,26 @@ use std::{env, fs};
 use lotus_core::application::ApplicationEntry;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Variant::{VT_UI1, VT_VECTOR};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_CommonPrograms, FOLDERID_CommonStartup,
     FOLDERID_ControlPanelFolder, FOLDERID_Desktop, FOLDERID_Programs,
-    FOLDERID_PublicDesktop, FOLDERID_Startup, IEnumShellItems, IShellItem, IShellItem2,
-    KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN_DESKTOPABSOLUTEPARSING,
-    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    FOLDERID_PublicDesktop, FOLDERID_Startup, GPFIDL_DEFAULT, IEnumShellItems, IShellItem,
+    IShellItem2, KF_FLAG_DEFAULT, SHGetKnownFolderItem, SHGetPathFromIDListEx,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::core::{BSTR, GUID, Interface};
 
+use super::super::identity::APP_USER_MODEL_ID;
 use super::super::launch::resolve_executable;
 use super::shortcuts::{ShortcutIdentity, is_chromium_web_app_shortcut, shortcut_entry};
 use crate::com::{ComApartment, take_task_string};
 use crate::system::folders::known_folder;
 
+const BEST_SHORTCUT: PROPERTYKEY = PROPERTYKEY {
+    fmtid: APP_USER_MODEL_ID.fmtid,
+    pid: 10,
+};
 const LINK_ARGUMENTS: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x436f2667_14e2_4feb_b30a_146c53b5b674),
     pid: 100,
@@ -36,21 +42,33 @@ pub(super) fn program_folders() -> impl Iterator<Item = PathBuf> {
     .flatten()
 }
 
-pub(super) fn discover_start_menu_entries() -> Vec<ApplicationEntry> {
-    let mut entries = discover_entries(program_folders());
-    entries.extend(discover_apps_folder_entries());
-    entries.extend(discover_desktop_web_apps());
+pub(super) struct MenuEntries {
+    pub programs: Vec<ApplicationEntry>,
+    pub apps: Vec<(ApplicationEntry, Option<PathBuf>)>,
+    pub extra: Vec<ApplicationEntry>,
+}
+
+pub(super) fn discover_start_menu_entries() -> MenuEntries {
+    let programs = discover_entries(program_folders());
+    let apps = discover_shell_folder_entries(&FOLDERID_AppsFolder, apps_folder_entry);
+    let mut extra = discover_desktop_web_apps();
     let control_panel =
         discover_shell_folder_entries(&FOLDERID_ControlPanelFolder, control_panel_entry);
     for entry in control_panel {
-        if !entries
+        if !programs
             .iter()
+            .chain(apps.iter().map(|(app, _)| app))
+            .chain(&extra)
             .any(|existing| existing.name.eq_ignore_ascii_case(&entry.name))
         {
-            entries.push(entry);
+            extra.push(entry);
         }
     }
-    entries
+    MenuEntries {
+        programs,
+        apps,
+        extra,
+    }
 }
 
 fn discover_desktop_web_apps() -> Vec<ApplicationEntry> {
@@ -109,14 +127,10 @@ fn desktop_roots() -> Vec<PathBuf> {
     candidates
 }
 
-fn discover_apps_folder_entries() -> Vec<ApplicationEntry> {
-    discover_shell_folder_entries(&FOLDERID_AppsFolder, apps_folder_entry)
-}
-
-fn discover_shell_folder_entries(
+fn discover_shell_folder_entries<T>(
     folder_id: &GUID,
-    make_entry: fn(&IShellItem, String) -> Option<ApplicationEntry>,
-) -> Vec<ApplicationEntry> {
+    make_entry: fn(&IShellItem, String) -> Option<T>,
+) -> Vec<T> {
     let Some(_apartment) = ComApartment::enter() else {
         return Vec::new();
     };
@@ -156,7 +170,10 @@ fn discover_shell_folder_entries(
     entries
 }
 
-fn apps_folder_entry(item: &IShellItem, name: String) -> Option<ApplicationEntry> {
+fn apps_folder_entry(
+    item: &IShellItem,
+    name: String,
+) -> Option<(ApplicationEntry, Option<PathBuf>)> {
     let identity = shell_item_text(item, SIGDN_PARENTRELATIVEPARSING)?;
     if should_exclude(&name)
         || identity.starts_with("http://")
@@ -174,11 +191,63 @@ fn apps_folder_entry(item: &IShellItem, name: String) -> Option<ApplicationEntry
         .and_then(|item| shell_item_property(item, &LINK_ARGUMENTS));
     let launch_target = canonical_target.unwrap_or_else(|| apps_folder_target.clone());
 
-    Some(
+    let app_id = item
+        .as_ref()
+        .and_then(|item| shell_item_property(item, &APP_USER_MODEL_ID))
+        .unwrap_or(identity);
+    // Packaged identities keep their original AppsFolder activation.
+    let path = if app_id.contains('!') {
+        None
+    } else {
+        item.as_ref().and_then(best_shortcut)
+    };
+    Some((
         ApplicationEntry::new(name, launch_target, Some(apps_folder_target))
             .with_arguments(arguments.as_deref())
-            .with_app_user_model_id(&identity),
-    )
+            .with_app_user_model_id(app_id),
+        path,
+    ))
+}
+
+// System.AppUserModel.BestShortcut is an optional absolute ITEMIDLIST.
+// Only match it against already discovered shortcuts, never launch it directly.
+fn best_shortcut(item: &IShellItem2) -> Option<PathBuf> {
+    // SAFETY: Only borrow the vector after checking its tag. The owned
+    // PROPVARIANT keeps the storage alive through the shell call.
+    let value = unsafe { item.GetProperty(&BEST_SHORTCUT) }.ok()?;
+    if value.vt() != (VT_VECTOR | VT_UI1) {
+        return None;
+    }
+    let vector = unsafe { value.Anonymous.Anonymous.Anonymous.caub };
+    if vector.pElems.is_null() || !(4..=65536).contains(&vector.cElems) {
+        return None;
+    }
+    let bytes =
+        unsafe { std::slice::from_raw_parts(vector.pElems, vector.cElems as usize) };
+    if !complete_id_list(bytes) {
+        return None;
+    }
+    let mut path = vec![0u16; 32768];
+    // SAFETY: The shell supplied a terminated PIDL and the output slice
+    // owns the writable capacity passed by the bindings.
+    unsafe { SHGetPathFromIDListEx(vector.pElems.cast(), &mut path, GPFIDL_DEFAULT) }
+        .ok()
+        .ok()?;
+    let len = path.iter().position(|&unit| unit == 0)?;
+    Some(PathBuf::from(String::from_utf16(&path[..len]).ok()?))
+}
+
+fn complete_id_list(mut bytes: &[u8]) -> bool {
+    while let [lo, hi, ..] = bytes {
+        let size = usize::from(u16::from_le_bytes([*lo, *hi]));
+        match size {
+            0 => return bytes.len() == 2,
+            1 => return false,
+            _ if size > bytes.len() => return false,
+            _ => bytes = &bytes[size..],
+        }
+    }
+    false
 }
 
 fn control_panel_entry(item: &IShellItem, name: String) -> Option<ApplicationEntry> {

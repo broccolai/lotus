@@ -21,7 +21,7 @@ use windows::core::{BSTR, GUID, Interface, PCWSTR};
 use crate::com::ComApartment;
 
 const APP_USER_MODEL_FORMAT: GUID = GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3);
-const APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
+pub(super) const APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
     fmtid: APP_USER_MODEL_FORMAT,
     pid: 5,
 };

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -16,14 +17,14 @@ use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 use windows::core::HSTRING;
 
 use super::shortcuts::{missing_local_file, stale_shortcut};
-use super::sources::{discover_start_menu_entries, program_folders};
+use super::sources::{MenuEntries, discover_start_menu_entries, program_folders};
 use crate::applications::launch::{
     command_line_parameters, resolve_executable, shortcut_arguments,
 };
 use crate::diagnostics::responsiveness::METRICS;
 use crate::window::messages::SEARCH_CATALOG_WAKE as SEARCH_CATALOG_WAKE_MESSAGE;
 
-type Discovery = dyn Fn() -> Vec<ApplicationEntry> + Send + Sync + 'static;
+type Discovery = dyn Fn() -> MenuEntries + Send + Sync + 'static;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RefreshStatus {
@@ -200,9 +201,7 @@ impl SearchCatalogCache {
         Ok(RefreshStatus::Started)
     }
 
-    fn with_discovery(
-        discovery: impl Fn() -> Vec<ApplicationEntry> + Send + Sync + 'static,
-    ) -> Self {
+    fn with_discovery(discovery: impl Fn() -> MenuEntries + Send + Sync + 'static) -> Self {
         let cache = Self {
             state: Arc::new(Mutex::new(CacheState::default())),
             discovery: Arc::new(discovery),
@@ -213,12 +212,116 @@ impl SearchCatalogCache {
     }
 }
 
-fn build_registered_catalog(entries: Vec<ApplicationEntry>) -> InstalledCatalog {
-    let candidates = entries
+fn build_registered_catalog(menu: MenuEntries) -> InstalledCatalog {
+    let mut candidates = menu
+        .programs
         .into_iter()
         .filter_map(materialize_registered_application)
         .collect::<Vec<_>>();
+    let links = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            (candidate.application.launch.target.to_lowercase(), index)
+        })
+        .collect::<HashMap<_, _>>();
+    for (entry, shortcut) in menu.apps {
+        let Some(shell) = materialize_registered_application(entry) else {
+            continue;
+        };
+        if let Some(path) = shortcut.and_then(|path| path.to_str().map(str::to_lowercase))
+            && let Some(&index) = links.get(&path)
+            && attach_shell_alias(&mut candidates[index], &shell)
+        {
+            continue;
+        }
+        candidates.push(shell);
+    }
+    candidates.extend(
+        menu.extra
+            .into_iter()
+            .filter_map(materialize_registered_application),
+    );
+    reconcile_self_launchers(&mut candidates);
     InstalledCatalog::new(&candidates)
+}
+
+const NATIVE_DEFAULT: u8 = 0;
+
+// The PIDL links two representations of one launch. Invoke the original
+// shortcut so Windows handles its working directory, arguments and installer.
+fn attach_shell_alias(
+    link: &mut InstalledCatalogCandidate,
+    shell: &InstalledCatalogCandidate,
+) -> bool {
+    let app = &mut link.application;
+    if matches!((&app.app_user_model_id, &shell.application.app_user_model_id),
+        (Some(a), Some(b)) if !a.eq_ignore_ascii_case(b))
+        || (shell.search_entry.arguments.is_some()
+            && shell.search_entry.arguments != link.search_entry.arguments)
+    {
+        return false;
+    }
+    if app.app_user_model_id.is_none() && shell.application.app_user_model_id.is_some() {
+        app.key.clone_from(&shell.application.key);
+        app.id.clone_from(&shell.application.id);
+        app.app_user_model_id
+            .clone_from(&shell.application.app_user_model_id);
+        link.search_entry
+            .app_user_model_id
+            .clone_from(&app.app_user_model_id);
+    }
+    link.preference = NATIVE_DEFAULT;
+    app.launch_aliases.push(shell.application.launch.clone());
+    app.launch_aliases
+        .extend(LaunchSpec::new(&shell.search_entry.icon_source, None));
+    app.launch_aliases.sort();
+    app.launch_aliases.dedup();
+    true
+}
+
+// Some installers also register a nested shortcut that asks the very same
+// executable to start itself. Keep profiles and real updater commands distinct.
+fn reconcile_self_launchers(candidates: &mut [InstalledCatalogCandidate]) {
+    for index in 0..candidates.len() {
+        let variant = &candidates[index];
+        let Some(args) = &variant.effective_launch.arguments else {
+            continue;
+        };
+        let Some(id) = &variant.application.app_user_model_id else {
+            continue;
+        };
+        let target = &variant.effective_launch.target;
+        if !is_self_launch(target, args) {
+            continue;
+        }
+        if let Some(default) = candidates.iter().find(|other| {
+            other.preference == NATIVE_DEFAULT
+                && other.effective_launch.arguments.is_none()
+                && other.effective_launch.target.eq_ignore_ascii_case(target)
+                && other
+                    .application
+                    .name
+                    .eq_ignore_ascii_case(&variant.application.name)
+                && other
+                    .application
+                    .app_user_model_id
+                    .as_ref()
+                    .is_some_and(|other_id| other_id.eq_ignore_ascii_case(id))
+        }) {
+            candidates[index].effective_launch = default.effective_launch.clone();
+        }
+    }
+}
+
+fn is_self_launch(target: &str, arguments: &str) -> bool {
+    let Some(executable) = Path::new(target).file_name().and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    let params = command_line_parameters(arguments);
+    matches!(params.as_slice(), [flag, file]
+        if flag.eq_ignore_ascii_case("--processStart") && executable.eq_ignore_ascii_case(file))
 }
 
 // AppsFolder discovery retains the shell path as the icon source even when
@@ -345,7 +448,7 @@ fn materialize_registered_application(
     Some(InstalledCatalogCandidate {
         application,
         search_entry,
-        preference,
+        preference: preference + 1,
         effective_launch,
     })
 }

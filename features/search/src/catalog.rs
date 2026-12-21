@@ -35,6 +35,9 @@ impl SearchCatalog {
             let ordinal = catalog.len();
             catalog.push(CatalogEntry {
                 normalized_name_chars: normalized_name.chars().collect(),
+                // Keep the old English query alongside the native localized name.
+                alias: compose::is_windows_settings(&entry)
+                    .then(|| normalize(compose::WINDOWS_SETTINGS_NAME).chars().collect()),
                 sort_name: entry.name.to_lowercase(),
                 entry,
                 ordinal,
@@ -76,15 +79,23 @@ impl SearchCatalog {
             return self.default_order.clone();
         }
         let query_tokens = query_tokens(&normalized_query);
+        let full_query = normalized_query.chars().collect::<Vec<_>>();
         let mut ranked = self
             .entries
             .iter()
             .filter_map(|candidate| {
-                score(&candidate.normalized_name_chars, &query_tokens)
+                score(&candidate.normalized_name_chars, &full_query, &query_tokens)
+                    .or_else(|| {
+                        score(candidate.alias.as_deref()?, &full_query, &query_tokens)
+                    })
                     .map(|score| (candidate, score))
             })
             .collect::<Vec<_>>();
 
+        // Scattered letters are useful for abbreviations when no direct match exists.
+        if ranked.iter().any(|(_, score)| !score.fuzzy) {
+            ranked.retain(|(_, score)| !score.fuzzy);
+        }
         ranked.sort_by(|(left, left_score), (right, right_score)| {
             Reverse(left_score.quality)
                 .cmp(&Reverse(right_score.quality))
@@ -115,6 +126,7 @@ impl SearchCatalog {
 struct CatalogEntry {
     entry: ApplicationEntry,
     normalized_name_chars: Vec<char>,
+    alias: Option<Box<[char]>>,
     sort_name: String,
     ordinal: usize,
     usage: UsageRank,
@@ -122,21 +134,39 @@ struct CatalogEntry {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct MatchScore {
+    fuzzy: bool,
     quality: i32,
     penalty: i32,
 }
 
-fn score(candidate: &[char], query_tokens: &[Vec<char>]) -> Option<MatchScore> {
+fn score(
+    candidate: &[char],
+    full_query: &[char],
+    query_tokens: &[Vec<char>],
+) -> Option<MatchScore> {
+    if candidate == full_query {
+        return Some(MatchScore {
+            fuzzy: false,
+            quality: i32::MAX,
+            penalty: 0,
+        });
+    }
+    let mut fuzzy = false;
     let mut quality = 0;
     let mut penalty = 0;
     for token in query_tokens {
         let token = score_token(candidate, token)?;
+        fuzzy |= token.fuzzy;
         quality += token.quality;
         penalty += token.penalty;
     }
 
     penalty += i32::try_from(candidate.len()).unwrap_or(i32::MAX);
-    Some(MatchScore { quality, penalty })
+    Some(MatchScore {
+        fuzzy,
+        quality,
+        penalty,
+    })
 }
 
 fn query_tokens(query: &str) -> Vec<Vec<char>> {
@@ -147,15 +177,9 @@ fn query_tokens(query: &str) -> Vec<Vec<char>> {
 }
 
 fn score_token(candidate: &[char], token: &[char]) -> Option<MatchScore> {
-    if candidate == token {
-        return Some(MatchScore {
-            quality: 1_400,
-            penalty: 0,
-        });
-    }
-
     if candidate.starts_with(token) {
         return Some(MatchScore {
+            fuzzy: false,
             quality: 1_200,
             penalty: 0,
         });
@@ -170,6 +194,7 @@ fn score_token(candidate: &[char], token: &[char]) -> Option<MatchScore> {
         }
         if index > 0 && candidate[index - 1] == ' ' {
             return Some(MatchScore {
+                fuzzy: false,
                 quality: 1_000,
                 penalty: as_score_index(index - 1),
             });
@@ -178,6 +203,7 @@ fn score_token(candidate: &[char], token: &[char]) -> Option<MatchScore> {
     }
     if let Some(index) = substring {
         return Some(MatchScore {
+            fuzzy: false,
             quality: 800,
             penalty: as_score_index(index),
         });
@@ -194,6 +220,7 @@ fn score_token(candidate: &[char], token: &[char]) -> Option<MatchScore> {
     }
 
     Some(MatchScore {
+        fuzzy: true,
         quality: 500,
         penalty: as_score_index(gap_penalty),
     })

@@ -80,15 +80,18 @@ impl InstalledCatalog {
             for index in indices {
                 let candidate = &candidates[index];
                 let signature = candidate.effective_launch.signature();
+                let mut aliases = candidate.application.launch_aliases.clone();
+                aliases.push(candidate.application.launch.clone());
+                aliases.push(candidate.effective_launch.clone());
                 if let Some(&position) = launch_positions.get(&signature) {
                     let retained: &mut InstalledLauncher = &mut launchers[position];
-                    retained
-                        .launch_aliases
-                        .push(candidate.application.launch.clone());
+                    retained.launch_aliases.extend(aliases);
                     retained.launch_aliases.sort();
                     retained.launch_aliases.dedup();
                     continue;
                 }
+                aliases.sort();
+                aliases.dedup();
                 launch_positions.insert(signature, launchers.len());
                 let mut entry = candidate.search_entry.clone();
                 if entry.app_user_model_id.is_none() {
@@ -99,10 +102,7 @@ impl InstalledCatalog {
                 launchers.push(InstalledLauncher {
                     application_index,
                     entry,
-                    launch_aliases: vec![
-                        candidate.application.launch.clone(),
-                        candidate.effective_launch.clone(),
-                    ],
+                    launch_aliases: aliases,
                 });
             }
             applications.push(application);
