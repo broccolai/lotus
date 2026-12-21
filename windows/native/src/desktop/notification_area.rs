@@ -7,6 +7,7 @@ mod volume;
 mod wire;
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
 
 use lotus_dock::popup::TrayGesture;
 use lotus_ui::geometry::PhysicalRect;
@@ -16,10 +17,10 @@ use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromWindow}
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, DefWindowProcW, GWLP_USERDATA, GetPropW, GetWindowLongPtrW,
-    RegisterClassW, RemovePropW, SPI_SETLOGICALDPIOVERRIDE, SPI_SETWORKAREA, SetPropW,
-    SetWindowLongPtrW, UnregisterClassW, WM_CLOSE, WM_COPYDATA, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_NCCREATE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    RegisterClassW, RegisterWindowMessageW, RemovePropW, SPI_SETLOGICALDPIOVERRIDE,
+    SPI_SETWORKAREA, SetPropW, SetWindowLongPtrW, UnregisterClassW, WM_CLOSE, WM_COPYDATA,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCCREATE, WM_NCDESTROY, WM_SETTINGCHANGE,
+    WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -65,6 +66,7 @@ fn publish_monitor(receiver: HWND, dock: HWND) {
 #[derive(Default)]
 struct Receiver {
     volume: volume::Commands,
+    view_events: Option<(super::host::Supervisor, NonZeroU32)>,
     run_registered: Cell<bool>,
     registry: RefCell<Registry>,
     buttons: RefCell<minimize::Targets>,
@@ -126,13 +128,21 @@ impl NotificationArea {
             height: 0,
             owner: None,
         };
+        let parent = super::host::Supervisor::inherited();
+        let view_events = parent.and_then(|host| {
+            let message = unsafe { RegisterWindowMessageW(w!("Lotus.Lab.ViewEvent")) };
+            Some((host, NonZeroU32::new(message)?))
+        });
         // SAFETY: receive installs this state at creation and clears it on destruction.
         let window: NativeWindow<Receiver> = unsafe {
             NativeWindow::create(
                 instance,
                 class.lpszClassName,
                 specification,
-                Box::default(),
+                Box::new(Receiver {
+                    view_events,
+                    ..Receiver::default()
+                }),
             )
         }?;
         window.state().tasks.borrow_mut().preferences(window.hwnd());
@@ -351,8 +361,10 @@ unsafe extern "system" fn receive(
             return LRESULT(0);
         }
         message if minimize::Targets::lifecycle(message, w) => {
-            if let Some(parent) = super::host::Supervisor::inherited() {
-                parent.forward_view_event(w.0, l.0);
+            if let Some((parent, id)) =
+                receiver().and_then(|state| state.view_events.as_ref())
+            {
+                parent.forward_view_event(*id, w.0, l.0);
             }
             return LRESULT(0);
         }

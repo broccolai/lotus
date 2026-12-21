@@ -30,8 +30,13 @@ pub(super) struct Lease {
 
 impl Lease {
     pub(super) fn acquire(window: HWND) -> Option<Self> {
-        let msg =
-            *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) });
+        if MESSAGE.get().is_none() {
+            let message = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
+            if message == 0 {
+                return None;
+            }
+            let _ = MESSAGE.set(message);
+        }
         if !Supervisor::inherited()?.active_sign_in() {
             return None;
         }
@@ -43,7 +48,7 @@ impl Lease {
                 std::mem::transmute(GetProcAddress(lib, s!("GetTaskmanWindow"))?);
             let set: SetTaskman =
                 std::mem::transmute(GetProcAddress(lib, s!("SetTaskmanWindow"))?);
-            if msg == 0 || !get().is_invalid() || !set(window).as_bool() {
+            if !get().is_invalid() || !set(window).as_bool() {
                 return None;
             }
             let mut lease = Self {

@@ -231,13 +231,12 @@ impl Supervisor {
             .is_some_and(|shell| self.window().is_some_and(|wallpaper| shell != wallpaper))
     }
 
-    pub(super) fn forward_view_event(&self, code: usize, window: isize) {
-        use windows::Win32::Foundation::{LPARAM, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{
-            PostMessageW, RegisterWindowMessageW,
-        };
-        use windows::core::w;
-        static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    pub(super) fn forward_view_event(
+        &self,
+        message: std::num::NonZeroU32,
+        code: usize,
+        window: isize,
+    ) {
         let Some(shell) = self.owned_shell() else {
             return;
         };
@@ -255,11 +254,7 @@ impl Supervisor {
             {
                 return;
             }
-            let msg =
-                *MESSAGE.get_or_init(|| RegisterWindowMessageW(w!("Lotus.Lab.ViewEvent")));
-            if msg != 0 {
-                let _ = PostMessageW(Some(target), msg, WPARAM(code), LPARAM(window));
-            }
+            let _ = PostMessageW(Some(target), message.get(), WPARAM(code), LPARAM(window));
         }
     }
 
