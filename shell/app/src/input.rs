@@ -77,8 +77,6 @@ impl ShellRuntime {
                         // A retired sequence cancels the session. The prepared
                         // surface is still usable by the next shortcut.
                         self.switcher.hide();
-                    } else {
-                        self.switcher.begin_task_switch();
                     }
                 }
                 InputDelivery::CycleSwitcher(delta) => self.switcher.cycle_by(delta),

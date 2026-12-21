@@ -250,17 +250,12 @@ impl SwitcherRuntime {
         );
     }
 
-    pub(crate) fn begin_task_switch(&self) {
-        if self.session.is_some() {
-            self.window.begin_task_switch();
-        }
-    }
-
     pub(crate) fn commit(&mut self) {
         let selected = self
             .session
             .as_ref()
             .map(|session| session.selected().key());
+        self.hide();
         if let Some(selected) = selected {
             match activation::activate_exact(selected) {
                 Ok(outcome) => {
@@ -284,7 +279,6 @@ impl SwitcherRuntime {
                 }
             }
         }
-        self.hide();
     }
 
     pub(crate) fn hide(&mut self) {

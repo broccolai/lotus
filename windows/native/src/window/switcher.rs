@@ -104,17 +104,6 @@ impl SwitcherWindow {
         self.window.handle()
     }
 
-    pub fn begin_task_switch(&self) {
-        if self.window.is_visible()
-            && !super::interaction::claim_keyboard_focus(self.window.hwnd()).is_owned()
-        {
-            crate::diagnostics::record_diagnostic(
-                "activation.switcher_focus_declined",
-                "Switcher did not acquire keyboard focus on entry",
-            );
-        }
-    }
-
     pub fn dpi(&self) -> u32 {
         self.window.dpi()
     }
