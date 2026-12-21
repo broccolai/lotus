@@ -154,7 +154,10 @@ impl NotificationArea {
     }
 
     pub fn items(&self) -> Vec<Item> {
-        self.window.state().registry.borrow_mut().items()
+        use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
+
+        let reveal = crate::window::interaction::key_is_pressed(VK_SHIFT);
+        self.window.state().registry.borrow_mut().items(reveal)
     }
 
     pub fn activate(

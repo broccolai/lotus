@@ -74,6 +74,7 @@ struct Registration {
     message: u32,
     version: u32,
     hidden: bool,
+    revealed: bool,
     title: String,
     icon: Option<OwnedIcon>,
 }
@@ -83,16 +84,29 @@ impl Registry {
         self.anchor.set(None);
     }
 
-    pub(super) fn items(&mut self) -> Vec<Item> {
+    pub(super) fn items(&mut self, reveal: bool) -> Vec<Item> {
         // A new popup can have a different owner, monitor, grid or scroll offset.
         self.invalidate_geometry();
         self.entries.retain(Registration::live);
+        // A hidden registration can be a temporary placeholder. Only expose
+        // actionable entries on explicit request, scoped to this popup.
+        for entry in &mut self.entries {
+            if entry.revealed || (reveal && entry.hidden) {
+                entry.token = next_token();
+                entry.revealed =
+                    reveal && entry.hidden && (WM_USER..=0xffff).contains(&entry.message);
+            }
+        }
         self.entries
             .iter()
-            .filter(|entry| !entry.hidden)
+            .filter(|entry| entry.in_popup())
             .map(|entry| Item {
                 token: entry.token,
-                title: entry.title.clone(),
+                title: match (entry.revealed, entry.title.is_empty()) {
+                    (true, true) => "Hidden background app".to_owned(),
+                    (true, false) => format!("{} (hidden)", entry.title),
+                    (false, _) => entry.title.clone(),
+                },
                 artwork: entry
                     .icon
                     .as_ref()
@@ -111,7 +125,7 @@ impl Registry {
         let Some(entry) = self
             .entries
             .iter()
-            .find(|item| item.token == token && !item.hidden && item.live())
+            .find(|item| item.token == token && item.in_popup() && item.live())
         else {
             return Ok(());
         };
@@ -148,7 +162,7 @@ impl Registry {
             .find(|item| item.token == anchor.token)?;
         // NOTIFYICONIDENTIFIER ignores both hWnd and uID for a non-null GUID.
         // Still validate the original callback window before returning a rect.
-        if entry.hidden
+        if !entry.in_popup()
             || !entry.matches(query.owner, query.id, query.guid)
             || !entry.live()
         {
@@ -193,6 +207,7 @@ impl Registry {
                     message: 0,
                     version: 0,
                     hidden: false,
+                    revealed: false,
                     title: String::new(),
                     icon: None,
                 };
@@ -215,6 +230,7 @@ impl Registry {
                         // Never route a row from an open snapshot to a replacement
                         // callback or resurrect it after a hide/show cycle.
                         if previous != (item.hidden, item.message) {
+                            item.revealed = false;
                             item.token = next_token();
                         }
                     }
@@ -240,6 +256,10 @@ impl Registry {
 }
 
 impl Registration {
+    fn in_popup(&self) -> bool {
+        !self.hidden || self.revealed
+    }
+
     fn matches(&self, owner: HWND, id: u32, guid: Option<[u8; 16]>) -> bool {
         self.guid == guid && (guid.is_some() || (self.owner == owner && self.id == id))
     }
@@ -317,5 +337,64 @@ impl Registration {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    #[test]
+    fn hidden_guid_icon_requires_an_explicit_fresh_popup() {
+        // SAFETY: This thread owns the message-only test window until destruction.
+        let owner = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let request = |operation, hidden, message| Request {
+            operation,
+            owner,
+            id: 0,
+            guid: Some([1; 16]),
+            message,
+            icon: None,
+            title: Some("App".into()),
+            hidden,
+            version: NOTIFYICON_VERSION_4,
+        };
+        let mut tray = Registry::default();
+        assert!(tray.apply(request(NIM_ADD, Some(true), Some(WM_USER + 1))));
+        assert!(tray.apply(request(NIM_SETVERSION, Some(true), None)));
+        assert!(tray.apply(request(NIM_MODIFY, Some(true), None)));
+        assert!(tray.items(false).is_empty());
+        let shown = tray.items(true);
+        assert_eq!(shown[0].title, "App (hidden)");
+        assert!(tray.items(false).is_empty());
+        assert_ne!(tray.items(true)[0].token, shown[0].token);
+        assert!(tray.apply(request(NIM_MODIFY, None, Some(0))));
+        assert!(tray.items(true).is_empty());
+        assert!(tray.apply(request(NIM_MODIFY, Some(false), Some(WM_USER + 1))));
+        assert_eq!(tray.items(false)[0].title, "App");
+        // SAFETY: No callback was posted. The registry must prune the dead owner.
+        unsafe { DestroyWindow(owner).unwrap() };
+        assert!(tray.items(true).is_empty());
     }
 }
