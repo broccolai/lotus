@@ -46,10 +46,11 @@ successful unmodified IAM start was reproduced here on 26H2.
    the affected PC shell import to band 1. Its condition checks the band alone,
    so the diagnosed IAM fallback window is not necessarily its only caller.
 3. The [builder and controller](../vendor/nickel-uwu/src/controller.rs) use
-   symbol-checked Create and Start. Windows selects components with one Lotus
-   exclusion for touch keyboard UI, restored in `0bebae2` after the
+   symbol-checked Create and Start. Windows selects components. The embedded host
+   excludes touch keyboard UI, restored in `0bebae2` after the
    [unfiltered experiment](windows-shell-components.md#input-panel-investigation-19-december).
-   That exclusion and the IAM adaptation are separate. Neither the old
+   It also skips the optional Game Bar view listener after two pre.9 faults
+   in its window teardown path. Both exclusions are independent of IAM. Neither the old
    [trial list](../windows/native/src/desktop/host/native_trial/selection.rs)
    nor the static catalogue enumerates what actually started at sign-in.
 4. The [dock](../windows/native/src/desktop/notification_area.rs)

@@ -55,10 +55,12 @@ require separate checks.
 The unfiltered experiment was superseded in `0bebae2`. The
 [embedded entry](../vendor/nickel-uwu/src/host.rs) requests the
 [creation filter](../vendor/nickel-uwu/src/controller.rs) before Start.
-It keeps Windows' selection except for the touch keyboard experience
-(slot 94). The separate Application Manager adaptation remains. This
-exclusion is a precaution. The exits do not establish that slot 94 caused
-them or that excluding it resolves the failure.
+It preserves Windows' selection with two exceptions. Excluding the touch
+keyboard experience (slot 94) remains a precaution. The second exclusion
+targets GamingOverlayExperienceManager by class ID after two pre.9 dumps
+showed a null wrapper during window teardown. This may affect Game Bar
+overlay display and tracking. See the [component evidence](../vendor/nickel-uwu/ORIGIN.md).
+The separate Application Manager adaptation remains.
 
 For future comparisons, measure dock targets from the current right edge after other windows have settled. Verify the window under the pointer belongs to the test dock. Compare the actual panel against a direct activation and confirm the same supervisor and dock survived the entire action.
 
