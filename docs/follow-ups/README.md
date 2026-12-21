@@ -13,7 +13,7 @@ when the first finding lands. Check related areas before filing a duplicate.
 | Native notification banners | `banners.md` |
 | Emoji picker and clipboard history | `emoji.md` |
 | Snap flyout stability | `snap.md` |
-| Idle CPU and wakeups | `idle.md` |
+| Idle CPU and wakeups | [idle.md](idle.md) |
 | Architecture and code quality | `architecture.md` |
 | Dock grouping and pinned apps | [grouping.md](grouping.md) |
 
