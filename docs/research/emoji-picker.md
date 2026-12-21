@@ -1,12 +1,45 @@
-# Win+period and the Windows emoji picker
+# Win+period and Win+V in the Windows input panel
 
-Leave Win+period unclaimed in Lotus. The [earlier guest experiment](../windows-shell-components.md#input-panel-investigation-19-december)
+Leave both shortcuts unclaimed in Lotus. The [earlier guest experiment](../windows-shell-components.md#input-panel-investigation-19-december)
 combined two requests and observed desktop exits. It did not isolate the cause.
 The [controller](../../vendor/nickel-uwu/src/controller.rs) excludes the touch
 keyboard experience (component 94). Registering a shortcut without a working
 receiver could consume input without opening a picker.
 
-## Explorer route on x64 26100.8875
+## Static trace on x64 26300.10253
+
+The local Explorer and twinui.pcshell SHA-256s match both pins in
+[emoji-service.ps1](../../scripts/diagnostics/lotus-lab/emoji-service.ps1).
+Explorer reports file version 26100.8875 even though its code moved. Its
+CodeView key is `06F7DA195EDB38AC371D37E9884D086B1`. The local twinui.pcshell
+public PDB matches `21EBF8C7535EEFCFFBA43869628C0C281` by GUID and DBI age
+1 (summary age 2). These are offline observations, never activation targets.
+
+1. The service GUID below occurs at Explorer RVAs 0x210d50 and 0x214498.
+   Following paired RIP-relative references finds three calls through the
+   returned interface at offset 0x20. The call sites at 0xfea97, 0xfe9a3
+   and 0xfe72e pass 1, 2 and 3 respectively. Do not infer key assignments
+   from their order.
+2. In twinui.pcshell the adjacent GetIsSystemInputApp and OnShellHotKey
+   pointers start at 0x795ce8 and 0x7bc480. Both managers forward to
+   TabTipAdapter::OnShellHotKey at 0x4d62ac. The first manager's null
+   adapter branch at 0x4b45ba logs E_FAIL and returns zero at 0x4b45d6.
+3. The value 1 branch at 0x4d6374 selects internal view 2 for emoji.
+   Both ShowClipboardView implementations load **3** at 0x4b65c2 and
+   0x4a7896 before calling that same adapter. At 0x4d649b the adapter
+   maps 3 to view 3 and 2 to view 4. The common state-change path
+   (0x4d6c78 then 0x4d69b0) calls EnsureInputAppIsReady at 0x4d6a87
+   and branches away on failure. The private clipboard selector 3 matches the
+   public API's emoji value numerically. Keep the two enums separate.
+
+A usable shell provider, manager, adapter and ready input app are distinct
+checks. For Win+V also record the history setting and
+[history policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#allowclipboardhistory).
+Policy controls storage. A disabled-history prompt can demonstrate a working
+panel without proving that an item can be pasted. A running clipboard user
+service, ordinary paste or a successful snip proves none of the UI chain.
+
+## Historical Explorer route on the 26100.8875 guest
 
 All addresses below are image-relative. They identify observations in the
 inspected binaries, never call targets for Lotus.
@@ -58,9 +91,47 @@ the supervisor (4196) and dock (672) were unchanged across the query.
 The result comes from stdout in `snap-site-20261219T164233662451Z/control`
 (`serial.log` and `show.log`). The child exit field was blank.
 
-## Disposable guest check
+## Passive guest check for a desktop exit
 
-Run [emoji-service.ps1](../../scripts/diagnostics/lotus-lab/emoji-service.ps1)
+The combined trial lacked a per-gesture timeline and a faulting call chain.
+The reported general failure path cannot distinguish startup, a request,
+or another desktop failure. Keep the exclusion restored in `0bebae2`.
+No production wiring or private calls are needed for this baseline.
+
+Use [input-ui-watch.ps1](../../scripts/diagnostics/lotus-lab/input-ui-watch.ps1)
+only in an offline disposable LOTUSLAB\\Tester session with the ordinary
+guest marker, unchanged component filter, no Explorer and a settled Lotus
+desktop. Run hidden from the guest harness with a 25-second outer timeout,
+capture stdout and exit status, and keep a disposable editor focused.
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File .\\input-ui-watch.ps1 -Trial Idle
+```
+
+Run Idle first. Use a fresh checkpoint per subsequent trial. After Ready,
+record the gesture time in UTC and perform just the labelled action once
+within two seconds. The watcher never sends input or reads clipboard data.
+
+| Trial | Independent observation |
+| --- | --- |
+| Idle | No gesture during the ten-second window |
+| Emoji | Win+period, pick one emoji and confirm insertion in the original editor |
+| History | Pre-copy two distinct test strings, Win+V, select the older one and verify insertion. Record a prompt separately without changing settings |
+| Paste | Ctrl+V inserts a pre-copied test string |
+| Snip | Win+Shift+S, capture a test region and verify image paste in a scratch canvas |
+
+Stop on owner change, exit, hang, timeout, missing Ready or unexpected UI.
+Survived means only that the original processes and sampled owner persisted.
+Check responsiveness separately. Stop (exit 2) allows three seconds for
+Application Error 1000 and reports only desktop PID and creation-time matches
+among the latest 32 events since Ready. Late or missing records remain
+unknown. Correlate with [supervisor exit reports](../local-crash-reports.md)
+before attributing a failure. Never retry against the replacement child.
+
+## Historical service query
+
+The separate [emoji-service.ps1](../../scripts/diagnostics/lotus-lab/emoji-service.ps1)
+uses CoCreateInstance and is outside the passive check. Its original protocol ran
 in a fresh x64 Windows PowerShell STA as the interactive LOTUSLAB tester.
 Use a disposable checkpoint, unchanged component exclusions, no Explorer
 process and an external 15-second timeout. Record the desktop and dock
