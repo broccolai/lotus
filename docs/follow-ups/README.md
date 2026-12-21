@@ -9,7 +9,7 @@ when the first finding lands. Check related areas before filing a duplicate.
 | Automatic update rollback | [rollback.md](rollback.md) |
 | Windows update compatibility | [compatibility.md](compatibility.md) |
 | Native window tracking | [tracking.md](tracking.md) |
-| Jump Lists | `jump-lists.md` |
+| Jump Lists | [jump-lists.md](jump-lists.md) |
 | Native notification banners | [banners.md](banners.md) |
 | Emoji picker and clipboard history | `emoji.md` |
 | Snap flyout stability | `snap.md` |
