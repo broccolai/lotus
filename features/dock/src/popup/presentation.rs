@@ -13,14 +13,16 @@ impl<Asset: Clone> DockPopup<Asset> {
         let theme = self.theme();
         let size = self.desired_size();
         let mut presentation = Presentation::new(theme.canvas.with_alpha(0.0));
+        // Fill to the pixel edges. Keep a small rounded silhouette even when
+        // DWM doesn't apply the popup window's ROUNDSMALL preference.
         presentation.push(PresentationPrimitive::FillRoundedRect {
             bounds: PresentationRect::new(
-                0.5,
-                0.5,
-                as_f32(size.width()) - 0.5,
-                as_f32(size.height()) - 0.5,
+                0.0,
+                0.0,
+                as_f32(size.width()),
+                as_f32(size.height()),
             ),
-            radius: self.scale_f32(theme.radii.window),
+            radius: self.scale_f32(theme.radii.compact),
             color: theme.chrome_overlay,
         });
 
@@ -90,11 +92,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             presentation.push(PresentationPrimitive::FillRoundedRect {
                 bounds,
                 radius,
-                color: if tray {
-                    theme.text.with_alpha(0.10)
-                } else {
-                    theme.control_hover
-                },
+                color: theme.control_hover,
             });
         }
         if entry.active {
