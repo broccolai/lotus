@@ -78,16 +78,21 @@ impl SearchCatalog {
         if normalized_query.is_empty() {
             return self.default_order.clone();
         }
-        let query_tokens = query_tokens(&normalized_query);
         let full_query = normalized_query.chars().collect::<Vec<_>>();
+        let query_tokens = full_query.split(|&ch| ch == ' ').collect::<Vec<_>>();
         let mut ranked = self
             .entries
             .iter()
             .filter_map(|candidate| {
-                score(&candidate.normalized_name_chars, &full_query, &query_tokens)
-                    .or_else(|| {
-                        score(candidate.alias.as_deref()?, &full_query, &query_tokens)
-                    })
+                let name =
+                    score(&candidate.normalized_name_chars, &full_query, &query_tokens);
+                let Some(alias) = &candidate.alias else {
+                    return name.map(|score| (candidate, score));
+                };
+                // A weak localized match must not mask a stronger alias.
+                name.into_iter()
+                    .chain(score(alias, &full_query, &query_tokens))
+                    .max_by_key(|s| (!s.fuzzy, s.quality, Reverse(s.penalty)))
                     .map(|score| (candidate, score))
             })
             .collect::<Vec<_>>();
@@ -142,13 +147,21 @@ struct MatchScore {
 fn score(
     candidate: &[char],
     full_query: &[char],
-    query_tokens: &[Vec<char>],
+    query_tokens: &[&[char]],
 ) -> Option<MatchScore> {
     if candidate == full_query {
         return Some(MatchScore {
             fuzzy: false,
             quality: i32::MAX,
             penalty: 0,
+        });
+    }
+    // Keep a typed phrase ahead of shorter, reordered or scattered words.
+    if query_tokens.len() > 1 && candidate.starts_with(full_query) {
+        return Some(MatchScore {
+            fuzzy: false,
+            quality: i32::MAX - 1,
+            penalty: as_score_index(candidate.len()),
         });
     }
     let mut fuzzy = false;
@@ -167,13 +180,6 @@ fn score(
         quality,
         penalty,
     })
-}
-
-fn query_tokens(query: &str) -> Vec<Vec<char>> {
-    query
-        .split_whitespace()
-        .map(|token| token.chars().collect())
-        .collect()
 }
 
 fn score_token(candidate: &[char], token: &[char]) -> Option<MatchScore> {

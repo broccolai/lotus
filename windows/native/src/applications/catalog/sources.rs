@@ -42,8 +42,13 @@ pub(super) fn program_folders() -> impl Iterator<Item = PathBuf> {
     .flatten()
 }
 
+pub(super) struct ProgramEntry {
+    pub entry: ApplicationEntry,
+    pub resolved_target: Option<PathBuf>,
+}
+
 pub(super) struct MenuEntries {
-    pub programs: Vec<ApplicationEntry>,
+    pub programs: Vec<ProgramEntry>,
     pub apps: Vec<(ApplicationEntry, Option<PathBuf>)>,
     pub extra: Vec<ApplicationEntry>,
 }
@@ -57,6 +62,7 @@ pub(super) fn discover_start_menu_entries() -> MenuEntries {
     for entry in control_panel {
         if !programs
             .iter()
+            .map(|program| &program.entry)
             .chain(apps.iter().map(|(app, _)| app))
             .chain(&extra)
             .any(|existing| existing.name.eq_ignore_ascii_case(&entry.name))
@@ -91,11 +97,9 @@ fn discover_desktop_web_apps() -> Vec<ApplicationEntry> {
         })
         .collect::<Vec<_>>();
     candidates.sort_by(|left, right| {
-        (&left.0, left.1, path_sort_key(&left.3)).cmp(&(
-            &right.0,
-            right.1,
-            path_sort_key(&right.3),
-        ))
+        (&left.0, left.1)
+            .cmp(&(&right.0, right.1))
+            .then_with(|| compare_paths(&left.3, &right.3))
     });
     candidates
         .into_iter()
@@ -276,7 +280,7 @@ fn shell_item_text(
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-fn discover_entries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<ApplicationEntry> {
+fn discover_entries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<ProgramEntry> {
     let mut candidates = Vec::new();
     // Startup links often carry background-only arguments. They belong to
     // sign-in dispatch and can otherwise outrank the interactive shortcut.
@@ -295,7 +299,7 @@ fn discover_entries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<Application
             let Some(name) = display_name(&path) else {
                 continue;
             };
-            if should_exclude(&name) || !is_launchable_entry(&path) {
+            if should_exclude(&name) {
                 continue;
             }
             candidates.push((
@@ -308,18 +312,23 @@ fn discover_entries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<Application
         }
     }
     candidates.sort_by(|left, right| {
-        (left.0, &left.1, left.2, path_sort_key(&left.4)).cmp(&(
-            right.0,
-            &right.1,
-            right.2,
-            path_sort_key(&right.4),
-        ))
+        (left.0, &left.1, left.2)
+            .cmp(&(right.0, &right.1, right.2))
+            .then_with(|| compare_paths(&left.4, &right.4))
     });
     candidates
         .into_iter()
-        .map(|(_, _, _, name, path)| {
+        .filter_map(|(_, _, _, name, path)| {
+            // Use the same resolution for filtering and identity within this scan.
+            let resolved_target = resolve_executable(&path.to_string_lossy());
+            if !is_launchable_entry(&path, resolved_target.as_deref()) {
+                return None;
+            }
             let identity = ShortcutIdentity::from_path(&path);
-            shortcut_entry(name, &path, identity.as_ref())
+            Some(ProgramEntry {
+                entry: shortcut_entry(name, &path, identity.as_ref()),
+                resolved_target,
+            })
         })
         .collect()
 }
@@ -345,12 +354,13 @@ fn supported_files(root: &Path) -> Vec<PathBuf> {
         }
     }
 
-    files.sort_by(|left, right| {
-        path_sort_key(left)
-            .cmp(&path_sort_key(right))
-            .then_with(|| left.as_os_str().cmp(right.as_os_str()))
-    });
     files
+}
+
+fn compare_paths(left: &Path, right: &Path) -> std::cmp::Ordering {
+    path_sort_key(left)
+        .cmp(&path_sort_key(right))
+        .then_with(|| left.as_os_str().cmp(right.as_os_str()))
 }
 
 fn is_supported(path: &Path) -> bool {
@@ -397,7 +407,7 @@ fn should_exclude(name: &str) -> bool {
         || name == "windows software development kit"
 }
 
-fn is_launchable_entry(path: &Path) -> bool {
+fn is_launchable_entry(path: &Path, resolved_target: Option<&Path>) -> bool {
     if !path
         .extension()
         .and_then(|value| value.to_str())
@@ -408,7 +418,7 @@ fn is_launchable_entry(path: &Path) -> bool {
             .and_then(|value| value.to_str())
             .is_some_and(|value| value.eq_ignore_ascii_case("lnk"))
         {
-            return resolve_executable(&path.to_string_lossy()).is_none_or(|target| {
+            return resolved_target.is_none_or(|target| {
                 !target
                     .extension()
                     .and_then(|value| value.to_str())

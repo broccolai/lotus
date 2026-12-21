@@ -216,7 +216,9 @@ fn build_registered_catalog(menu: MenuEntries) -> InstalledCatalog {
     let mut candidates = menu
         .programs
         .into_iter()
-        .filter_map(materialize_registered_application)
+        .filter_map(|program| {
+            materialize_resolved(program.entry, program.resolved_target.as_deref())
+        })
         .collect::<Vec<_>>();
     let links = candidates
         .iter()
@@ -341,10 +343,17 @@ fn apps_folder_preference(entry: &ApplicationEntry, unresolved: bool) -> Option<
 }
 
 fn materialize_registered_application(
+    entry: ApplicationEntry,
+) -> Option<InstalledCatalogCandidate> {
+    let resolved_target = resolve_executable(&entry.launch_target);
+    materialize_resolved(entry, resolved_target.as_deref())
+}
+
+fn materialize_resolved(
     mut entry: ApplicationEntry,
+    resolved_target: Option<&Path>,
 ) -> Option<InstalledCatalogCandidate> {
     let path = Path::new(&entry.launch_target);
-    let resolved_target = resolve_executable(&entry.launch_target);
     let embedded_arguments = shortcut_arguments(path);
     // Keep the resolved executable as identity evidence. A shortcut carrying
     // its own arguments must still be invoked through the original link.
@@ -360,20 +369,17 @@ fn materialize_registered_application(
     let arguments = embedded_arguments
         .clone()
         .or_else(|| entry.arguments.clone());
-    let preference = shell_preference.unwrap_or_else(|| {
-        catalog_preference(arguments.as_deref(), resolved_target.as_deref())
-    });
+    let preference = shell_preference
+        .unwrap_or_else(|| catalog_preference(arguments.as_deref(), resolved_target));
     let invocation_arguments = embedded_arguments
         .is_none()
         .then(|| entry.invocation_arguments())
         .flatten();
     let launch = LaunchSpec::new(&entry.launch_target, invocation_arguments)?;
     let canonical_launch = resolved_target
-        .as_ref()
         .and_then(|target| LaunchSpec::new(target.to_string_lossy(), arguments.as_deref()));
-    let executable = resolved_target
-        .as_deref()
-        .and_then(|target| normalized_path(&target.to_string_lossy()));
+    let executable =
+        resolved_target.and_then(|target| normalized_path(&target.to_string_lossy()));
     let mut aliases = executable
         .as_deref()
         .and_then(normalized_executable_name)
