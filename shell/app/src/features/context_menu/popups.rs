@@ -111,7 +111,8 @@ impl ShellRuntime {
                 identity: item.id.clone(),
                 windows: item.windows.iter().map(WindowInfo::key).collect(),
                 pinned: item.is_pinned,
-                pin_eligible: item.is_pinned || item.pin_eligible,
+                pin_eligible: item.is_pinned
+                    || item.can_pin(&self.preferences().pinned_apps),
                 shift_held,
             },
             graphics,

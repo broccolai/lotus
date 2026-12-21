@@ -1,6 +1,5 @@
 use lotus_core::application::{
-    LaunchSpec, PinnedApplicationAssignment, RegisteredApplication,
-    WindowApplicationAssignments,
+    PinnedApplicationAssignment, RegisteredApplication, WindowApplicationAssignments,
 };
 use lotus_core::dock::DockItem;
 use lotus_core::settings::{DockSettings, PinnedApp, PreparedSettings};
@@ -140,18 +139,11 @@ impl DockModel {
 
         let mut settings = applied.clone();
         if pinned {
-            if !item.pin_eligible {
+            if !item.can_pin(&settings.pinned_apps) {
                 return None;
             }
             let metadata = metadata?;
             let launch = item.launch.as_ref()?;
-            let signature = launch.signature();
-            if settings.pinned_apps.iter().any(|pin| {
-                LaunchSpec::new(&pin.launch_target, pin.arguments.as_deref())
-                    .is_some_and(|saved| saved.signature() == signature)
-            }) {
-                return None;
-            }
             let pin_id = next_pin_id(&settings.pinned_apps, &metadata.id);
             settings.pinned_apps.push(PinnedApp {
                 id: pin_id.clone(),

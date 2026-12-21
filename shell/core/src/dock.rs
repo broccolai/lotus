@@ -38,6 +38,23 @@ impl DockItem {
         )
     }
 
+    /// A saved pin launches by target and arguments alone. Different window
+    /// identities cannot make the same command launch two different apps.
+    pub fn can_pin(&self, pins: &[PinnedApp]) -> bool {
+        let Some(launch) = self
+            .launch
+            .as_ref()
+            .filter(|_| self.pin_eligible && !self.is_pinned)
+        else {
+            return false;
+        };
+        let signature = launch.signature();
+        !pins.iter().any(|pin| {
+            LaunchSpec::new(&pin.launch_target, pin.arguments.as_deref())
+                .is_some_and(|saved| saved.signature() == signature)
+        })
+    }
+
     pub fn is_running(&self) -> bool {
         !self.windows.is_empty()
     }
@@ -131,34 +148,29 @@ pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec
             },
             |window| path_text(&window.executable_path),
         );
-        let icon_source = registered.map_or_else(
-            || {
-                pinned
-                    .icon_source
-                    .clone()
-                    .unwrap_or_else(|| executable_path.clone())
-            },
-            |application| {
-                launcher
-                    .map_or(&application.icon_source, |entry| &entry.icon_source)
-                    .clone()
-            },
-        );
+        // An app-wide catalog row cannot distinguish profiles while their
+        // individual shortcuts are missing during a refresh.
+        let shared = groups[&key].len() > 1;
+        let (display_name, icon_source) = if let Some(entry) = launcher {
+            (&entry.name, &entry.icon_source)
+        } else if let Some(app) = registered.filter(|_| !shared) {
+            (&app.name, &app.icon_source)
+        } else {
+            let icon = pinned
+                .icon_source
+                .as_ref()
+                .or_else(|| registered.map(|app| &app.icon_source))
+                .unwrap_or(&executable_path);
+            (&pinned.name, icon)
+        };
 
         items.push(DockItem {
             application_key: key,
             id: pinned.id.clone(),
-            display_name: registered.map_or_else(
-                || pinned.name.clone(),
-                |application| {
-                    launcher
-                        .map_or(&application.name, |entry| &entry.name)
-                        .clone()
-                },
-            ),
+            display_name: display_name.clone(),
             launch,
             icon_source: icon_source.clone(),
-            presentation_icon: ApplicationPresentationIcon::Source(icon_source),
+            presentation_icon: ApplicationPresentationIcon::Source(icon_source.clone()),
             app_user_model_id: pinned
                 .app_user_model_id
                 .as_deref()
