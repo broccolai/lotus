@@ -11,11 +11,10 @@ confirmed, suppress that exact failed build in the offer path while keeping a
 newer release available. Verify the retained files remain intact and the newer
 build stages normally.
 
-## Explain recovery on older fixed launchers
+## Explain recovery on older fixed launchers (resolved)
 
-Medium priority. Observed in `docs/standalone-shell.md` under installed 2.0
-updates. It states that failed updates never roll back. Once this change ships,
-describe the first healthy payload requirement, separate sign-in consent and
-the limit when a legacy launcher cannot start the selected supervisor. Verify
-the published instructions against the guest sequence in
-`scripts/diagnostics/lotus-lab/rollback-failure.md`.
+`1a4d6a7` documents the healthy baseline, fresh consent and supervisor
+requirements in [the sign-in guide](../standalone-shell.md). The 26300.10251
+guest with a pre.13 launcher returned to Explorer after three failed dock
+starts, stayed there without consent and recovered the healthy payload once
+after renewed consent. The following sign-in selected that payload directly.

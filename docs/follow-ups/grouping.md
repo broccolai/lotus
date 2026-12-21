@@ -1,6 +1,10 @@
 # Dock grouping follow-ups
 
-## Preserve profile labels during catalog refresh
+## Preserve profile labels during catalog refresh (resolved offline)
+
+`9c2493f` keeps saved profile names and artwork when several pins share
+one app and a shortcut is missing. A disposable projection verified three
+profiles, fallback artwork, single-pin defaults and restored shortcut art.
 
 Medium priority. Distinct profile buttons can become visually indistinguishable.
 Observed in an offline projection with one registered Editor ID, three named
@@ -10,13 +14,12 @@ when the launcher is missing. Try the saved label and icon for competing
 pins without a matched launcher. Verify that the labels stay distinct during
 refresh and exact launcher artwork returns when the rows reappear.
 
-## Distinguish pin creation across explicit IDs
+## Distinguish pin creation across explicit IDs (menu fixed)
 
-Medium priority. A second application can lose the Pin action's effect.
-Observed in source at `features/dock/src/model.rs` in `prepare_pinned`.
-The duplicate check rejects an identical launch signature before comparing
-app IDs. Whether two such apps can be independently launched is unverified.
-First exercise two distinct explicit IDs with a shared command in the dock
-model and verify activation in a guest. If independently launchable, allow
-both pins and verify that removing either leaves the other intact while
-same-ID duplicates remain rejected.
+`9c2493f` uses the same duplicate check for menu eligibility and saving.
+The dock launches by target and arguments alone. A disposable fixture
+verified that different IDs with identical commands cannot create a second
+pin, while distinct profile arguments remain eligible. Independent routing
+by ID would require a different launch contract.
+
+The existing saved pins and their launch commands stay unchanged.
