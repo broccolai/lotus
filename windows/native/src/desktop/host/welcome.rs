@@ -17,10 +17,16 @@ const LOG: &str = "shell.desktop_switch";
 const VALUE: &str = "HandlesShellDesktopSwitchEvent";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn key(launcher: &Path) -> String {
+// Userinit formats the Shell command directly into ShellPrograms. The quotes
+// delimit the executable for CreateProcess but are literal in the registry.
+pub(super) fn command(launcher: &Path) -> Result<String> {
+    let path = launcher.to_str().ok_or("Unsupported launcher path.")?;
+    Ok(format!(r#""{path}""#))
+}
+
+fn key(command: &str) -> String {
     format!(
-        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\{}",
-        launcher.display()
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\{command}"
     )
 }
 
@@ -39,9 +45,9 @@ fn classify(value: Option<Value>) -> Registration {
     }
 }
 
-pub(super) fn registration(launcher: &Path) -> Result<Registration> {
+pub(super) fn registration(command: &str) -> Result<Registration> {
     match LOCAL_MACHINE
-        .open(key(launcher))
+        .open(key(command))
         .and_then(|k| k.get_value(VALUE))
     {
         Ok(value) => Ok(classify(Some(value))),
@@ -53,14 +59,14 @@ pub(super) fn registration(launcher: &Path) -> Result<Registration> {
 }
 
 // Never replace a foreign value or delete a key with unrelated settings.
-pub(super) fn change(launcher: &Path, enable: bool) -> Result<bool> {
-    let expected = match (registration(launcher)?, enable) {
+pub(super) fn change(command: &str, enable: bool) -> Result<bool> {
+    let expected = match (registration(command)?, enable) {
         (Registration::Missing, true) => {
-            LOCAL_MACHINE.create(key(launcher))?.set_u32(VALUE, 1)?;
+            LOCAL_MACHINE.create(key(command))?.set_u32(VALUE, 1)?;
             Registration::Enabled
         }
         (Registration::Enabled, false) => {
-            LOCAL_MACHINE.create(key(launcher))?.remove_value(VALUE)?;
+            LOCAL_MACHINE.create(key(command))?.remove_value(VALUE)?;
             Registration::Missing
         }
         (Registration::Conflict, true) => {
@@ -68,15 +74,15 @@ pub(super) fn change(launcher: &Path, enable: bool) -> Result<bool> {
         }
         _ => return Ok(false),
     };
-    if registration(launcher)? != expected {
+    if registration(command)? != expected {
         return Err("Could not confirm the Welcome registration.".into());
     }
     Ok(true)
 }
 
 fn event(exe: &Path) -> Option<OwnedHandle> {
-    let launcher = super::selected_launcher(exe)?;
-    if registration(&launcher).ok()? != Registration::Enabled {
+    let command = super::selected_shell_command(exe)?;
+    if registration(&command).ok()? != Registration::Enabled {
         return None;
     }
     // SAFETY: Only open the existing session event. Never create or reset it.

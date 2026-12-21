@@ -101,7 +101,7 @@ var
   Enabled: Cardinal;
 begin
   Key := 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\' +
-    ExpandConstant('{localappdata}\Programs\Lotus\lotus-shell.exe');
+    '"' + ExpandConstant('{localappdata}\Programs\Lotus\lotus-shell.exe') + '"';
   Result := RegQueryDWordValue(HKLM64, Key, 'HandlesShellDesktopSwitchEvent', Enabled) and (Enabled = 1);
 end;
 

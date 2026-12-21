@@ -206,10 +206,12 @@ try {
         Write-Host '  Fixed Lotus launcher selected by policy. Permission and running version unknown.'
     } else { Write-Host '  Explorer defaults. No user shell policy.' }
     $payload = Test-Payload $root
-    $value = Read-Value $machine "$winlogon\ShellPrograms\$launcher" 'HandlesShellDesktopSwitchEvent'
+    $command = '"' + $launcher + '"'
+    $value = Read-Value $machine "$winlogon\ShellPrograms\$command" 'HandlesShellDesktopSwitchEvent'
     $missing = $null -eq $value
     $collision = !$missing -and !($value -is [int] -and $value -eq 1)
     if ($collision) { Write-Host '  Welcome registration conflict. Leave the existing value alone.' }
+    elseif ($missing -and $selected) { Write-Host '  Welcome handoff missing for the selected command.' }
     elseif ($missing) { Write-Host '  Welcome handoff absent (expected before selection).' }
     else { Write-Host '  Welcome handoff registered for the fixed launcher.' }
 

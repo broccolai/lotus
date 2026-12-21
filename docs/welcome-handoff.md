@@ -60,7 +60,15 @@ Confirm the exact path and an absent value. Enable only for that approved build.
 This sets only `HandlesShellDesktopSwitchEvent` to DWORD `1` in the 64-bit
 machine key below. The separate basename initialization wait is untouched.
 
-    HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\<full launcher path>
+    HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\<exact Shell command, including any quotes>
+
+For example, when the policy contains `"C:\Programs\Lotus\lotus-shell.exe"`,
+the subkey ends in `ShellPrograms\"C:\Programs\Lotus\lotus-shell.exe"`.
+Both quote characters are part of the key. Through pre.13, Repair checked
+the path without quotes even for quoted commands. That value alone could
+make Lotus report success after Windows had already left Welcome. Use
+Repair in the updated installation once. Do not enable a quoted registration
+manually for an older supervisor that only checks the unquoted key.
 
 At the next planned sign-in check the reveal visually and look for
 `shell.desktop_switch` reporting `Desktop switch signalled after first frame`.

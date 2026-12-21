@@ -20,7 +20,7 @@ function Get-DailyLauncher($user, $local) {
             $path = "$local\Programs\$folder\lotus-shell.exe"
             if ($path.Equals($command, [StringComparison]::OrdinalIgnoreCase) -or
                 ('"' + $path + '"').Equals($command, [StringComparison]::OrdinalIgnoreCase)) {
-                return $path
+                return [pscustomobject]@{ Launcher = $path; Command = $command }
             }
         }
         throw 'Shell policy must select a supported daily Lotus launcher without arguments.'
@@ -72,9 +72,10 @@ $local = [Environment]::GetFolderPath('LocalApplicationData')
 if ($local -notmatch '^[A-Za-z]:\\') { throw 'Expected a local application data directory.' }
 $view = [Microsoft.Win32.RegistryView]::Registry64
 $user = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', $view)
-try { $launcher = Get-DailyLauncher $user $local } finally { $user.Dispose() }
+try { $selection = Get-DailyLauncher $user $local } finally { $user.Dispose() }
 # Failed startup can consume the daily grants. Undo needs only the exact
 # selected path and DWORD, never a functioning install or healthy startup.
+$launcher = $selection.Launcher
 if ($Action -ne 'Undo') { Assert-DailySetup $local $launcher }
 if ($Action -eq 'Enable' -and !$ExpectedLauncherSha256) {
     throw 'Enable requires -ExpectedLauncherSha256 from the approved build.'
@@ -87,7 +88,7 @@ if ($ExpectedLauncherSha256) {
 } else { 'Launcher build not checked.' }
 
 $root = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms'
-$subkey = "$root\$launcher"
+$subkey = "$root\$($selection.Command)"
 $valueName = 'HandlesShellDesktopSwitchEvent'
 "HKLM (64-bit)\$subkey [$valueName]"
 $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)

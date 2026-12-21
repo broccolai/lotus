@@ -376,7 +376,7 @@ pub fn request_return() -> Result<(), NativeError> {
 
 /// Only the Windows policy itself can select sign-in mode. Never modify it here.
 pub fn selected_by_policy(executable: &Path) -> bool {
-    selected_launcher(executable).is_some()
+    selected_shell_command(executable).is_some()
 }
 
 // Winlogon registers the fixed launcher, even when a versioned child owns the
@@ -397,7 +397,7 @@ fn launcher_for(
     Some(launcher)
 }
 
-fn selected_launcher(executable: &Path) -> Option<std::path::PathBuf> {
+fn selected_shell_command(executable: &Path) -> Option<String> {
     let launcher = launcher_for(
         executable,
         crate::update::installed_root(executable),
@@ -412,8 +412,7 @@ fn selected_launcher(executable: &Path) -> Option<std::path::PathBuf> {
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
         .unwrap_or(command);
-    (Path::new(path).canonicalize().ok()? == launcher.canonicalize().ok()?)
-        .then_some(launcher)
+    (Path::new(path).canonicalize().ok()? == launcher.canonicalize().ok()?).then_some(value)
 }
 
 pub(crate) fn windows_directory() -> std::io::Result<std::path::PathBuf> {

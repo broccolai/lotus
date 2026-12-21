@@ -48,7 +48,7 @@ fn launcher(exe: &Path) -> Result<PathBuf> {
     Ok(fixed)
 }
 
-fn repair_target(exe: &Path) -> Result<PathBuf> {
+fn repair_target(exe: &Path) -> Result<String> {
     let fixed = launcher(exe)?;
     let active = crate::update::boot_payload(&fixed)?.unwrap_or_else(|| fixed.clone());
     if active != exe
@@ -58,7 +58,11 @@ fn repair_target(exe: &Path) -> Result<PathBuf> {
     {
         return Err("Open Settings in the current Lotus desktop.".into());
     }
-    Ok(fixed)
+    let command = welcome::command(&fixed)?;
+    if CURRENT_USER.open(POLICY)?.get_value("Shell")? != Value::from(command.as_str()) {
+        return Err("Unexpected sign-in command. No changes made.".into());
+    }
+    Ok(command)
 }
 
 pub fn needs_welcome_repair() -> bool {
@@ -68,34 +72,33 @@ pub fn needs_welcome_repair() -> bool {
     std::env::current_exe()
         .ok()
         .and_then(|dock| repair_target(&dock.with_file_name("lotus-shell.exe")).ok())
-        .and_then(|fixed| welcome::registration(&fixed).ok())
+        .and_then(|command| welcome::registration(&command).ok())
         == Some(Registration::Missing)
 }
 
 pub fn request_repair() -> Result<bool> {
     let exe = std::env::current_exe()?.with_file_name("lotus-shell.exe");
-    let fixed = repair_target(&exe)?;
+    let command = repair_target(&exe)?;
     verify_desktop()?;
     if !request(&exe, w!("--repair-welcome"))? {
         return Ok(false);
     }
-    if welcome::registration(&fixed)? != Registration::Enabled {
+    if welcome::registration(&command)? != Registration::Enabled {
         return Err("Windows did not retain the sign-in handoff.".into());
     }
     Ok(true)
 }
 
 pub fn apply_repair(exe: &Path) -> Result<()> {
-    let fixed = repair_target(exe)?;
-    welcome::change(&fixed, true)?;
+    let command = repair_target(exe)?;
+    welcome::change(&command, true)?;
     Ok(())
 }
 
 // Match exactly what set_string wrote, including REG_SZ and the terminator.
 // A damaged installation may no longer have a file to canonicalize.
 fn check_restore(key: &Key, exe: &Path) -> Result<()> {
-    let path = exe.to_str().ok_or("Unsupported launcher path.")?;
-    if key.get_value("Shell")? != Value::from(format!("\"{path}\"").as_str()) {
+    if key.get_value("Shell")? != Value::from(welcome::command(exe)?.as_str()) {
         return Err("The desktop choice changed. No policy was removed.".into());
     }
     Ok(())
@@ -144,6 +147,7 @@ pub fn apply(exe: &Path, enable: bool) -> Result<()> {
     let fixed = launcher(exe)?;
     let exe = fixed.as_path();
     check(exe, enable)?;
+    let command = welcome::command(exe)?;
     let question = if enable {
         "Replace Windows Explorer with Lotus at sign-in?\n\nTo undo, open Lotus desktop choice. Windows Home may ignore this setting."
     } else {
@@ -164,10 +168,10 @@ pub fn apply(exe: &Path, enable: bool) -> Result<()> {
     if enable {
         check(exe, true)?;
         let key = CURRENT_USER.create(POLICY)?;
-        let added = welcome::change(exe, true)?;
-        if let Err(error) = key.set_string("Shell", format!("\"{}\"", exe.display())) {
+        let added = welcome::change(&command, true)?;
+        if let Err(error) = key.set_string("Shell", &command) {
             if added {
-                welcome::change(exe, false)?;
+                welcome::change(&command, false)?;
             }
             return Err(error.into());
         }
@@ -185,7 +189,7 @@ pub fn apply(exe: &Path, enable: bool) -> Result<()> {
         drop(key);
         transaction.commit()?;
         // Never trap the user in Lotus if machine configuration is locked.
-        if let Err(error) = welcome::change(exe, false) {
+        if let Err(error) = welcome::change(&command, false) {
             crate::diagnostics::record_message("setup.welcome_cleanup", &error.to_string());
         }
     }

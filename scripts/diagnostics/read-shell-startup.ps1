@@ -30,10 +30,10 @@ function Get-LotusLauncher($value) {
 }
 
 # Userinit consults two different keys. Neither value proves a signal was sent.
-function Read-ShellRegistration($machine, $launcher) {
+function Read-ShellRegistration($machine, $launcher, $command) {
     if (!$launcher) { return 'Shell registration = No recognized Lotus launcher' }
     $root = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms'
-    $byPath = $machine.OpenSubKey("$root\$launcher")
+    $byPath = $machine.OpenSubKey("$root\$command")
     try {
         $value = if ($byPath) { $byPath.GetValue('HandlesShellDesktopSwitchEvent') }
         $delegated = $value -is [int] -and $value -eq 1
@@ -184,10 +184,11 @@ try {
     "Current desktop owner = $($observation.DesktopOwner) (PID $($observation.ShellProcessId))"
 } catch { 'Current desktop owner = unavailable' }
 try {
-    $launcher = Get-LotusLauncher (Get-ItemProperty -LiteralPath "$currentVersion\Policies\System" -Name Shell).Shell
+    $command = (Get-ItemProperty -LiteralPath "$currentVersion\Policies\System" -Name Shell).Shell
+    $launcher = Get-LotusLauncher $command
     "Next sign-in selection = $(Get-StartupSelection $launcher)"
     $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
-    try { Read-ShellRegistration $machine $launcher } finally { $machine.Dispose() }
+    try { Read-ShellRegistration $machine $launcher $command } finally { $machine.Dispose() }
 } catch { 'Shell selection or registration unavailable' }
 "Last recurring native outcome = $(Get-LastNativeOutcome)"
 

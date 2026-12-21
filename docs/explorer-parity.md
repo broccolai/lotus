@@ -115,10 +115,10 @@ The following RVAs are lookup aids for this build only.
   close and reopen, then dock restart. Do not infer toast delivery from this.
 * **Desktop switch.** Explorer's _FireDesktopSwitchIfReady (0x85598) signals
   ShellDesktopSwitchEvent. On this build Userinit normally releases Welcome
-  itself for a custom shell. It delegates when the exact configured path has
+  itself for a custom shell. It delegates when the exact configured command has
   HandlesShellDesktopSwitchEvent (DWORD 1) under
-  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\<full executable path>`.
-  Lotus only reads this setting. On the first responsive dock frame it checks
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\ShellPrograms\<exact command including quotes>`.
+  Desktop selection and Repair manage this setting. On the first responsive dock frame it checks
   the selected shell and desktop ownership and signals the existing event once.
   This is separate from notification readiness.
 
