@@ -1,0 +1,31 @@
+# Recent documents on dock right-click
+
+The supported slice is **Recent for one explicit AppUserModelID**. Windows owns the history and its order. Lotus owns a short-lived menu snapshot. No global list, history database reader, shell replacement registration or background indexing is needed.
+
+## Explorer evidence
+
+Static inspection on 21 December 2026 for the 26300.10253 investigation. The local Taskbar.dll SHA-256 matches [the dock investigation](native-dock-switch.md). I matched its CodeView GUID 786A3A16-1D8F-A48D-74B7-D7EE48508A9D and age 1 to the cached Microsoft Taskbar.pdb (DBI stream 3 offset 8, info age 3). To reproduce, use LLVM 23.1.6 llvm-readobj --coff-debug-directory, llvm-pdbutil dump -summary -publics and llvm-objdump -d. Addresses below are hexadecimal image RVAs.
+
+* In CTaskListWnd::HandleClick (168920), the no-item path compares action 6 at 1689ce and calls OnContextMenuAsync at 168a23 → 16a9e4. The public signature carries the point, HWND, flag, task group and task item.
+* CTaskListWnd::ShowJumpView (16b630) takes a task group and item. It calls _EnsureJumpViewExperienceWrapper at 16b6f5 → 31c7c and _GetJumpViewParams at 16b8ca → 6b028. The latter takes the button group and task item and outputs Windows.Internal.Shell.JumpView.IJumpViewParams. The matching local twinui.pcshell.pdb (21EBF8C7-535E-EFCF-FBA4-3869628C0C28, DBI age 1) also names CJumpViewExperienceManager::Show(HSTRING).
+
+These are separate observations of context dispatch and group-specific presentation. They do not resolve every asynchronous hop, establish the serialized payload or show which storage reader supplies the flyout. Do not activate these private classes or reproduce their ABI.
+
+## Public boundary
+
+Microsoft documents [IApplicationDocumentLists](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-iapplicationdocumentlists) for automatic Recent and Frequent destinations only. [SetAppID](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-iapplicationdocumentlists-setappid) scopes a fresh object before [GetList](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-iapplicationdocumentlists-getlist). Omitting it risks resolving the caller. Pinned items can still occur in Recent, with no usable pin state. No pinned section, custom categories, tasks, verbs or mutations. Whether another app's list is available under the replacement shell needs a controlled check.
+
+The [provider](../../windows/native/src/applications/jump_list.rs) requires an explicit DWORD 1 for HKCU Explorer Advanced Start_TrackDocs. Missing preferences hide the section even where Windows would default to enabled. The local StartMenu.admx defines NoRecentDocsHistory and NoRecentDocsMenu. Either restriction in user or machine Explorer policy suppresses results. Only missing restriction keys/values or explicit DWORD zero pass. For [HideRecentJumplists](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-start#hiderecentjumplists), require [NamedPolicy](https://learn.microsoft.com/en-us/uwp/api/windows.management.policies.namedpolicy.getpolicyfrompath) to return integer zero. Errors and unknown types suppress the section. Check before querying, before returning results and on selection. The registry preference is an implementation detail. Verify policy and preference behavior on the target image before enabling.
+
+## Integration contract
+
+1. Add the windows feature `Management_Policies` in windows/native/Cargo.toml and `pub mod jump_list;` in applications.rs. No startup work. Keep the ordinary menu immediately usable.
+2. Only on explicit right-click with a verified document handler and unambiguous original registered ID, run `RecentDocuments::query(app_id)` on an STA-capable worker. Use original window or shortcut evidence from [identity.rs](../../windows/native/src/applications/identity.rs). ApplicationIdentity normalizes IDs. Never substitute a path, grouping key, process guess or arbitrary override. If evidence conflicts, omit Recent.
+3. Bind the response to popup generation and source identity. Drop stale responses, close on privacy changes, and discard on dismissal. Render plain text from `labels()` using its supplied indexes. Keep the snapshot out of settings, logs, telemetry and debug output. At most eight shell objects are examined. Only the first eligible file per identical basename survives. Shell links, unsupported extensions, directories, missing files, UNC paths, non-fixed drives and reparse components are excluded. Shell calls and metadata can block.
+4. On an explicit row click, repeat the [existing source lookup](../../shell/app/src/features/context_menu/actions.rs), verify the exact source and generation, and consume `select(current_app_id, index)` off the UI thread. It rechecks privacy and file eligibility. The result is a document argument only. Pass it as one literal argument through a verified document-open contract for that same application. Never execute the path, expand variables, replay link arguments, construct a command string or fall back to the default app. There is no generic safe way to assume every dock launch spec accepts a filename. Without a verified handler leave the section hidden. Path checks cannot prevent replacement after validation.
+
+## Verification boundary
+
+An offline disposable Rust crate compiled the provider against windows 0.62.2, windows-registry 0.6.1, the repository COM/error helpers and the original ID predicate. Synthetic checks covered ID rejection, path filtering, a temporary ordinary file, directory and deletion, label indexes, mismatched identity and stale index. No successful history query, policy lookup, private activation, real launch or host setting change was exercised.
+
+Before enabling, use a disposable guest profile with two explicit fixture IDs and distinct synthetic documents. Establish Explorer positive controls first. Require correct per-ID order and isolation, no section for a missing ID or disabled history, no late rows after dismissal or source replacement, and exactly one literal document argument only after selection. Stop on unrelated history, unexpected execution or a stalled menu. An empty positive control is inconclusive.
