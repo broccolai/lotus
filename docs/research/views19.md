@@ -2,6 +2,11 @@
 
 19 December 2026 · Lotus `e0ae3e4` · offline source and existing file evidence only
 
+> **Historical incident.** The permission and shutdown analysis below describes
+> `e0ae3e4`. For v2 `dce6da4` use the [dependency matrix](../application-manager-startup.md#removal-checklist)
+> and the [current sign-in differences](#what-still-consumes-application-manager).
+> The proposals at the end predate v2 and are not a list of outstanding work.
+
 ## Incident assessment
 
 The most recent recorded sign-in selected the ordinary Lotus desktop. That is enough to explain the loss of native Snap. The dock can look healthy in this mode. The old Lotus tiler is retired and the acrylic helper supplies no Snap implementation. Investigate the transition **between sessions** before changing the Windows component set.
@@ -43,17 +48,27 @@ The sign-out ordering is a concrete race to instrument, **not a proven event on 
 
 ## What still consumes Application Manager
 
-Distinguish the Windows service graph from the consequences of removing the entire embedded host. The [component catalogue](../windows-shell-components.md) describes several generations. The recurring [embedded entry](../../vendor/nickel-uwu/src/host.rs) reserves Win+Z, uses the existing local desktop or a shell window, installs the process-local compatibility change, starts the Windows-selected controller and enables AutoPresent. Its explicit extra broker publication flag is false. The diagnostic frame-pool activation and seven-service selection are different paths. Editing the trial list would not remove IAM here.
+The [v2 ledger](../application-manager-startup.md#explorer-and-the-26h2-evidence)
+tracks the Windows subscription chain, the separate Lotus startup requirement,
+and [per-feature removal checks](../application-manager-startup.md#removal-checklist).
+The December 19 incident identifies a mode change. It cannot establish that
+IAM itself failed.
 
-| Consumer | What would break or remain uncertain | Exit criterion |
-| --- | --- | --- |
-| Application View Manager (6) | The [dependency trace](../native-snap-tree.md) identifies IAM, Classic Window Manager and immersive app notifications from slot 4. The first missing IAM query stopped subscription. A published collection alone is insufficient. | A Microsoft-owned session supplies working views. Verify two foreground changes, lookup by HWND, closure invalidation, minimize/restore and new windows after dock replacement. |
-| Snap (44), Window Management Events (10), Multitasking View (80) | 44 subscribes to 6 and 80. 10 needs the collection for dispatch. 80 needs views and switcher services for Assist. The [sited probe](../native-snap.md) completed 44 while 6 still failed. Losing the current graph risks edge preview, top bar, arrow placement, Assist and groups together. [Rectangle calculation](../native-snap-routing.md) can occur before a per-window lookup, which does not establish a standalone service. | Check actual final rectangles, a second candidate selected into the free space, focus, group restoration, portrait rows and mixed-DPI displays. Score Win+Z and hover separately. Win+Z is intentionally suppressed in the embedded host and hover remains unverified. |
-| Hosted apps and Settings | [desk18al](../windows-shell-components.md#window-events-and-hosted-apps-18-december) kept IAM but lost the usable UI when presentation was disabled. AutoPresent repairs frame/client relationships. Removing only IAM has no controlled result. Simply dropping the presenter can leave a splash or stale pixels. | Launch Home and a second deep link, minimize, restore, click navigation and close/reopen across dock restart. Require input and actual content changes. |
-| View lifecycle forwarding | [Notification area](../../windows/native/src/desktop/notification_area.rs) forwards selected shell events via the validated receiver on the owned shell to the controller STA. Progman can be a different HWND. Host readiness can succeed even if the route is unavailable. Removing forwarding risks stale focus and candidates. | Require delivery to the correct owner and observable window changes. The 28-event comparison and later frozen Settings case show why successful calls alone are weak evidence. |
-| Native Alt+Tab and panels | Native switching worked in the embedded guest with Lotus switching disabled. Dependency on the full view graph is plausible. Quick Settings worked there too. [Lotus routing](../../shell/app/src/desktop.rs) checks for a separate owned shell HWND, so wallpaper mode takes classic volume/network routes. This gate cannot isolate IAM. | Verify focus after Alt release, panel visibility and device action. Keep classic controls. Do not promise Task View, notification banners, emoji or clipboard history based on controller readiness. |
-| Snipping, delayed paste, materials, tray | [Earlier broker trial](../native-clipboard.md) delivered delayed images without IAM. Acrylic and tray callbacks have separate paths. Removing the whole controller also risks losing broker or monitor services. | Check selection, actual paste after delay, tray callback/menu and effective material independently. Monitor metadata alone cannot validate paste. |
-| Desktop, dock, search, startup | Shell32 displayed icons and wallpaper without the controller in the [desktop comparison](../windows-shell-components.md#desktop-view-and-wallpaper). The production child still couples readiness and stop to the controller. Lotus tracking, search dispatch and startup enumeration have their own owners. A hosted target may still fail. | Check desktop redraw, icon position, work areas, single startup delivery and usable launched windows. A successful activation return is insufficient. |
+Three differences matter when reading a v2 log at `dce6da4`.
+
+* [Permission selection](../../shell/app/src/supervisor/permission.rs#L182)
+  can choose DesktopOnly for ordinary daily use or deferred compatibility.
+  [Session::begin](../../shell/app/src/supervisor/session.rs#L61) can therefore
+  produce a Shell32 browser with no controller. Check the recorded mode.
+* On a [responsive dock poll](../../shell/app/src/supervisor/event_loop.rs#L138),
+  [confirm_native](../../shell/app/src/supervisor/session.rs#L262) can restore
+  a pending grant after the external check passes and, for a desktop child,
+  the original desktop is ready. Only a still-pending grant goes through
+  the check-and-stop decision in `finish`. A restored grant proves no Snap UI.
+* [desktop_changed](../../shell/app/src/supervisor/session.rs#L196) discards
+  the old check and declines pending renewal on replacement. Recovery starts
+  a fresh check without a renewal grant. Neither the old sign-out hypothesis
+  nor a new monitor count explains a missing view on its own.
 
 ## Reduce customizations by changing ownership
 
@@ -63,7 +78,7 @@ Distinguish the Windows service graph from the consequences of removing the enti
 * Keep Lotus search, dock rendering and optional switcher using its [window tracker](../../windows/native/src/applications/window_tracker/events.rs). Use ordinary top-level window observation and activation for Lotus UI. For a reserved dock evaluate the documented appbar contract with Explorer, including position changes and removal. Do not claim Explorer's tray classes or globally overwrite its work area. Tray callbacks, taskbar replacement and exclusive desktop appearance are product trade-offs. A companion path needs its own routing because standalone ownership checks will reject Explorer.
 * Delegate packaged launches to normal Windows activation and let Windows present the target. Keep the Lotus switcher opt-in with a single shortcut owner. Rely on Windows startup handling for existing registrations. Validate no duplicate starts and that Lotus itself launches once. Keep automatic recovery and explicit user choice separate from any future migration.
 
-**If Explorer-free operation is mandatory**, retain a clearly labeled reduced mode with wallpaper, dock, tracking, classic controls and independently verified services. A documented window-positioning feature could place ordinary eligible windows on explicit request. It would need its own work-area, DPI and minimum-size handling and would provide no native Assist, group integration or hosted-app guarantee. The public desktop folder view comparisons also showed extra namespace items. Decoupling the existing Shell32 child from controller readiness could preserve more desktop behavior but would still involve private shell integration.
+**If Explorer-free operation is mandatory**, retain a clearly labeled reduced mode with wallpaper, dock, tracking, classic controls and independently verified services. A documented window-positioning feature could place ordinary eligible windows on explicit request. It would need its own work-area, DPI and minimum-size handling and would provide no native Assist, group integration or hosted-app guarantee. The public desktop folder view comparisons also showed extra namespace items. V2 now has a browser-only path, which still uses private shell integration.
 
 **Eligible managed editions only.** The repository's [Shell Launcher v2 assessment](../application-manager-startup.md) records Enterprise, Education and IoT Enterprise eligibility and excludes this Pro case. A Microsoft-owned custom shell host is a candidate for evaluation with Lotus as the managed application. Its static initialization path does not establish Snap, Assist or Settings behavior. Do not infer support from file presence. No supported drop-in IAM substitute was identified in the local evidence. No additional Windows modifications are proposed.
 

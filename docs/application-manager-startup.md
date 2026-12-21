@@ -1,17 +1,35 @@
 # Application Manager in Lotus
 
-**Keep the existing workaround for recurring native sign-in on Windows 11 Pro.**
-At `769bc91` there is no demonstrated, supported way for Lotus to retain Windows
-edge Snap and Snap Assist in a standalone session without it. The narrowest
-future exit is a Windows-owned host that supplies working views and arrangement
-without Lotus starting the private controller. No such Pro configuration was
-identified under the standalone constraint. This is a source and documentation
-review on 19 December 2026. No new session was run.
+**Keep the workaround for recurring native Snap.** At Lotus v2 `dce6da4`
+(pre.10), the embedded host requires the band redirect to install. Windows
+Snap needs a working view service, which in turn requires Immersive Application
+Manager (IAM). No evidence shows that Snap itself requests the redirected band,
+or that every feature in the same process needs IAM.
+
+## Explorer and the 26H2 evidence
+
+On 21 December 2026 the local SHA-256s of Explorer, Taskbar and PC shell
+matched the [26300.10253 image and symbol record](research/native-dock-views.md#evidence-boundary-and-reproduction).
+[Explorer starts the immersive shell](research/native-dock-views.md#what-explorer-consumes)
+(`CTray` at 0x101460 → 0x85888). Taskbar.dll queries the view collection
+at 0x2262e. These are static paths, without a runtime component inventory.
+
+In [PC shell 26100.9278](research/native-dock-views.md#how-windows-builds-and-consults-views),
+Snap checks the collection query (0x6146c3–0x6146f9), Application View Manager
+checks the IAM query (0x338101–0x338138), and IAM references the collection
+(0x57572). These are subscription dependencies, not a startup order.
+The [older sited comparison](native-snap.md#full-guest-comparison-on-17-december)
+got Snap completion to S_OK while the view manager still failed with
+E_NOINTERFACE on IAM. The [band denial](#historical-direct-start-diagnosis-16-december)
+and the UI trials below concern older binaries. Neither the denial nor a
+successful unmodified IAM start was reproduced here on 26H2.
 
 ## What starts today
 
 1. [Session::begin](../shell/app/src/supervisor/session.rs) distinguishes recurring
-   native sign-in from wallpaper mode and the one-use trial. Normally the
+   native sign-in from browser-only, wallpaper and one-use trial modes. The
+   [ordinary daily claim](../shell/app/src/supervisor/permission.rs#L182) can
+   select a browser without immersive services. In recurring mode the
    [Shell32 desktop child](../windows/native/src/desktop/host/desktop_view.rs)
    starts the [controller](../windows/native/src/desktop/host/controller.rs)
    on a dedicated STA while the browser pumps messages. The
@@ -44,19 +62,23 @@ review on 19 December 2026. No new session was run.
 
 ## Removal checklist
 
-Slot numbers refer to the [Windows catalogue](windows-shell-components.md#reading-the-inventory).
-Slot 4 is Immersive Application Manager (IAM). Slot 6 is Application View
-Manager. Removing the adaptation while leaving IAM selected risks startup
-failure. Omitting IAM instead leaves consumers without its services.
+Numbers identify [historical catalogue slots](windows-shell-components.md#reading-the-historical-inventory).
+**Causal** means a checked dependency or a controlled difference at the named
+step. **Indirect** means a consumer relies on that path without an IAM-only UI
+comparison. **Independent** applies only to the operation named. **Untested**
+means the IAM requirement remains unresolved.
 
-| Capability | Dependency and evidence | Remaining uncertainty |
+| Operation | Dependency and strongest evidence | What to verify without the workaround |
 | --- | --- | --- |
-| Windows edge Snap and Assist | **Required on the known path.** [Snap 44 uses 6](native-snap-tree.md). In the limited probe, 6 failed its IAM lookup even when 44 completed initialization. Classic Window Manager and immersive notifications also come from 4. Window Management Events (10) uses views for dispatch and Multitasking View (80) uses them for Assist. | The first drag event can carry an HWND. That does not supply live candidates or the Assist scheduler. No independent end-to-end route was demonstrated. |
-| Settings and hosted app windows | **Conditional view consumer.** [AutoPresent](../vendor/nickel-uwu/src/auto_present.rs) queries the Windows view collection by app identity to uncloak an unambiguous hidden frame or client. The explicit IAM frame-pool probe in the host is diagnostic. [Disabling the presenter](windows-shell-components.md#window-events-and-hosted-apps-18-december) left a splash screen. | The presenter comparison did not isolate slot 4. A process start or successful URI launch cannot prove visible, interactive content or restore. |
-| Dock, Lotus switcher, search and startup dispatch | [Lotus ApplicationView](../shell/app/src/applications.rs) is a local model over [tracked windows](../windows/native/src/applications/window_tracker/enumeration.rs). These operations have no identified direct IAM requirement. | A launched app can still need presentation. The tracker cannot supply the Windows view contract. |
-| Volume and network | [Routing](../shell/app/src/desktop.rs) uses shell ownership. [Quick Settings opened](windows-shell-components.md#embedded-desktop-checks) with the full host. | The shell HWND says nothing about IAM availability. Panel dependence is unknown. Notification banners and input panels remain unproven. |
-| Desktop icons and native wallpaper | [Shell32 worked without the controller](windows-shell-components.md#desktop-view-and-wallpaper) in the guest when the browser received shell messages. | Preserve browser dispatch independently of controller ownership. |
-| Snipping, image paste, acrylic, Lotus wallpaper and tray callbacks | Earlier configurations supported these without IAM. [Delayed image delivery](native-clipboard.md) has its own broker. | Keep the broker and tray event path when comparing hosts. Clipboard history is a separate workflow. |
+| Embedded startup and Windows views | **Causal.** [Host startup](../vendor/nickel-uwu/src/host.rs#L388) aborts on redirect installation failure. View Manager (6) checks IAM (4) as above. These are separate failure points. | Confirm the intended owner starts without the redirect, subscribes and supplies populated views. |
+| Windows focus and lifecycle | **Indirect.** [Forwarding](../windows/native/src/desktop/host.rs#L233) feeds the [controller pump](../vendor/nickel-uwu/src/host.rs#L526). [GetViewInFocus](research/native-dock-views.md#snapshot-identity-liveness-and-focus) reads maintained state. A foreground HWND or successful post cannot prove it changed. | Alternate focus between two windows, resolve each by HWND, close and check invalidation. Repeat with new windows after dock restart. |
+| Edge, top layouts, arrows and Assist | **Indirect through 44 → 6 → 4.** [Window Management Events (10) and Multitasking View (80)](native-snap-tree.md#evidence-and-remaining-uncertainty) also use views. [Early rectangle calculation](native-snap-routing.md) cannot supply Assist candidates. | Commit side and top placements, select a second candidate, check focus and both bounds. Repeat arrow placement in portrait and across mixed DPI. |
+| Hosted Settings and packaged windows | **Indirect for view repair.** [IAM handles hosted view creation](research/native-dock-views.md#creation-removal-and-changes). [AutoPresent](../vendor/nickel-uwu/src/auto_present.rs#L620) conditionally [looks up a view by app ID](../vendor/nickel-uwu/src/auto_present.rs#L114). [desk18al](windows-shell-components.md#window-events-and-hosted-apps-18-december) isolated presenter loss with IAM present. It did not isolate IAM. | Open Home and Display, navigate, minimize, restore, close and reopen. Require changed content and input after a second launch. |
+| Monitor discovery and snipping | **Independent in the [six-service trial](windows-shell-components.md#what-ran-on-16-december)** for monitor metadata. [Selection and save were reported separately](windows-shell-components.md#historical-decision-for-windows-11-25h2-build-262008875). [URI dispatch](../windows/native/src/desktop/command.rs#L37) and [item sizes](../windows/native/src/desktop/host/native_trial.rs#L149) do not verify pixels. | Select and save on each display, inspect pixels, then test paste separately. |
+| Delayed image paste | **Independent of IAM, causal for broker 21 in the [paired fixture](native-clipboard.md#paired-sign-in-trials-on-261008875).** Post-exit delivery changed from 0/3 to 3/3. The embedded [extra publication flag](../vendor/nickel-uwu/src/host.rs#L282) is off. That says nothing about Windows selection. | Preserve broker delivery and paste a real snip after producer exit. Flush success is insufficient. |
+| Icons, wallpaper and acrylic | **Independent.** [Shell32 browser dispatch](windows-shell-components.md#desktop-view-and-wallpaper) worked without a controller. [BrowserOnly and wallpaper](../shell/app/src/supervisor/session.rs#L72) can run the material helper. | Check redraw, icon persistence, work area and effective material after restart. |
+| Lotus dock, switcher, tray, search and startup dispatch | **Independent at the Lotus boundary.** [Tracking and foreground](research/native-dock-views.md#what-lotus-actually-owns), [tray callbacks](../windows/native/src/desktop/notification_area.rs) and [startup dispatch](../shell/app/src/supervisor/session.rs#L166) have separate owners. Hosted targets still need presentation. | Verify focus, restore, menu callbacks and single startup delivery with usable windows. |
+| Native switching, volume/network panels, banners, emoji and clipboard history | **Untested for IAM necessity.** [Flyout routing](../windows/native/src/desktop/host.rs#L228) compares owned windows. [Full-host results](windows-shell-components.md#embedded-desktop-checks) vary by feature. Win+V is separate from image transfer. | Score visible UI and completed action separately for each. Do not infer parity from readiness. |
 
 ## What the embedded host adds
 
@@ -107,7 +129,7 @@ The SDK's `sherrors.h` calls `0x80270233` `IMSC_E_SHELL_COMPONENT_STARTUP_FAILUR
   covers participation by an application window, including maximize-button hit
   testing. It provides no session host for edge gestures or Assist. An Explorer
   session falls outside the standalone requirement.
-- **A separate Microsoft host worth evaluating on an eligible edition** is [Shell Launcher v2](https://learn.microsoft.com/en-us/windows/configuration/shell-launcher/). Microsoft lists Enterprise, Education and IoT Enterprise families. Pro is excluded. In the installed `CustomShellHost.exe`, `ShellObject::RunShellToCompletion` (`0x16704`) has a path that creates desktop and taskman windows, calls `CreateImmersiveShell` (`0x14f48`), starts the resulting controller (`0x16b4a`) and conditionally creates a tray window. The [built-in table](windows-shell-components.md#evidence-and-refresh-procedure) gives slots 4, 6, 44 and 80 zero scenario exclusion masks and no per-entry predicates. Configuration and profile filtering can still change the set. This is evidence for a Microsoft-owned initialization path, **no proof of Snap UI in that mode**. Lotus would need to run as the managed application and avoid taking over the host's desktop, controller or input. File presence alone does not establish support.
+- **A separate Microsoft host worth evaluating on an eligible edition** is [Shell Launcher v2](https://learn.microsoft.com/en-us/windows/configuration/shell-launcher/). Microsoft lists Enterprise, Education and IoT Enterprise families. Pro is excluded. In the December 16 `CustomShellHost.exe`, `ShellObject::RunShellToCompletion` (`0x16704`) has a path that creates desktop and taskman windows, calls `CreateImmersiveShell` (`0x14f48`), starts the resulting controller (`0x16b4a`) and conditionally creates a tray window. The [built-in table](windows-shell-components.md#evidence-and-refresh-procedure) gives slots 4, 6, 44 and 80 zero scenario exclusion masks and no per-entry predicates. Configuration and profile filtering can still change the set. This is evidence for a Microsoft-owned initialization path, **no proof of Snap UI in that mode**. Lotus would need to run as the managed application and avoid taking over the host's desktop, controller or input. File presence alone does not establish support.
 
 ## When to revisit removal
 
@@ -117,16 +139,21 @@ separate capabilities requiring evidence before adding new view dependencies.
 Do not infer their availability from controller readiness or add a second
 arrangement or switching implementation.
 
-If an eligible Microsoft host becomes a deployment option, first establish
-that it alone supplies the session services. With Lotus acting as the managed
-app, require an ordinary resizable window to arrange on a side drag, a top
-layout to commit, and Assist to offer and place a second window. Verify focus,
-both bounds and continued operation after dock replacement. Check Settings
-launch, input, minimize, restore and reopen, then desktop, tray, clipboard and
-flyouts. Keep Lotus switching and the [Win+Z reservation](native-snap.md)
-as explicit product considerations. Hover and group restore are separate
-claims. Until the required workflows pass without the adaptation, retain
-the build checks and existing behavior.
+Review two changes separately. To remove just the redirect, require matching
+image evidence and a clean standalone start with IAM still selected, without
+any band substitution. Account for other callers of the same import. To remove
+IAM from Lotus, first identify who supplies views, event delivery and Assist.
+Changing the trial list or disabling AutoPresent proves neither case. Keep
+monitor and broker services in the comparison so their loss is attributable.
+
+If an eligible Microsoft host becomes a deployment option, establish that
+it alone supplies the session services. For either change, compare the matrix
+against the existing host on the target build. Record binaries, component
+selection, redirect status and visible outcomes. Require working native Snap
+and Assist, no loss of existing workflows, clean shutdown and a second native
+sign-in with the same ownership model. Score [Win+Z](native-snap.md), hover,
+group restore and previously unverified panels separately. Keep the current
+build checks and behavior until those removal criteria are met.
 
 ## Verification and limits
 
