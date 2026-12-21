@@ -11,18 +11,18 @@ use lotus_core::application::is_reliable_registered_id;
 use lotus_ui::theme::InterfaceFont;
 use windows::Management::Policies::NamedPolicy;
 use windows::System::{Launcher, User};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{LPARAM, S_OK, WPARAM};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
 use windows::Win32::Storage::Packaging::Appx::VerifyApplicationUserModelId;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IDataObject};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::{
-    ADLT_RECENT, ApplicationActivationManager, ApplicationDocumentLists,
-    IApplicationActivationManager, IApplicationDocumentLists, IEnumObjects, IShellItem,
-    IShellItemArray, IShellLinkW, SHCreateItemFromParsingName,
-    SHCreateShellItemArrayFromShellItem, SIGDN_FILESYSPATH,
+    ADLT_RECENT, ASSOC_FILTER_NONE, ApplicationDocumentLists, BHID_DataObject,
+    IApplicationDocumentLists, IAssocHandler, IEnumObjects, IObjectWithAppUserModelID,
+    IShellItem, IShellItemArray, IShellLinkW, SHAssocEnumHandlers,
+    SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_NULL};
 use windows::core::{HRESULT, HSTRING, IUnknown, Interface, h};
@@ -33,6 +33,7 @@ use crate::graphics::context_menu_surface::recent_labels;
 
 const LIMIT: u32 = 8;
 const MAX_ROWS: usize = 4;
+const MAX_HANDLERS: usize = 64;
 
 const EXTENSIONS: &[&str] = &[
     "txt", "md", "pdf", "docx", "xlsx", "pptx", "png", "jpg", "jpeg",
@@ -173,7 +174,7 @@ impl RecentDocuments {
         let supported: Vec<_> = EXTENSIONS
             .iter()
             .copied()
-            .filter(|ext| current() && handles(app_id, ext))
+            .filter(|ext| current() && handler_for(app_id, ext).is_some())
             .collect();
         if supported.is_empty() || !current() || !history_enabled() {
             return None;
@@ -232,10 +233,11 @@ impl RecentDocuments {
     // One literal shell item and the verified AUMID. No association fallback.
     fn open(self, index: usize) -> Option<()> {
         let path = self.paths.get(index)?;
-        if !history_enabled()
-            || !handles(&self.app_id, &extension(path)?)
-            || !local_file(path)
-        {
+        if !history_enabled() || !local_file(path) {
+            return None;
+        }
+        let handler = handler_for(&self.app_id, &extension(path)?)?;
+        if !history_enabled() || !local_file(path) {
             return None;
         }
         let item: IShellItem =
@@ -247,32 +249,64 @@ impl RecentDocuments {
         }
         let array: IShellItemArray =
             unsafe { SHCreateShellItemArrayFromShellItem(&item) }.ok()?;
-        let manager: IApplicationActivationManager = unsafe {
-            CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_INPROC_SERVER)
-        }
-        .ok()?;
-        if !history_enabled() || !local_file(path) {
+        let data: IDataObject =
+            unsafe { array.BindToHandler(None, &BHID_DataObject) }.ok()?;
+        let invoker = unsafe { handler.CreateInvoker(&data) }.ok()?;
+        // The generated Result<()> projection also accepts S_FALSE, which
+        // explicitly means this handler does not support the selection.
+        let support = unsafe { (invoker.vtable().SupportsSelection)(invoker.as_raw()) };
+        if support != S_OK || !history_enabled() || !local_file(path) {
             return None;
         }
-        unsafe {
-            manager.ActivateForFile(&HSTRING::from(&self.app_id), &array, h!("open"))
-        }
-        .ok()?;
-        Some(())
+        unsafe { invoker.Invoke() }.ok()
     }
 }
 
-fn handles(app_id: &str, extension: &str) -> bool {
-    let Ok(handlers) =
-        Launcher::FindFileHandlersAsync(&HSTRING::from(format!(".{extension}")))
-            .and_then(|op| op.join())
-    else {
-        return false;
-    };
+// WinRT discovery alone does not prove ActivateForFile support (guest Paint
+// returned E_APPLICATION_NOT_REGISTERED). Resolve the actual Open With object
+// afresh at selection and bind the selection to that same object only.
+fn handler_for(app_id: &str, extension: &str) -> Option<IAssocHandler> {
+    let suffix = HSTRING::from(format!(".{extension}"));
+    let apps = Launcher::FindFileHandlersAsync(&suffix).ok()?.join().ok()?;
     let expected = HSTRING::from(app_id);
-    handlers
+    if !apps
         .into_iter()
         .any(|app| app.AppUserModelId().is_ok_and(|id| id == expected))
+    {
+        return None;
+    }
+    let handlers = unsafe { SHAssocEnumHandlers(&suffix, ASSOC_FILTER_NONE) }.ok()?;
+    let mut found = None;
+    // Require EOF to prove uniqueness. Never guess from the executable, UI
+    // name, ProgID or the order in which Windows presents handlers.
+    for _ in 0..=MAX_HANDLERS {
+        let mut slot = [None];
+        let mut fetched = 0;
+        unsafe { handlers.Next(&mut slot, Some(&raw mut fetched)) }.ok()?;
+        let [handler] = slot;
+        let handler = match (fetched, handler) {
+            (0, None) => return found,
+            (1, Some(handler)) => handler,
+            _ => return None,
+        };
+        if handler_id(&handler).as_deref() != Some(app_id) {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(handler);
+    }
+    None
+}
+
+fn handler_id(handler: &IAssocHandler) -> Option<String> {
+    let identity: IObjectWithAppUserModelID = handler.cast().ok()?;
+    let value = unsafe { identity.GetAppID() }.ok()?;
+    if value.is_null() {
+        return None;
+    }
+    unsafe { take_task_string(value) }.ok()
 }
 
 fn extension(path: &Path) -> Option<String> {
