@@ -92,6 +92,16 @@ fn run() -> Result<()> {
             if !host::selected_by_policy(&launcher) {
                 return Err("No matching desktop choice".into());
             }
+            if executable == launcher && lotus_windows::update::failed_startup(&launcher) {
+                match recover_update(&launcher) {
+                    Ok(true) => record_message(
+                        "update.rollback",
+                        "Selected the last healthy release",
+                    ),
+                    Ok(false) => {}
+                    Err(error) => record_message("update.rollback", &error.to_string()),
+                }
+            }
             match lotus_windows::update::boot_payload(&launcher) {
                 Ok(Some(payload)) if executable == launcher => {
                     return supervise(&payload);
@@ -105,6 +115,25 @@ fn run() -> Result<()> {
         _ => return Err("No matching per-user custom shell policy".into()),
     };
     start(&executable, rehearsal)
+}
+
+// Never hold these across child dispatch. The child acquires its own leases
+// and independently verifies the receipt, policy and sign-in permission.
+fn recover_update(launcher: &Path) -> Result<bool> {
+    let Some(_supervisor) = SingleInstance::acquire_supervisor()? else {
+        return Ok(false);
+    };
+    let Some(_maintenance) = SingleInstance::acquire_shell_lease()? else {
+        return Ok(false);
+    };
+    let Some(_dock) = SingleInstance::acquire(
+        lotus_windows::system::startup::StartupMode::StandaloneShell,
+    )?
+    else {
+        return Ok(false);
+    };
+    let _profile = permission::claim_profile()?;
+    permission::recover_update(launcher)
 }
 
 fn start(executable: &Path, rehearsal: bool) -> Result<()> {
@@ -154,10 +183,16 @@ fn start(executable: &Path, rehearsal: bool) -> Result<()> {
         let identity = lotus_windows::update::installed_root(executable)
             .map(|root| root.join("lotus-shell.exe"));
         let claim = permission::claim_profile().and_then(|lease| {
-            Ok((
-                permission::begin(identity.as_deref().unwrap_or(executable))?,
-                Some(lease),
-            ))
+            let launcher = identity.as_deref().unwrap_or(executable);
+            // Another session may have promoted a release between dispatch
+            // and acquiring the cross-session profile lease.
+            let selected = lotus_windows::update::boot_payload(launcher)?;
+            if selected.as_deref().unwrap_or(launcher) != executable
+                || !host::selected_by_policy(launcher)
+            {
+                return Ok((None, Some(lease)));
+            }
+            Ok((permission::begin(launcher)?, Some(lease)))
         });
         match claim {
             Ok((Some(mode), lease)) => (mode, lease),

@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use delivery::rollback;
+pub use delivery::rollback::{StartupAttempt, failed_startup, recover_startup};
 pub use delivery::{
     boot_payload, dock_payload, installed_root, installed_version, pending_sign_in,
     settings_payload, stage_installed_update, start_install,
@@ -137,6 +139,12 @@ pub fn reject_automatic_update() -> Result<(), UpdateInstallError> {
 pub fn prepare_post_install_health()
 -> Result<Option<PostInstallHealthCheck>, UpdateInstallError> {
     let _journal_guard = lock_update_journal()?;
+    // A live dock-only restart cannot attest to the staged shell. Leave its
+    // marker for the first complete sign-in, even for a compatible live pair.
+    if std::env::var("LOTUS_SUPERVISOR_VERSION").as_deref() != Ok(env!("CARGO_PKG_VERSION"))
+    {
+        return Ok(None);
+    }
     let expected_version = env!("CARGO_PKG_VERSION").to_owned();
     let pending_marker =
         readiness::verify_marker(&post_install_health_marker()?, &expected_version)
@@ -164,10 +172,11 @@ pub fn prepare_post_install_health()
     }
 
     Ok(
-        (pending_marker || attempt_id.is_some()).then_some(PostInstallHealthCheck {
-            attempt_id,
-            expected_version,
-        }),
+        (pending_marker || attempt_id.is_some() || rollback::checking()?.is_some())
+            .then_some(PostInstallHealthCheck {
+                attempt_id,
+                expected_version,
+            }),
     )
 }
 
@@ -209,7 +218,11 @@ fn commit_post_install_runtime_readiness(
         &marker,
         &health.expected_version,
         readiness_error,
-        || record_runtime_ready(health),
+        || {
+            let recorded = record_runtime_ready(health)?;
+            rollback::confirm()?;
+            Ok(recorded)
+        },
     )?;
     if recorded {
         clear_journal()?;

@@ -1,6 +1,7 @@
 //! Setup stages a complete version beside the live binaries. Only an atomic
 //! receipt selects it. The policy and permission files always name the fixed
 //! launcher, never a version directory.
+pub(crate) mod rollback;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,6 +21,8 @@ const DOCK: &str = "lotus.exe";
 
 #[derive(Deserialize, Serialize)]
 struct Selection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
     version: String,
     restart_dock: bool,
     previous_dock: Option<String>,
@@ -137,6 +140,7 @@ impl Selection {
         )
         .then(|| env!("CARGO_PKG_VERSION").to_owned());
         Self {
+            generation: None,
             version,
             restart_dock,
             previous_dock,
@@ -205,7 +209,7 @@ pub fn start_install(update: &StagedUpdate) -> Result<(), Error> {
     }
     publish(
         &root,
-        &Selection::for_update(
+        Selection::for_update(
             update.version.clone(),
             update.timing,
             (!paths_equal(&exe, &root.join(DOCK)))
@@ -236,7 +240,8 @@ pub fn stage_installed_update() -> Result<(), Error> {
     }
     publish(
         &root,
-        &Selection {
+        Selection {
+            generation: None,
             version: version.to_owned(),
             restart_dock: false,
             previous_dock: previous.map(|s| s.version),
@@ -246,7 +251,7 @@ pub fn stage_installed_update() -> Result<(), Error> {
     )
 }
 
-fn publish(root: &Path, next: &Selection) -> Result<(), Error> {
+fn publish(root: &Path, next: Selection) -> Result<(), Error> {
     let dir = payload(root, &next.version)?;
     if std::fs::read(dir.join(super::POST_INSTALL_HEALTH_MARKER_NAME))
         .ok()
@@ -255,6 +260,10 @@ fn publish(root: &Path, next: &Selection) -> Result<(), Error> {
     {
         return Err(Error::InvalidSource);
     }
+    rollback::publish(root, next)
+}
+
+fn write_selection(root: &Path, next: &Selection) -> Result<(), Error> {
     JsonFile::new(&root.join(RECEIPT))
         .write(next, JsonFormat::Compact, WriteMode::Replace)
         .map_err(|e| Error::Delivery(e.to_string()))

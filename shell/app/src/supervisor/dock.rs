@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use lotus_windows::desktop::{dock_blocked, host};
 use lotus_windows::diagnostics::child::{Report, Role, Stage};
 use lotus_windows::diagnostics::record_error;
+use lotus_windows::update::StartupAttempt;
 
 use super::Result;
 
@@ -47,6 +48,8 @@ impl Dock {
         executable: &Path,
         settings: bool,
         rehearsal: bool,
+        attempt: &mut Option<StartupAttempt>,
+        initial: bool,
     ) -> Result<Self> {
         if dock_blocked() || host::ending_session() {
             return Err("A desktop appeared or sign-out began during startup".into());
@@ -56,6 +59,17 @@ impl Dock {
         } else {
             lotus_windows::update::dock_payload(executable)?
         };
+        if initial && !rehearsal {
+            match StartupAttempt::begin(&payload) {
+                Ok(startup) => *attempt = startup,
+                Err(error) => record_error("update.rollback_begin", &error),
+            }
+        } else if attempt
+            .as_ref()
+            .is_some_and(|a| !a.replacement_matches(&payload))
+        {
+            *attempt = None;
+        }
         let mut command = Command::new(&payload);
         command.arg("--standalone-shell");
         host::attach(&mut command, rehearsal);

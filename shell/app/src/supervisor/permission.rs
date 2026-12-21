@@ -86,6 +86,15 @@ impl Markers {
             .is_ok_and(|value| Path::new(&value) == executable)
     }
 
+    fn fresh_once(&self, executable: &Path) -> bool {
+        self.matches(ONCE, executable)
+            && fs::metadata(self.root.join(ONCE))
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age < Duration::from_secs(3600))
+    }
+
     fn remove(&self, names: &[&str]) -> io::Result<()> {
         // A damaged marker must not prevent cancellation of the others.
         let mut result = Ok(());
@@ -241,6 +250,21 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    // A cancellation or replacement during the retry budget invalidates
+    // the attempt. Serialize this decision with --cancel and fresh grants.
+    pub(super) fn failed_startup(
+        &self,
+        attempt: lotus_windows::update::StartupAttempt,
+    ) -> Result<()> {
+        let markers = Markers::open()?;
+        if markers.matches(STARTING, &self.executable)
+            && host::selected_by_policy(&self.executable)
+        {
+            attempt.exhausted()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn decline(self, reason: &'static str) {
         if self.armed == NATIVE
             && let Ok(markers) = Markers::open()
@@ -397,6 +421,26 @@ pub(super) fn discard_one_use() -> Result<()> {
     Ok(Markers::open()?.remove(&[ONCE, TRIAL])?)
 }
 
+// Read-only eligibility check under the same marker transaction as recovery.
+// The dispatched supervisor still has to claim and verify every grant itself.
+pub(super) fn recover_update(launcher: &Path) -> Result<bool> {
+    let markers = Markers::open()?;
+    Ok(lotus_windows::update::recover_startup(launcher, || {
+        if host::running()
+            || host::ending_session()
+            || lotus_windows::desktop::shell_present()
+            || !host::selected_by_policy(launcher)
+        {
+            return false;
+        }
+        match markers.root.join(FULL).try_exists() {
+            Ok(true) => markers.require_full(launcher).is_ok(),
+            Ok(false) => markers.matches(DAILY, launcher) || markers.fresh_once(launcher),
+            Err(_) => false,
+        }
+    })?)
+}
+
 pub(super) fn begin(executable: &Path) -> Result<Option<Mode>> {
     let markers = Markers::open()?;
     if markers.root.join(FULL).try_exists()? {
@@ -414,12 +458,7 @@ pub(super) fn begin(executable: &Path) -> Result<Option<Mode>> {
 
     // Leftovers from an interrupted attempt are never grants. Only a new
     // supervisor can retire them. A one-use launch also requires a fresh request.
-    let once = markers.matches(ONCE, executable)
-        && fs::metadata(markers.root.join(ONCE))
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|time| time.elapsed().ok())
-            .is_some_and(|age| age < Duration::from_secs(3600));
+    let once = markers.fresh_once(executable);
     markers.remove(&[ONCE, STARTING, TRIAL, RUNNING])?;
     Ok(once.then_some(Mode::Once))
 }

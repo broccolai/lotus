@@ -134,6 +134,21 @@ impl Session {
         }
     }
 
+    pub(super) fn failed_startup(
+        &self,
+        attempt: lotus_windows::update::StartupAttempt,
+    ) -> Result<()> {
+        if let Some(startup) = &self.startup {
+            if let Some(daily) = &startup.daily {
+                daily.failed_startup(attempt)?;
+            } else {
+                // One-use permission was already consumed at launch.
+                attempt.exhausted()?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn first_frame(&mut self, pid: u32) -> Result<()> {
         let Some(startup) = self.startup.take() else {
             return Ok(());

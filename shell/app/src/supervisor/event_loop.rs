@@ -22,7 +22,8 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
     // On errors, drop the dock and session before the desktop host.
     let (mut background, mut session) = Session::begin(mode)?;
     let rehearsal = session.is_none();
-    let mut dock = Dock::start(executable, false, rehearsal)?;
+    let mut attempt = None;
+    let mut dock = Dock::start(executable, false, rehearsal, &mut attempt, true)?;
     let mut failures = 0;
     let end = loop {
         let action = background.next_action()?;
@@ -33,9 +34,13 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
             Action::SignOut => break End::SignOut,
             Action::Files => launch(SystemCommand::HomeFolder),
             Action::TaskManager => launch(SystemCommand::TaskManager),
-            Action::Restart => dock.stop(Next::Restart { settings: false }),
+            Action::Restart => {
+                attempt = None;
+                dock.stop(Next::Restart { settings: false });
+            }
             Action::RestartSettings(pid) => {
                 if pid == dock.id() {
+                    attempt = None;
                     dock.stop(Next::Restart { settings: true });
                 }
             }
@@ -43,6 +48,7 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
                 if let Some(session) = &mut session
                     && dock.first_frame(pid)
                 {
+                    attempt = None;
                     session.first_frame(pid)?;
                 }
             }
@@ -60,11 +66,23 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
             }
             Action::Return => dock.stop(Next::Quit),
             Action::Tick => {
-                match tick(&mut dock, session.as_mut(), &mut failures, &mut background)? {
+                match tick(
+                    &mut dock,
+                    session.as_mut(),
+                    &mut failures,
+                    &mut background,
+                    &mut attempt,
+                )? {
                     None => {}
                     Some(Next::Quit) => break End::Return,
                     Some(Next::Restart { settings }) => {
-                        dock = Dock::start(executable, settings, rehearsal)?;
+                        dock = Dock::start(
+                            executable,
+                            settings,
+                            rehearsal,
+                            &mut attempt,
+                            false,
+                        )?;
                     }
                 }
             }
@@ -86,6 +104,7 @@ fn tick(
     mut session: Option<&mut Session>,
     failures: &mut u8,
     desktop: &mut DesktopHost,
+    attempt: &mut Option<lotus_windows::update::StartupAttempt>,
 ) -> Result<Option<Next>> {
     for completion in take_launch_completions() {
         if let Err(error) = completion.result {
@@ -131,6 +150,11 @@ fn tick(
             let retry = *failures <= 2;
             dock.failure(*failures, retry);
             if !retry {
+                if let (Some(session), Some(startup)) = (session, attempt.take())
+                    && let Err(error) = session.failed_startup(startup)
+                {
+                    record_message("update.rollback_failure", &error.to_string());
+                }
                 return Err("Stopped after three consecutive dock failures".into());
             }
             record_message("shell.recovery", "Retrying dock after failure");
@@ -138,6 +162,7 @@ fn tick(
         }
         Poll::Waiting => Ok(None),
         Poll::Responsive { stable } => {
+            *attempt = None;
             if let Some(session) = session {
                 session.first_frame(dock.id())?;
                 session.confirm_native(desktop);
