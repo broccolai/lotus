@@ -23,7 +23,7 @@ debug = 1
 incremental = false
 
 [workspace.package]
-version = "2.0.0-pre.11"
+version = "2.0.0-pre.12"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
