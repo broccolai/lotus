@@ -9,7 +9,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, HICON, InSendMessage, PostMessageW, WM_NULL, WM_USER,
 };
 
-use crate::applications::window_tracker::with_live_tracked_window;
+use crate::applications::window_tracker::{
+    request_button_sync, request_refresh, taskbar_suppressed, with_live_tracked_window,
+};
 use crate::assets::native_icon::raster::rasterize_icon;
 
 const VALUE: u32 = WM_USER + 64;
@@ -24,7 +26,35 @@ fn shows_task_progress(executable: &std::path::Path) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("Spotify.exe"))
 }
 
+// USER handles can be sign-extended by a 32-bit sender.
+fn window_address(address: usize) -> Option<u64> {
+    u32::try_from(address)
+        .or_else(|_| i32::try_from(address.cast_signed()).map(i32::cast_unsigned))
+        .ok()
+        .map(u64::from)
+}
+
+// Shell create/destroy codes also carry AddTab/DeleteTab. Never retire an HWND
+// here. Only a verified marker on a current button requires a presentation pass.
+pub(super) fn membership(
+    receiver: Option<&super::Receiver>,
+    tray: HWND,
+    w: WPARAM,
+    l: LPARAM,
+) {
+    if w.0 == 2
+        && let Some(mut tasks) =
+            receiver.and_then(|state| state.tasks.try_borrow_mut().ok())
+        && tasks.observe_delete(tray, l)
+    {
+        request_button_sync();
+    } else {
+        request_refresh();
+    }
+}
+
 struct Button {
+    announced: bool,
     activity: Activity,
     show_progress: bool,
 }
@@ -33,44 +63,90 @@ struct Button {
 pub(super) struct Buttons {
     windows: HashMap<TrackedWindowKey, Button>,
     sequence: u64,
+    needs_sync: bool,
     dirty: bool,
     hide_badges: bool,
     quiet: bool,
 }
 
 impl Buttons {
+    pub(super) const fn needs_sync(&self) -> bool {
+        self.needs_sync
+    }
+
+    // DeleteTab sends synchronously while the marker is set. Capture only an
+    // existing button's verified removal, even if AddTab beats enumeration.
+    fn observe_delete(&mut self, tray: HWND, target: LPARAM) -> bool {
+        let Some(id) = window_address(target.0.cast_unsigned()) else {
+            return false;
+        };
+        let Some(&key) = self.windows.keys().find(|key| key.id.get() == id) else {
+            return false;
+        };
+        if with_live_tracked_window(key, taskbar_suppressed) != Some(true) {
+            return false;
+        }
+        if self
+            .windows
+            .remove(&key)
+            .is_some_and(|button| button.activity != Activity::EMPTY)
+        {
+            self.changed(tray);
+        }
+        self.needs_sync = true;
+        true
+    }
+
     pub(super) fn sync<'a>(
         &mut self,
         tray: HWND,
         button_created: u32,
         windows: impl Iterator<Item = &'a WindowInfo>,
     ) {
+        self.needs_sync = false;
         let mut old = std::mem::take(&mut self.windows);
         for window in windows {
             let key = window.key();
             if self.windows.contains_key(&key) {
                 continue;
             }
-            if let Some(mut button) = old.remove(&key) {
-                button.show_progress = shows_task_progress(&window.executable_path);
-                if !button.show_progress && button.activity.progress.take().is_some() {
-                    self.changed(tray);
-                }
-                self.windows.insert(key, button);
-            } else if with_live_tracked_window(key, |window| {
-                // Never block the dock on an application's message pump.
-                unsafe { PostMessageW(Some(window), button_created, WPARAM(0), LPARAM(0)) }
-                    .is_ok()
-            }) == Some(true)
-            {
-                self.windows.insert(
-                    key,
-                    Button {
-                        activity: Activity::EMPTY,
-                        show_progress: shows_task_progress(&window.executable_path),
-                    },
-                );
+            let previous = old.remove(&key);
+            let first_attempt = previous.is_none();
+            let mut button = previous.unwrap_or(Button {
+                announced: false,
+                activity: Activity::EMPTY,
+                show_progress: true,
+            });
+            button.show_progress = shows_task_progress(&window.executable_path);
+            if !button.show_progress && button.activity.progress.take().is_some() {
+                self.changed(tray);
             }
+            let admitted = with_live_tracked_window(key, |hwnd| {
+                if taskbar_suppressed(hwnd) {
+                    // The marker overtook projection. Reconcile even if it clears
+                    // again before the worker publishes the suppressed snapshot.
+                    self.needs_sync = true;
+                    return false;
+                }
+                if !button.announced {
+                    button.announced = unsafe {
+                        PostMessageW(Some(hwnd), button_created, WPARAM(0), LPARAM(0))
+                    }
+                    .is_ok();
+                }
+                true
+            });
+            if admitted == Some(true) {
+                // Retry a failed post once without waiting for layout changes.
+                // Persistent failures (e.g. UIPI) must not drive a refresh loop.
+                self.needs_sync |= !button.announced && first_attempt;
+                self.windows.insert(key, button);
+            } else if button.activity != Activity::EMPTY {
+                self.changed(tray);
+            }
+        }
+        if self.needs_sync {
+            request_button_sync();
         }
         if old.values().any(|item| item.activity != Activity::EMPTY) {
             self.changed(tray);
@@ -125,16 +201,11 @@ impl Buttons {
             _ if attention.is_some() => l.0.cast_unsigned(),
             _ => return,
         };
-        // USER handles can be sign-extended by a 32-bit sender.
-        let Ok(id) = u32::try_from(address)
-            .or_else(|_| i32::try_from(address.cast_signed()).map(i32::cast_unsigned))
-        else {
+        let Some(id) = window_address(address) else {
             return;
         };
-        let Some((&key, button)) = self
-            .windows
-            .iter_mut()
-            .find(|(key, _)| key.id.get() == u64::from(id))
+        let Some((&key, button)) =
+            self.windows.iter_mut().find(|(key, _)| key.id.get() == id)
         else {
             return;
         };
@@ -142,7 +213,10 @@ impl Buttons {
             return;
         }
         let current = &mut button.activity;
-        let Some(hwnd) = with_live_tracked_window(key, |hwnd| hwnd) else {
+        let Some(hwnd) = with_live_tracked_window(key, |hwnd| {
+            (!taskbar_suppressed(hwnd)).then_some(hwnd)
+        })
+        .flatten() else {
             return;
         };
         let mut next = current.clone();
@@ -200,7 +274,10 @@ impl Buttons {
                     attention == Some(true) && unsafe { GetForegroundWindow() } != hwnd;
             }
         }
-        if next != *current {
+        // Icon conversion can outlive the original window or button.
+        if next != *current
+            && with_live_tracked_window(key, taskbar_suppressed) == Some(false)
+        {
             *current = next;
             self.changed(tray);
         }

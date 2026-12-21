@@ -17,6 +17,7 @@ use crate::desktop::host::Supervisor;
 
 #[derive(Default)]
 pub(super) struct Registration {
+    retried: Cell<bool>,
     announced: Cell<bool>,
     published: OnceCell<Published>,
 }
@@ -39,8 +40,13 @@ impl Registration {
         let button_created = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
         let published = button_created != 0
             && unsafe { SetPropW(tray, w!("TaskbandHWND"), Some(HANDLE(tray.0))) }.is_ok();
+        // Give transient registration failures one coalesced retry before
+        // announcing. A persistent taskband failure must not strand tray icons.
+        if !published && !self.retried.replace(true) {
+            crate::applications::window_tracker::request_button_sync();
+            return None;
+        }
         if !self.announced.replace(true) {
-            // Icons still work if publishing taskbar progress needs a retry.
             broadcast();
         }
         if !published {

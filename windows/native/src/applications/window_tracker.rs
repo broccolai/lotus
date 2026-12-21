@@ -17,13 +17,12 @@ use lotus_core::window::{TrackedWindowKey, WindowId, WindowInfo};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, GetWindowThreadProcessId, IsWindow, KillTimer, MSG,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, TranslateMessage, WM_QUIT,
-    WM_TIMER,
+    DispatchMessageW, GetMessageW, GetWindowThreadProcessId, KillTimer, MSG, PM_NOREMOVE,
+    PeekMessageW, PostThreadMessageW, SetTimer, TranslateMessage, WM_QUIT, WM_TIMER,
 };
 use windows::core::Error;
 
-pub(crate) use self::enumeration::process_image_path;
+pub(crate) use self::enumeration::{process_image_path, taskbar_suppressed};
 pub use self::foreground::{FullscreenDisplay, MaximizedDisplays};
 use crate::NativeError;
 use crate::applications::identity::window_application_identity_in_apartment;
@@ -145,6 +144,15 @@ impl TrackedWindowRegistry {
     }
 }
 
+// A delete/add pair can leave the next snapshot unchanged. Request a presentation
+// pass after reconciliation without inventing a window or foreground event.
+static BUTTON_SYNC_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_button_sync() {
+    BUTTON_SYNC_PENDING.store(true, AtomicOrdering::Release);
+    request_refresh();
+}
+
 pub(crate) fn is_live_tracked_window(key: TrackedWindowKey) -> bool {
     with_live_tracked_window(key, |_| ()).is_some()
 }
@@ -159,27 +167,19 @@ pub(crate) fn with_live_tracked_window<T>(
     if address == 0 {
         return None;
     }
-    if !is_current_tracked_window(key) {
-        return None;
-    }
+    let thread = tracked_window_thread(key)?;
     let hwnd = HWND(std::ptr::with_exposed_provenance_mut::<c_void>(address));
-    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-        return None;
-    }
-    let mut process_id = 0;
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut process_id)) };
-    if process_id != key.process_id {
+    let matches_owner = || {
+        let mut process_id = 0;
+        let owner = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut process_id)) };
+        owner != 0 && owner == thread && process_id == key.process_id
+    };
+    if !matches_owner() {
         return None;
     }
 
     let result = operation(hwnd);
-    let still_current = is_current_tracked_window(key);
-    let still_matches = unsafe { IsWindow(Some(hwnd)) }.as_bool() && {
-        let mut process_id = 0;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut process_id)) };
-        process_id == key.process_id
-    };
-    (still_current && still_matches).then_some(result)
+    (matches_owner() && is_current_tracked_window(key)).then_some(result)
 }
 
 const fn event_precedes(event_time: u32, observed_at: u32) -> bool {
@@ -343,9 +343,9 @@ impl WindowTracker {
     pub fn drain_published_snapshot(
         &mut self,
     ) -> Result<Option<WindowTrackerEvent>, NativeError> {
-        let snapshot = if self.shared.running.load(AtomicOrdering::Acquire)
-            && self.worker_is_running()
-        {
+        let running =
+            self.shared.running.load(AtomicOrdering::Acquire) && self.worker_is_running();
+        let snapshot = if running {
             if !self
                 .shared
                 .snapshot_pending
@@ -378,7 +378,8 @@ impl WindowTracker {
             &mut self.foreground_revision,
             snapshot,
         );
-        if event.is_some() {
+        // A pending live publication may request only taskbar synchronization.
+        if running || event.is_some() {
             self.presentation_revision = self.presentation_revision.wrapping_add(1);
         }
 
@@ -592,17 +593,20 @@ impl WorkerState {
 
         self.failures = 0;
         self.reschedule_reconcile();
-        self.update_snapshot(windows);
+        self.update_snapshot(
+            windows,
+            BUTTON_SYNC_PENDING.swap(false, AtomicOrdering::AcqRel),
+        );
     }
 
-    fn update_snapshot(&mut self, windows: Vec<WindowInfo>) {
+    fn update_snapshot(&mut self, windows: Vec<WindowInfo>, sync_buttons: bool) {
         let foreground_window = foreground::observe_foreground_window(self.own_process_id);
         let fullscreen_window =
             foreground_window.filter(|&id| foreground::is_fullscreen_window(id));
         let windows_changed = !same_window_snapshot(&self.windows, &windows);
         let foreground_changed = self.foreground_window != foreground_window
             || self.fullscreen_window != fullscreen_window;
-        if !windows_changed && !foreground_changed {
+        if !windows_changed && !foreground_changed && !sync_buttons {
             METRICS.record_window_unchanged();
             return;
         }
@@ -639,7 +643,7 @@ impl WorkerState {
             .cloned()
             .collect();
         drop(registry);
-        self.update_snapshot(windows);
+        self.update_snapshot(windows, false);
     }
 
     fn apply_retirement_evidence(&mut self) {

@@ -103,9 +103,7 @@ fn window_info(
         id,
         process_id,
         incarnation: 0,
-        taskbar_suppressed: !unsafe { GetPropW(hwnd, w!("ITaskList_Deleted")) }
-            .0
-            .is_null(),
+        taskbar_suppressed: taskbar_suppressed(hwnd),
         title: window_title(hwnd),
         executable_path: process.executable_path.clone(),
         application_facts,
@@ -127,6 +125,11 @@ fn window_info(
         origin,
         observed_at,
     })
+}
+
+pub(crate) fn taskbar_suppressed(hwnd: HWND) -> bool {
+    // CTaskBand tests the low DWORD of the property.
+    unsafe { GetPropW(hwnd, w!("ITaskList_Deleted")) }.0.addr() & 0xffff_ffff != 0
 }
 
 fn hosted_content(frame: HWND, info: &WindowInfo) -> Option<(WindowId, u32)> {

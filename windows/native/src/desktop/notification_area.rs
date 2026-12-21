@@ -164,7 +164,8 @@ impl NotificationArea {
         publish_monitor(tray, dock.raw());
         let state = self.window.state();
         let changed = state.buttons.borrow_mut().update(dock, revision, slots);
-        if let Some(message) = self.registration.synchronize(tray, changed) {
+        let sync = changed || state.tasks.borrow().needs_sync();
+        if let Some(message) = self.registration.synchronize(tray, sync) {
             state.tasks.borrow_mut().sync(tray, message, windows);
         }
     }
@@ -346,9 +347,7 @@ unsafe extern "system" fn receive(
             return LRESULT(isize::from(handled));
         }
         message if minimize::Targets::membership(message, w) => {
-            // AddTab/DeleteTab share the create/destroy codes. Never retire an
-            // HWND from this message or trust its sender to identify the window.
-            crate::applications::window_tracker::request_refresh();
+            taskbar::membership(receiver(), hwnd, w, l);
             return LRESULT(0);
         }
         message if minimize::Targets::lifecycle(message, w) => {
