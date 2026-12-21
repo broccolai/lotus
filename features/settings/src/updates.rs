@@ -9,6 +9,8 @@ use lotus_settings_protocol::{
 
 use super::Message;
 
+const SHELL_PENDING: &str = "shell at next sign-in";
+
 pub(super) enum Updates {
     Idle,
     Checking,
@@ -102,17 +104,17 @@ impl Updates {
 
     pub(super) fn details(&self, has_changes: bool) -> Element<'static, Message> {
         match self {
-            Self::Idle => check_button("Check for updates"),
-            Self::Checking => status(Icon::Refresh, "Checking…"),
-            Self::Failed(issue) => check_with_note("Try again", issue_message(*issue)),
+            Self::Idle => check_button("check for updates"),
+            Self::Checking => status(Icon::Refresh, "checking…"),
+            Self::Failed(issue) => check_with_note("try again", issue_message(*issue)),
             Self::Result(UpdateOutcome::Current) => {
-                check_with_note("Check for updates", "Up to date")
+                check_with_note("check for updates", "up to date")
             }
             Self::Result(UpdateOutcome::Available { schedule }) => {
                 if has_changes {
-                    return theme::caption("Apply or revert your changes first.").into();
+                    return theme::caption("apply or revert your changes first").into();
                 }
-                let action = Button::new("Update", Message::Update(UpdateAction::Install))
+                let action = Button::new("update", Message::Update(UpdateAction::Install))
                     .icon(Icon::Import)
                     .primary()
                     .width(ActionWidth::Fill)
@@ -122,9 +124,9 @@ impl Updates {
             }
             Self::Preparing { schedule, progress } => {
                 let label = if *progress == 100 {
-                    "Installing"
+                    "installing"
                 } else {
-                    "Downloading"
+                    "downloading"
                 };
                 offer(updates::progress(label, *progress), *schedule)
             }
@@ -133,33 +135,27 @@ impl Updates {
                     NextSignIn, RestartAndSignIn, RestartFailed, RestartRequested,
                     Settings, SettingsAndSignIn,
                 };
-                let result = match schedule {
-                    Settings => status(Icon::Check, "Reopen Settings to finish"),
-                    SettingsAndSignIn => {
-                        status(Icon::Check, "Reopen Settings · Desktop at next sign-in")
-                    }
-                    RestartRequested => status(Icon::Refresh, "Restarting dock…"),
+                match schedule {
+                    Settings => status(Icon::Check, "reopen settings to finish"),
+                    SettingsAndSignIn => check_with_note(
+                        "check for updates",
+                        "reopen settings · shell at next sign-in",
+                    ),
+                    RestartRequested => status(Icon::Refresh, "restarting dock…"),
                     RestartAndSignIn => {
-                        status(Icon::Refresh, "Restarting dock · Desktop at next sign-in")
+                        status(Icon::Refresh, "restarting dock · shell at next sign-in")
                     }
-                    NextSignIn => status(Icon::Check, "Ready for next sign-in"),
-                    RestartFailed => {
-                        status(Icon::Warning, "Dock restart failed. Ready at next sign-in.")
-                    }
-                };
-                if self.can_check() {
-                    column![
-                        result,
-                        Button::new(
-                            "Check for updates",
-                            Message::Update(UpdateAction::Check)
+                    NextSignIn => check_with_note("check for updates", SHELL_PENDING),
+                    RestartFailed => column![
+                        check_button("check for updates"),
+                        hint(
+                            Icon::Warning,
+                            "dock restart failed · sign in again to finish"
                         )
-                        .view()
                     ]
                     .align_x(Center)
-                    .into()
-                } else {
-                    result
+                    .spacing(12)
+                    .into(),
                 }
             }
         }
@@ -186,13 +182,7 @@ fn check_with_note(label: &'static str, note: &'static str) -> Element<'static, 
 }
 
 fn status(icon: Icon, label: &'static str) -> Element<'static, Message> {
-    container(
-        row![icon.glyph(), theme::body(label)]
-            .spacing(8)
-            .align_y(Center),
-    )
-    .center_y(44)
-    .into()
+    container(hint(icon, label)).center_y(44).into()
 }
 
 fn hint(icon: Icon, label: &'static str) -> Element<'static, Message> {
@@ -213,11 +203,10 @@ fn offer(
         NextSignIn, RestartAndSignIn, RestartFailed, RestartRequested, Settings,
         SettingsAndSignIn,
     };
-    let desktop = hint(Icon::Monitor, "Desktop at next sign-in");
     let first = match schedule {
-        Settings | SettingsAndSignIn => hint(Icon::Settings, "Settings on reopen"),
-        RestartRequested | RestartAndSignIn => hint(Icon::Refresh, "Dock restarts now"),
-        NextSignIn | RestartFailed => hint(Icon::Monitor, "At next sign-in"),
+        Settings | SettingsAndSignIn => hint(Icon::Settings, "settings on reopen"),
+        RestartRequested | RestartAndSignIn => hint(Icon::Refresh, "dock restarts now"),
+        NextSignIn | RestartFailed => hint(Icon::Monitor, SHELL_PENDING),
     };
     let mut timing = row![first].align_y(Center).spacing(12);
     if matches!(schedule, SettingsAndSignIn | RestartAndSignIn) {
@@ -226,7 +215,9 @@ fn offer(
                 container::Style::default()
                     .background(theme.palette().text.scale_alpha(0.20))
             });
-        timing = timing.push(divider).push(desktop);
+        timing = timing
+            .push(divider)
+            .push(hint(Icon::Monitor, SHELL_PENDING));
     }
     column![container(action).width(216), timing]
         .align_x(Center)
@@ -236,13 +227,13 @@ fn offer(
 
 fn issue_message(issue: UpdateIssue) -> &'static str {
     match issue {
-        UpdateIssue::AlreadyScheduled => "Ready for next sign-in.",
-        UpdateIssue::Busy => "An update is already in progress.",
-        UpdateIssue::Unavailable => "Updates require an installed copy of Lotus.",
-        UpdateIssue::OfferExpired => "Update expired. Check again.",
-        UpdateIssue::CheckFailed => "Couldn’t check for updates.",
-        UpdateIssue::DownloadFailed => "Couldn’t download the update.",
-        UpdateIssue::InstallFailed => "Couldn’t prepare the update.",
+        UpdateIssue::AlreadyScheduled => SHELL_PENDING,
+        UpdateIssue::Busy => "update in progress",
+        UpdateIssue::Unavailable => "updates require an installed copy of lotus",
+        UpdateIssue::OfferExpired => "update expired · check again",
+        UpdateIssue::CheckFailed => "couldn’t check for updates",
+        UpdateIssue::DownloadFailed => "couldn’t download the update",
+        UpdateIssue::InstallFailed => "couldn’t prepare the update",
     }
 }
 

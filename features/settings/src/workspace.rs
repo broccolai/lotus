@@ -3,7 +3,8 @@ use iced::widget::{Space, button, column, container, mouse_area, row, text};
 use iced::{Center, Element, Fill, Font, Theme, font};
 use lotus_framework_ui::controls::IconButton;
 use lotus_framework_ui::icons::Icon;
-use lotus_framework_ui::{layout, theme};
+use lotus_framework_ui::{layout, surfaces, theme};
+use lotus_settings_protocol::DesktopMode;
 
 use super::{ACTIVE_SETTINGS_PAGE, Message, Page, Settings};
 
@@ -246,24 +247,42 @@ pub(super) fn mark<'a, M: 'a>(size: f32) -> Element<'a, M> {
     }
 }
 
+// Opened identifies the dock. The supervisor stamps its own version on the
+// child environment, and Settings can be reopened from a third release.
+fn running_versions(dock: &str, mode: DesktopMode) -> Element<'static, Message> {
+    let settings = env!("CARGO_PKG_VERSION");
+    let details = match mode {
+        DesktopMode::Shell => {
+            let shell = std::env::var("LOTUS_SUPERVISOR_VERSION")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "unknown".into());
+            format!("shell {shell}\ndock {dock}\nsettings {settings}")
+        }
+        DesktopMode::Preview => format!("dock {dock}\nsettings {settings}"),
+    };
+    surfaces::help(
+        theme::caption(format!("dock {dock}")),
+        details,
+        iced::widget::tooltip::Position::Top,
+    )
+}
+
 pub(super) fn identity(
-    version: &str,
+    dock: &str,
+    mode: DesktopMode,
     update: Option<Element<'static, Message>>,
 ) -> Element<'static, Message> {
-    let brand = column![
-        mark(68.0),
-        wordmark(44.0),
-        theme::caption(version.to_owned())
-    ]
-    .align_x(Center)
-    .spacing(8);
+    let brand = column![mark(68.0), wordmark(44.0), running_versions(dock, mode)]
+        .align_x(Center)
+        .spacing(8);
     let tools = button(
         row![
             Icon::Wrench.glyph_with(
                 lotus_framework_ui::icons::GlyphSize::Small,
                 lotus_framework_ui::icons::GlyphTone::Muted,
             ),
-            theme::caption("Tools and recovery")
+            theme::caption("tools and recovery")
         ]
         .align_y(Center)
         .spacing(6),

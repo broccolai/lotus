@@ -110,6 +110,7 @@ impl Settings {
         let body = match (self.page, &self.session) {
             (Page::About, Some(session)) => super::workspace::identity(
                 &self.version,
+                self.desktop_mode,
                 match session.pending {
                     Some(
                         Pending::Save
