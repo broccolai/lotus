@@ -38,10 +38,20 @@ pub(super) struct Registry {
 struct Anchor {
     token: u64,
     origin: POINT,
-    extent: u32,
+    width: u16,
+    height: u16,
 }
 
 impl Anchor {
+    // SystemTray's IconView::OnKeyboardInvoked targets the center of the
+    // drawn icon. Shell_NotifyIconGetRect still needs its top-left corner.
+    fn center(self) -> POINT {
+        POINT {
+            x: self.origin.x.saturating_add(i32::from(self.width / 2)),
+            y: self.origin.y.saturating_add(i32::from(self.height / 2)),
+        }
+    }
+
     fn from_popup(token: u64, popup: HWND, bounds: PhysicalRect) -> Option<Self> {
         let mut point = POINT {
             x: i32::try_from(bounds.min_x()).ok()?,
@@ -55,7 +65,8 @@ impl Anchor {
         Some(Self {
             token,
             origin: point,
-            extent: u32::from(width) | (u32::from(height) << 16),
+            width,
+            height,
         })
     }
 }
@@ -146,7 +157,7 @@ impl Registry {
                     .ok()
                     .map(|()| cursor)
             }
-            TrayGesture::Select | TrayGesture::ShortcutMenu => None,
+            TrayGesture::Select | TrayGesture::ShortcutMenu => anchor.map(Anchor::center),
         }
         .or_else(|| anchor.map(|icon| icon.origin));
         // A failed conversion must never pass client coordinates as screen pixels.
@@ -175,7 +186,7 @@ impl Registry {
             return None;
         }
         let packed = if query.extent {
-            anchor.extent
+            u32::from(anchor.width) | (u32::from(anchor.height) << 16)
         } else {
             pack_point(anchor.origin)
         };
@@ -317,10 +328,14 @@ impl Registration {
             (TrayGesture::RightClick, true) => {
                 &[WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]
             }
-            (TrayGesture::Click, false) => &[WM_LBUTTONDOWN, WM_LBUTTONUP],
-            // Pre-version-3 clients receive the right-button pair for either
-            // keyboard gesture, as well as for an actual right click.
-            (_, false) => &[WM_RBUTTONDOWN, WM_RBUTTONUP],
+            // Windows 11 routes primary and secondary invocations separately
+            // even when the client never negotiated a notification version.
+            (TrayGesture::Click | TrayGesture::Select, false) => {
+                &[WM_LBUTTONDOWN, WM_LBUTTONUP]
+            }
+            (TrayGesture::RightClick | TrayGesture::ShortcutMenu, false) => {
+                &[WM_RBUTTONDOWN, WM_RBUTTONUP]
+            }
         };
         for &event in events {
             // A client can destroy its callback window on the first button event.
