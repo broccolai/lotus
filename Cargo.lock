@@ -1358,7 +1358,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
 name = "lotus-app"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "lotus-assets",
  "lotus-core",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-assets"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "atomic-write-file",
  "gif 0.14.2",
@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-core"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "lotus-framework-core",
  "lotus-framework-storage",
@@ -1399,7 +1399,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-dock"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "lotus-core",
  "lotus-media",
@@ -1446,14 +1446,14 @@ dependencies = [
 
 [[package]]
 name = "lotus-media"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "lotus-ui",
 ]
 
 [[package]]
 name = "lotus-photo"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "lotus-core",
  "lotus-dock",
@@ -1468,7 +1468,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-search"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "atomic-write-file",
  "fasteval",
@@ -1480,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-settings-protocol"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "base64 0.23.1",
  "lotus-core",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-settings-window"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "iced",
  "image",
@@ -1503,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-switcher"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "lotus-core",
  "lotus-ui",
@@ -1511,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-ui"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "euclid",
  "thiserror 2.0.20",
@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-update"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "lotus-core",
  "lotus-framework-storage",
@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-window-material"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "raw-window-handle",
  "windows",
@@ -1539,7 +1539,7 @@ dependencies = [
 
 [[package]]
 name = "lotus-windows"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.10"
 dependencies = [
  "atomic-write-file",
  "image",
