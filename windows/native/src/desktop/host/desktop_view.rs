@@ -245,9 +245,6 @@ unsafe extern "system" fn display_change(
     id: usize,
     anchor: usize,
 ) -> LRESULT {
-    if message >= 0xc000 && message == super::start_route::switch_message() {
-        return super::start_route::grant_switch(w);
-    }
     let dock_changed = message >= 0xc000 && message == monitor_message();
     if dock_changed || matches!(message, WM_DISPLAYCHANGE | WM_SETTINGCHANGE) {
         let anchor = HWND(std::ptr::with_exposed_provenance_mut(anchor));

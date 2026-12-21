@@ -257,7 +257,7 @@ impl SwitcherRuntime {
             .map(|session| session.selected().key());
         self.hide();
         if let Some(selected) = selected {
-            match activation::commit_task_switch(selected) {
+            match activation::activate_exact(selected) {
                 Ok(outcome) => {
                     if let Some(key) = outcome.focused_key() {
                         self.recent_windows.record(key);

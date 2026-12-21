@@ -229,8 +229,6 @@ pub fn focus_window(
 pub fn switch_window(
     window: TrackedWindowKey,
 ) -> Result<ActivationCompletion, ActivationError> {
-    existing_window(window)?;
-    crate::desktop::host::start_route::prepare_switch();
     focus_window(window)
 }
 

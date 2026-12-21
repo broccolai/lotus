@@ -238,82 +238,36 @@ pub fn is_search(message: &NativeMessage) -> bool {
         && super::dock(std::process::id()).is_some_and(marked)
 }
 
-pub(super) fn switch_message() -> u32 {
-    use windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
-    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *ID.get_or_init(|| unsafe {
-        RegisterWindowMessageW(w!("Lotus.Desktop.SwitchFocus.v1"))
-    })
-}
-
-// Request permission only on an explicit switcher commit. The desktop never
-// receives the target HWND and can't replay a stale selection.
-pub(crate) fn prepare_switch() {
-    let Some(shell) = super::Supervisor::inherited().and_then(|s| s.owned_shell()) else {
-        return;
-    };
-    let message = switch_message();
-    if message < 0xc000 {
-        return;
-    }
-    let mut result = 0;
-    unsafe {
-        let _ = SendMessageTimeoutW(
-            shell,
-            message,
-            WPARAM(std::process::id() as usize),
-            LPARAM(0),
-            SMTO_ABORTIFHUNG | SMTO_BLOCK,
-            40,
-            Some(&raw mut result),
-        );
-    }
-    if result != 1 {
-        note("switch foreground unavailable");
-    }
-}
-
-pub(super) fn grant_switch(request: WPARAM) -> LRESULT {
-    let sent = unsafe { InSendMessageEx(None) };
-    if sent & ISMEX_SEND == 0 || request.0 == 0 {
-        return LRESULT(0);
-    }
-    LRESULT(isize::from(allow_dock(request.0).is_some()))
-}
-
 fn deliver() -> bool {
-    allow_dock(0).is_some_and(|thread| unsafe {
-        PostThreadMessageW(thread, DESKTOP_SHORTCUT, WPARAM(SEARCH), LPARAM(0)).is_ok()
-    })
-}
-
-fn allow_dock(expected: usize) -> Option<u32> {
-    let host = super::host()?;
+    let Some(host) = super::host() else {
+        return false;
+    };
     // SAFETY: Only the current, opted-in dock may receive foreground permission.
     // The notification belongs to the desktop process, but Search belongs to the dock.
     unsafe {
         if owner(GetShellWindow()).0 != std::process::id() {
-            return None;
+            return false;
         }
         let Ok(pid) = u32::try_from(GetPropW(host, super::RESPONSIVE_DOCK).0.addr()) else {
-            return None;
+            return false;
         };
-        let dock = super::dock(pid)?;
+        let Some(dock) = super::dock(pid) else {
+            return false;
+        };
         let (current, thread) = owner(dock);
         if matches!(pid, 0 | u32::MAX)
-            || (expected != 0 && expected != pid as usize)
             || current != pid
             || thread == 0
             || !marked(dock)
             || GetPropW(dock, super::READY).is_invalid()
         {
-            return None;
+            return false;
         }
         if windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid).is_err() {
             note("foreground declined");
-            return None;
+            return false;
         }
-        Some(thread)
+        PostThreadMessageW(thread, DESKTOP_SHORTCUT, WPARAM(SEARCH), LPARAM(0)).is_ok()
     }
 }
 
