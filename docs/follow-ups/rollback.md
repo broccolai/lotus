@@ -1,15 +1,5 @@
 # Rollback follow-ups
 
-## Retire the rollback record with the installation
-
-Medium priority. Observed in `installer/lotus.iss` under `[InstallDelete]` and
-`[UninstallDelete]`. Setup removes `lotus-release.json` on root replacement
-and uninstall but leaves the new `lotus-rollback.json` behind. The launcher
-checks the selected generation and file digests before acting, but a leftover
-file can keep the install directory around. Have Setup retire the sidecar
-alongside the receipt on those paths. Verify a clean uninstall and a root
-reinstall, and confirm payload-only Setup preserves both files until publication.
-
 ## Avoid offering a retained failed build again
 
 Medium priority. Observed in `shell/app/src/settings/updates.rs` and

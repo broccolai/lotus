@@ -57,9 +57,11 @@ Type: files; Name: "{app}\lotus_explorer_bridge.dll"
 Type: files; Name: "{group}\lotus.lnk"
 
 Type: files; Name: "{app}\lotus-release.json"; Check: not IsPayloadUpdate
+Type: files; Name: "{app}\lotus-rollback.json"; Check: not IsPayloadUpdate
 
 [UninstallDelete]
 Type: files; Name: "{app}\lotus-release.json"
+Type: files; Name: "{app}\lotus-rollback.json"
 Type: files; Name: "{app}\lotus-first-run.pending"
 
 [Run]

@@ -6,7 +6,7 @@ when the first finding lands. Check related areas before filing a duplicate.
 
 | Area | File |
 | --- | --- |
-| Automatic update rollback | `rollback.md` |
+| Automatic update rollback | [rollback.md](rollback.md) |
 | Windows update compatibility | [compatibility.md](compatibility.md) |
 | Native window tracking | [tracking.md](tracking.md) |
 | Jump Lists | `jump-lists.md` |
