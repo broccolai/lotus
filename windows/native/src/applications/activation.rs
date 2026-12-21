@@ -12,8 +12,8 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, PostMessageW,
-    SC_CLOSE, SW_MINIMIZE, SW_SHOWNORMAL, ShowWindowAsync, WM_SYSCOMMAND, WS_MINIMIZEBOX,
+    GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible,
+    PostMessageW, SC_CLOSE, SC_MINIMIZE, SW_SHOWNORMAL, WM_SYSCOMMAND, WS_MINIMIZEBOX,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -69,6 +69,12 @@ pub enum ActivationError {
     LaunchWorkerStopped,
     #[error("Windows denied foreground activation for {0:?}")]
     ForegroundDenied(WindowId),
+    #[error("Windows could not deliver the minimize request to {window:?}: {source}")]
+    MinimizeDelivery {
+        window: TrackedWindowKey,
+        #[source]
+        source: windows::core::Error,
+    },
     #[error("Windows refused the {operation} request for {window:?}")]
     PresentationDenied {
         window: TrackedWindowKey,
@@ -168,24 +174,28 @@ fn minimize(window: TrackedWindowKey) -> Result<ActivationCompletion, Activation
         });
     }
     ensure_current(window)?;
-    let requested = unsafe { ShowWindowAsync(existing.hwnd, SW_MINIMIZE) }.as_bool();
+    // Match the taskbar's classic click path. Let the app handle its own
+    // minimize command, including apps that hide to the notification area.
+    let posted = unsafe {
+        PostMessageW(
+            Some(existing.hwnd),
+            WM_SYSCOMMAND,
+            WPARAM(SC_MINIMIZE as usize),
+            LPARAM(0),
+        )
+    };
     ensure_current(window)?;
-    if requested {
-        restore::observe_minimize(window);
-        Ok(ActivationCompletion::Requested)
-    } else {
-        Err(ActivationError::PresentationDenied {
-            window,
-            operation: "minimize",
-        })
-    }
+    posted.map_err(|source| ActivationError::MinimizeDelivery { window, source })?;
+    restore::observe_minimize(window);
+    Ok(ActivationCompletion::Requested)
 }
 
 fn can_minimize(hwnd: HWND) -> bool {
     // A modal owner must yield to its dialog. Do not minimize it behind the
     // dialog or treat a non-minimizable task as a failed restore.
     unsafe {
-        windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd).as_bool()
+        IsWindowVisible(hwnd).as_bool()
+            && windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd).as_bool()
             && !IsIconic(hwnd).as_bool()
             && GetWindowLongPtrW(hwnd, GWL_STYLE).cast_unsigned()
                 & WS_MINIMIZEBOX.0 as usize

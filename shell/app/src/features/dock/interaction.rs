@@ -3,7 +3,7 @@ use lotus_core::window::{TrackedWindowKey, WindowId, WindowInfo};
 use lotus_dock::popup::order_picker_windows;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_windows::WindowHandle;
-use lotus_windows::applications::activation::foreground_window;
+use lotus_windows::applications::activation::{ActivationError, foreground_window};
 use lotus_windows::diagnostics::responsiveness::LayoutOperation;
 use lotus_windows::system::dialog::show_error;
 use lotus_windows::window::{DockEvent, DockSurface};
@@ -231,6 +231,15 @@ impl DockRuntime {
                     "activation.dock_application",
                     &error,
                 );
+                // A denied window toggle must not block the dock heartbeat
+                // and suspend unrelated shell shortcuts while a dialog is open.
+                if matches!(
+                    error,
+                    ActivationError::PresentationDenied { .. }
+                        | ActivationError::MinimizeDelivery { .. }
+                ) {
+                    return;
+                }
                 show_error(
                     owner,
                     "Lotus",
