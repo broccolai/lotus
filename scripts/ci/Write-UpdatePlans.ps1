@@ -46,7 +46,7 @@ function Get-ComponentPlan([string]$tag, $current) {
             $shell = $true
             continue
         }
-        if ($file -match '^(shell/app/src/|features/(dock|search|media|switcher)/|windows/native/src/(desktop/(notification_area[./]|work_area\.rs)|graphics[./]|input[./]|media[./]))') {
+        if ($file -match '^(shell/app/src/|features/(dock|search|media|switcher)/|windows/native/src/(applications/catalog/(cache|sources)\.rs$|desktop/(notification_area[./]|work_area\.rs)|graphics[./]|input[./]|media[./]))') {
             $dock = $true
             continue
         }
