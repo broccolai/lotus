@@ -55,6 +55,13 @@ impl ShellRuntime {
                 return Err(error);
             }
         }
+        if drained < limit {
+            match self.context_menu.publish_recent(dock_model, graphics) {
+                Ok(count) => return Ok(drained + count),
+                Err(error) if error.defer_for_graphics_recovery(graphics) => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(drained)
     }
 
@@ -108,7 +115,9 @@ impl ShellRuntime {
                 shift_held,
             },
             graphics,
-        )
+        )?;
+        self.context_menu.request_recent(dock_model, source_index);
+        Ok(())
     }
 
     pub(crate) fn open_search_file_location_menu(
@@ -149,6 +158,7 @@ impl ShellRuntime {
         dock_model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        self.context_menu.reconcile_recent(dock_model);
         let Some(identity) = self.context_menu.picker_identity().map(str::to_owned) else {
             return Ok(());
         };

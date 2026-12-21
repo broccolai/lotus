@@ -68,6 +68,10 @@ pub enum SystemAction {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AppMenuAction {
     Open,
+    Recent {
+        generation: u64,
+        index: usize,
+    },
     CustomizeIcon,
     SetPinned(bool),
     Close {
@@ -133,7 +137,7 @@ pub enum PopupIcon<Asset> {
     Artwork(Icon<Asset>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct PopupEntry<Asset> {
     pub action: PopupAction,
     pub label: String,
@@ -211,7 +215,7 @@ fn close_label(count: usize, force: bool) -> &'static str {
 
 struct AppEntry {
     action: AppMenuAction,
-    label: &'static str,
+    label: String,
     symbol: PopupSymbol,
 }
 
@@ -237,7 +241,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     ) -> Option<Self> {
         let open = AppEntry {
             action: AppMenuAction::Open,
-            label: "Open",
+            label: "Open".into(),
             symbol: PopupSymbol::Open,
         };
         let pin = AppEntry {
@@ -246,7 +250,8 @@ impl<Asset: Clone> DockPopup<Asset> {
                 "Unpin from Lotus"
             } else {
                 "Pin to Lotus"
-            },
+            }
+            .into(),
             symbol: if pinned {
                 PopupSymbol::Unpin
             } else {
@@ -255,11 +260,11 @@ impl<Asset: Clone> DockPopup<Asset> {
         };
         let customize = AppEntry {
             action: AppMenuAction::CustomizeIcon,
-            label: "Customize icon",
+            label: "Customize icon".into(),
             symbol: PopupSymbol::Image,
         };
         let close = (!windows.is_empty()).then(|| AppEntry {
-            label: close_label(windows.len(), shift_held),
+            label: close_label(windows.len(), shift_held).into(),
             action: AppMenuAction::Close {
                 windows,
                 force: shift_held,
@@ -285,6 +290,40 @@ impl<Asset: Clone> DockPopup<Asset> {
             offset: 0,
             theme: Theme::default(),
         })
+    }
+
+    /// Grow upward from the dock, keeping the original commands at the bottom.
+    /// Enter must never default to opening a document when a reply arrives.
+    pub fn prepend_recent(&mut self, generation: u64, rows: &[(usize, String)]) {
+        let PopupKind::App { entries, .. } = &mut self.kind else {
+            return;
+        };
+        self.selected = match self.selected {
+            PopupSelection::Default => PopupSelection::Explicit(rows.len()),
+            PopupSelection::Explicit(i) => PopupSelection::Explicit(i + rows.len()),
+            PopupSelection::Cleared => PopupSelection::Cleared,
+        };
+        self.hovered = None;
+        entries.splice(
+            0..0,
+            rows.iter().map(|(index, name)| AppEntry {
+                action: AppMenuAction::Recent {
+                    generation,
+                    index: *index,
+                },
+                label: format!("Recent  ·  {name}"),
+                symbol: PopupSymbol::Open,
+            }),
+        );
+    }
+
+    pub fn clear_recent(&mut self) -> bool {
+        if let PopupKind::App { entries, .. } = &mut self.kind {
+            let previous = entries.len();
+            entries.retain(|entry| !matches!(entry.action, AppMenuAction::Recent { .. }));
+            return entries.len() != previous;
+        }
+        false
     }
 
     pub fn power(dpi: u32) -> Option<Self> {
@@ -425,7 +464,7 @@ impl<Asset: Clone> DockPopup<Asset> {
                     return false;
                 }
                 *force = shift_held;
-                entry.label = close_label(windows.len(), shift_held);
+                entry.label = close_label(windows.len(), shift_held).into();
                 return true;
             }
         }

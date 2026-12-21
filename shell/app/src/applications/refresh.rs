@@ -53,6 +53,7 @@ impl ShellRuntime {
         dock_model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<bool, AppError> {
+        self.context_menu.reconcile_recent(dock_model);
         let catalog = self
             .applications
             .launcher_catalog(dock_model.items(), &self.applied.hidden_executables);

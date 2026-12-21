@@ -2,24 +2,141 @@
 
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::Duration;
 use std::{fs, ptr};
 
 use lotus_core::application::is_reliable_registered_id;
 use windows::Management::Policies::NamedPolicy;
+use windows::System::Launcher;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::{
-    ADLT_RECENT, ApplicationDocumentLists, IApplicationDocumentLists, IEnumObjects,
-    IShellItem, IShellLinkW, SIGDN_FILESYSPATH,
+    ADLT_RECENT, ApplicationActivationManager, ApplicationDocumentLists,
+    IApplicationActivationManager, IApplicationDocumentLists, IEnumObjects, IShellItem,
+    IShellItemArray, IShellLinkW, SHCreateItemFromParsingName,
+    SHCreateShellItemArrayFromShellItem, SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_NULL};
 use windows::core::{HRESULT, HSTRING, IUnknown, Interface, h};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Value};
 
 use crate::com::take_task_string;
 
 const LIMIT: u32 = 8;
+const MAX_ROWS: usize = 4;
+
+const EXTENSIONS: &[&str] = &[
+    "txt", "md", "pdf", "docx", "xlsx", "pptx", "png", "jpg", "jpeg",
+];
+
+// Bound stalled shell calls even across rapid menu replacements.
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
+struct WorkerSlot;
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        WORKERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+struct Reply {
+    labels: OnceLock<Vec<(usize, String)>>,
+    revoked: AtomicBool,
+}
+
+/// One channel per popup. Dropping its only sender cancels the snapshot.
+/// Paths and COM interfaces never cross into the presentation thread.
+pub struct RecentMenu {
+    reply: Arc<Reply>,
+    selection: mpsc::Sender<usize>,
+}
+
+impl RecentMenu {
+    pub fn request(app_id: String) -> Option<Self> {
+        WORKERS
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 2).then_some(n + 1)
+            })
+            .ok()?;
+        let slot = WorkerSlot;
+        let thread = unsafe { GetCurrentThreadId() };
+        let (selection, commands) = mpsc::channel();
+        let reply = Arc::new(Reply::default());
+        let worker = Arc::downgrade(&reply);
+        std::thread::Builder::new()
+            .name("lotus-recent".into())
+            .spawn(move || {
+                let _slot = slot;
+                if unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }.is_err() {
+                    return;
+                }
+                let _sta = Apartment;
+                let Some(documents) =
+                    RecentDocuments::query(&app_id, || worker.strong_count() != 0)
+                else {
+                    return;
+                };
+                let wake = || unsafe {
+                    let _ = PostThreadMessageW(thread, WM_NULL, WPARAM(0), LPARAM(0));
+                };
+                {
+                    let Some(reply) = worker.upgrade() else {
+                        return;
+                    };
+                    let _ = reply.labels.set(
+                        documents
+                            .labels()
+                            .map(|(i, name)| (i, name.to_owned()))
+                            .collect(),
+                    );
+                    wake();
+                }
+                loop {
+                    match commands.recv_timeout(Duration::from_millis(500)) {
+                        Ok(index) => {
+                            let _ = documents.open(index);
+                            return;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(mpsc::RecvTimeoutError::Timeout) if history_enabled() => {}
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if let Some(reply) = worker.upgrade() {
+                                reply.revoked.store(true, Ordering::Release);
+                                wake();
+                            }
+                            return;
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { reply, selection })
+    }
+
+    pub fn labels(&self) -> Option<&[(usize, String)]> {
+        self.reply.labels.get().map(Vec::as_slice)
+    }
+
+    pub fn revoked(&self) -> bool {
+        self.reply.revoked.load(Ordering::Acquire)
+    }
+
+    pub fn select(self, index: usize) {
+        if !self.revoked()
+            && self
+                .labels()
+                .is_some_and(|rows| rows.iter().any(|(i, _)| *i == index))
+        {
+            let _ = self.selection.send(index);
+        }
+    }
+}
 
 // NamedPolicy needs WinRT and shell enumeration needs an STA.
 struct Apartment;
@@ -31,7 +148,7 @@ impl Drop for Apartment {
 }
 
 /// Keep only for the originating popup. Never log or persist document data.
-pub struct RecentDocuments {
+struct RecentDocuments {
     app_id: String,
     paths: Vec<PathBuf>,
 }
@@ -39,7 +156,7 @@ pub struct RecentDocuments {
 impl RecentDocuments {
     /// Call on a worker only after an explicit menu request. Supply the original
     /// window/shortcut AUMID, never an inferred executable or normalized dock key.
-    pub fn query(app_id: &str) -> Option<Self> {
+    fn query(app_id: &str, current: impl Fn() -> bool) -> Option<Self> {
         if !is_reliable_registered_id(app_id)
             || app_id.contains(':')
             || app_id.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -47,9 +164,15 @@ impl RecentDocuments {
         {
             return None;
         }
-        unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }.ok()?;
-        let _sta = Apartment;
         if !history_enabled() {
+            return None;
+        }
+        let supported: Vec<_> = EXTENSIONS
+            .iter()
+            .copied()
+            .filter(|ext| current() && handles(app_id, ext))
+            .collect();
+        if supported.is_empty() || !current() || !history_enabled() {
             return None;
         }
         let lists: IApplicationDocumentLists = unsafe {
@@ -57,9 +180,15 @@ impl RecentDocuments {
         }
         .ok()?;
         unsafe { lists.SetAppID(&HSTRING::from(app_id)) }.ok()?;
+        if !current() || !history_enabled() {
+            return None;
+        }
         let items: IEnumObjects = unsafe { lists.GetList(ADLT_RECENT, LIMIT) }.ok()?;
         let mut paths: Vec<PathBuf> = Vec::new();
         for _ in 0..LIMIT {
+            if !current() {
+                return None;
+            }
             let mut raw = [ptr::null_mut()];
             let mut fetched = 0;
             // Next returns S_FALSE at EOF. Request IUnknown so a link doesn't
@@ -74,9 +203,13 @@ impl RecentDocuments {
                 return None;
             }
             if let Some(path) = document_path(&object)
+                && supported.contains(&extension(&path)?.as_str())
                 && !paths.iter().any(|p| p.file_name() == path.file_name())
             {
                 paths.push(path);
+                if paths.len() == MAX_ROWS {
+                    break;
+                }
             }
         }
         (!paths.is_empty() && history_enabled()).then(|| Self {
@@ -85,25 +218,62 @@ impl RecentDocuments {
         })
     }
 
-    /// Use the original enumeration index, scoped to this exact popup.
-    pub fn labels(&self) -> impl Iterator<Item = (usize, &str)> {
+    /// Keep the path index scoped to this exact popup.
+    fn labels(&self) -> impl Iterator<Item = (usize, &str)> {
         self.paths
             .iter()
             .enumerate()
             .filter_map(|(i, p)| Some((i, p.file_name()?.to_str()?)))
     }
 
-    /// Consume the popup on explicit selection. Returns one data argument for
-    /// an independently verified app handler. Never execute this path as a target.
-    pub fn select(self, current_app_id: &str, index: usize) -> Option<PathBuf> {
-        if self.app_id != current_app_id {
+    // One literal shell item and the verified AUMID. No association fallback.
+    fn open(self, index: usize) -> Option<()> {
+        let path = self.paths.get(index)?;
+        if !history_enabled()
+            || !handles(&self.app_id, &extension(path)?)
+            || !local_file(path)
+        {
             return None;
         }
-        let path = self.paths.into_iter().nth(index)?;
-        unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }.ok()?;
-        let _sta = Apartment;
-        (history_enabled() && local_file(&path)).then_some(path)
+        let item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None) }
+                .ok()?;
+        // Reject shell parsing that resolves to a different filesystem name.
+        if file_path(&item)?.as_os_str() != path.as_os_str() {
+            return None;
+        }
+        let array: IShellItemArray =
+            unsafe { SHCreateShellItemArrayFromShellItem(&item) }.ok()?;
+        let manager: IApplicationActivationManager = unsafe {
+            CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_INPROC_SERVER)
+        }
+        .ok()?;
+        if !history_enabled() || !local_file(path) {
+            return None;
+        }
+        unsafe {
+            manager.ActivateForFile(&HSTRING::from(&self.app_id), &array, h!("open"))
+        }
+        .ok()?;
+        Some(())
     }
+}
+
+fn handles(app_id: &str, extension: &str) -> bool {
+    let Ok(handlers) =
+        Launcher::FindFileHandlersAsync(&HSTRING::from(format!(".{extension}")))
+            .and_then(|op| op.join())
+    else {
+        return false;
+    };
+    let expected = HSTRING::from(app_id);
+    handlers
+        .into_iter()
+        .any(|app| app.AppUserModelId().is_ok_and(|id| id == expected))
+}
+
+fn extension(path: &Path) -> Option<String> {
+    Some(path.extension()?.to_str()?.to_ascii_lowercase())
 }
 
 fn document_path(object: &IUnknown) -> Option<PathBuf> {
@@ -111,6 +281,10 @@ fn document_path(object: &IUnknown) -> Option<PathBuf> {
         return None;
     }
     let item: IShellItem = object.cast().ok()?;
+    file_path(&item)
+}
+
+fn file_path(item: &IShellItem) -> Option<PathBuf> {
     let name = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.ok()?;
     if name.is_null() {
         return None;
@@ -135,14 +309,7 @@ fn document_name(text: &str) -> bool {
     {
         return false;
     }
-    matches!(
-        Path::new(text)
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("txt" | "md" | "pdf" | "docx" | "xlsx" | "pptx" | "png" | "jpg" | "jpeg")
-    )
+    extension(Path::new(text)).is_some_and(|ext| EXTENSIONS.contains(&ext.as_str()))
 }
 
 fn local_file(path: &Path) -> bool {

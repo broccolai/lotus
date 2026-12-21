@@ -1,5 +1,6 @@
 mod actions;
 mod popups;
+mod recent;
 mod surface;
 
 use lotus_core::settings::{DockSettings, WindowPickerStyle};
@@ -23,6 +24,8 @@ pub(crate) struct ContextMenuRuntime {
     scene: ContextMenuScene,
     theme: Theme,
     session: Option<PopupSession>,
+    recent: Option<recent::Recent>,
+    generation: u64,
 }
 
 struct PopupSession {
@@ -61,6 +64,7 @@ pub(crate) enum ContextMenuEventOutcome {
 impl ContextMenuRuntime {
     pub(crate) fn has_pending_events(&self) -> bool {
         self.surface.has_pending_events()
+            || self.recent.as_ref().is_some_and(recent::Recent::pending)
     }
 
     pub(crate) const fn is_visible(&self) -> bool {
@@ -81,6 +85,8 @@ impl ContextMenuRuntime {
             scene,
             theme: theme.clone(),
             session: None,
+            recent: None,
+            generation: 0,
         })
     }
 
@@ -289,6 +295,9 @@ impl ContextMenuRuntime {
         session: PopupSession,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        if self.recent.is_some() {
+            self.hide();
+        }
         let _ = scene.set_theme(self.theme.clone());
         // Publish input targets and their owner together, after native placement succeeds.
         self.surface.prepare(
@@ -299,6 +308,7 @@ impl ContextMenuRuntime {
             false,
         )?;
         self.scene = scene;
+        self.generation = self.generation.wrapping_add(1);
         self.session = Some(session);
         self.invalidate();
         self.surface.show();
@@ -308,6 +318,11 @@ impl ContextMenuRuntime {
     pub(crate) fn hide(&mut self) -> Option<PopupOwner> {
         let session = self.session.take()?;
         self.surface.hide();
+        self.recent = None;
+        if self.scene.clear_recent() {
+            // Do not reuse a composition buffer containing private labels.
+            self.surface.discard();
+        }
         let _ = self.scene.pointer_left();
         Some(session.owner)
     }
@@ -448,11 +463,16 @@ impl ContextMenuRuntime {
             };
         }
         // Power reuses the anchor. Tray callbacks need foreground permission
-        // from the still-active popup before the action closes it.
+        // from the still-active popup before the action closes it. Recent
+        // checks the current session before taking its single-use channel.
         let closed_owner = if matches!(
             action,
             PopupAction::System(ContextMenuAction::RequestShutdown)
                 | PopupAction::Tray { .. }
+                | PopupAction::App {
+                    action: lotus_dock::popup::AppMenuAction::Recent { .. },
+                    ..
+                }
         ) {
             None
         } else {

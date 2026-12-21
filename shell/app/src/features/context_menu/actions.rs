@@ -55,6 +55,11 @@ impl ShellRuntime {
                 execute_power_action(action, owner);
             }
             PopupAction::App { action, identity } => {
+                if let AppMenuAction::Recent { generation, index } = action {
+                    self.context_menu
+                        .select_recent(dock_model, &identity, generation, index);
+                    return Ok(());
+                }
                 let Some(source_index) = dock_model.source_index(&identity) else {
                     lotus_windows::diagnostics::record_diagnostic(
                         "activation.app_menu_source_absent",
@@ -133,6 +138,7 @@ impl ShellRuntime {
         dock_model: &mut DockRuntime,
     ) {
         match action {
+            AppMenuAction::Recent { .. } => unreachable!("handled before menu dismissal"),
             AppMenuAction::Open => dock_model.open_new(source_index, owner),
             AppMenuAction::CustomizeIcon => {
                 if let Some(item) = dock_model.item(source_index) {

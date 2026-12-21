@@ -14,11 +14,21 @@ pub(super) struct PopupHit {
 }
 
 impl<Asset: Clone> DockPopup<Asset> {
+    fn menu_width(&self) -> u32 {
+        if matches!(&self.kind, PopupKind::App { entries, .. }
+            if entries.first().is_some_and(|e| matches!(e.action, super::AppMenuAction::Recent { .. })))
+        {
+            COMPACT_WIDTH_DIP
+        } else {
+            APP_WIDTH_DIP
+        }
+    }
+
     pub fn desired_size(&self) -> NonZeroPhysicalSize {
         match &self.kind {
             PopupKind::Tray(items) => self.tray_grid(items.len()).size,
             PopupKind::System | PopupKind::FileLocation(_) | PopupKind::App { .. } => {
-                self.vertical_size(APP_WIDTH_DIP, APP_ROW_DIP, self.entry_count())
+                self.vertical_size(self.menu_width(), APP_ROW_DIP, self.entry_count())
             }
             PopupKind::Power => {
                 self.vertical_size(POWER_WIDTH_DIP, POWER_ROW_DIP, self.entry_count())
@@ -62,7 +72,7 @@ impl<Asset: Clone> DockPopup<Asset> {
                         action: entry.action.clone(),
                         identity: identity.clone(),
                     };
-                    self.menu_row(index, action, entry.label, entry.symbol)
+                    self.menu_row(index, action, &entry.label, entry.symbol)
                 })
                 .collect(),
             PopupKind::Picker { style, entries, .. } => {
@@ -81,7 +91,7 @@ impl<Asset: Clone> DockPopup<Asset> {
         let bounds = if matches!(self.kind, PopupKind::Power) {
             self.vertical_row(index, POWER_WIDTH_DIP, POWER_ROW_DIP)
         } else {
-            self.vertical_row(index, APP_WIDTH_DIP, APP_ROW_DIP)
+            self.vertical_row(index, self.menu_width(), APP_ROW_DIP)
         };
         PopupEntry {
             action,
