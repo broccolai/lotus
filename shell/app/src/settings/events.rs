@@ -90,7 +90,10 @@ pub(crate) fn apply_persistence_completion(context: &mut SettingsEventContext<'_
     }
     let Some(completion) = context.shell.persistence.drain_completion() else {
         if !context.shell.persistence.has_pending_operation() {
-            context.shell.settings.handle_disconnect();
+            context
+                .shell
+                .settings
+                .handle_disconnect(&context.shell.applied);
         }
         return false;
     };
@@ -143,12 +146,17 @@ pub(crate) fn apply_persistence_completion(context: &mut SettingsEventContext<'_
             SettingsSaveReason::Setup { replies, .. } => {
                 lotus_windows::diagnostics::record_message("settings.setup_save", &error);
                 let _ = replies.try_send(Reply::Setup(SetupOutcome::Failed));
-                context.shell.settings.handle_disconnect();
             }
         },
         PersistenceCompletion::Reset { replies, result } => {
             complete_reset_lotus(&replies, result, context);
         }
+    }
+    if !context.shell.persistence.restart_required() {
+        context
+            .shell
+            .settings
+            .handle_disconnect(&context.shell.applied);
     }
     changed
 }

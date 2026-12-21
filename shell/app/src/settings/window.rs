@@ -45,6 +45,12 @@ fn disconnect(inbox: &Mutex<Inbox>, wake: UiThreadWake) {
 pub(super) struct SettingsWindow {
     generation: u64,
     session: Option<Session>,
+    reopen: Option<Reopen>,
+}
+
+pub(super) struct Reopen {
+    pub focus: Option<SettingsApplicationRecord>,
+    pub setup: Option<SetupOptions>,
 }
 
 impl SettingsWindow {
@@ -56,19 +62,29 @@ impl SettingsWindow {
         focus: Option<&SettingsApplicationRecord>,
         setup: Option<SetupOptions>,
     ) -> io::Result<bool> {
-        if let Some(session) = &mut self.session
-            && !session
-                .inbox
-                .lock()
-                .expect("Settings inbox poisoned")
-                .disconnected
-            && session.child.try_wait()?.is_none()
-            && (setup.is_none() || session.first_run)
-            && session.activate(focus)
-        {
+        if let Some(session) = &mut self.session {
+            // An exited child may still have a final Apply in stdout. Let the
+            // reader reach EOF and the save finish before taking a new snapshot.
+            if session.child.try_wait()?.is_none() {
+                let disconnected = session
+                    .inbox
+                    .lock()
+                    .expect("Settings inbox poisoned")
+                    .disconnected;
+                if !disconnected
+                    && (setup.is_none() || session.first_run)
+                    && session.activate(focus)
+                {
+                    return Ok(true);
+                }
+                disconnect(&session.inbox, UiThreadWake::settings_persistence());
+            }
+            self.reopen = Some(Reopen {
+                focus: focus.cloned(),
+                setup,
+            });
             return Ok(true);
         }
-        self.close();
         let mut session = Session::start(settings.into(), updates, desktop_mode, setup)?;
         if focus.is_some() && !session.activate(focus) {
             return Ok(false);
@@ -84,8 +100,9 @@ impl SettingsWindow {
         Ok(true)
     }
 
-    pub(super) fn close(&mut self) {
+    pub(super) fn close(&mut self) -> Option<Reopen> {
         self.session = None;
+        self.reopen.take()
     }
 
     pub(super) fn foreground_owner(&self) -> Option<lotus_windows::WindowHandle> {

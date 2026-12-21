@@ -88,11 +88,20 @@ impl SettingsRuntime {
         }
     }
 
-    fn handle_disconnect(&mut self) {
-        if self.window.disconnected() {
-            self.icon_hydrator.request_settings(Vec::new());
-            self.window.close();
-            self.updates.discard_offer();
+    fn handle_disconnect(&mut self, applied: &DockSettings) {
+        if !self.window.disconnected() {
+            return;
+        }
+        self.icon_hydrator.request_settings(Vec::new());
+        self.updates.discard_offer();
+        if let Some(request) = self.window.close()
+            && !self.open_at(applied, request.focus.as_ref(), request.setup)
+        {
+            show_error(
+                self.dock,
+                "Lotus Settings",
+                &AppError::SettingsUnavailable.to_string(),
+            );
         }
     }
 
