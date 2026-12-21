@@ -1,4 +1,4 @@
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::time::Instant;
 
 use lotus_dock::auto_hide::{AutoHide, Intent, Reveal};
@@ -11,6 +11,7 @@ use crate::error::AppError;
 pub(crate) struct AutoHideTick<'a> {
     now: Instant,
     pointer: OnceCell<DockPointer>,
+    sliding: Cell<bool>,
     enabled: bool,
     popup_open: bool,
     pub(crate) maximized: &'a MaximizedDisplays,
@@ -25,10 +26,15 @@ impl<'a> AutoHideTick<'a> {
         Self {
             now: Instant::now(),
             pointer: OnceCell::new(),
+            sliding: Cell::new(false),
             enabled,
             popup_open,
             maximized,
         }
+    }
+
+    pub(crate) fn any_sliding(&self) -> bool {
+        self.sliding.get()
     }
 
     pub(crate) fn update(
@@ -59,6 +65,9 @@ impl<'a> AutoHideTick<'a> {
         let frame = state.update(self.now, intent);
         if let Some(frame) = frame {
             surface.apply_reveal(frame)?;
+            if frame.sliding() {
+                self.sliding.set(true);
+            }
         }
         Ok(frame)
     }

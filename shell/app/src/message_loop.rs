@@ -367,8 +367,10 @@ impl MessageLoop<'_, '_> {
             }
         }
         let monitors_changed = self.shell.sync_monitor_auto_hide(&tick)?;
-        self.auto_hide_transition = frame.is_some() || monitors_changed;
-        Ok(self.auto_hide_transition)
+        // Present terminal frames and deferred monitor changes on this pass.
+        // Only a slide still in progress needs another transition heartbeat.
+        self.auto_hide_transition = tick.any_sliding();
+        Ok(frame.is_some() || monitors_changed)
     }
 
     fn refresh_tracked_windows(
