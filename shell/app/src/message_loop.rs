@@ -233,6 +233,8 @@ impl MessageLoop<'_, '_> {
                     }
                 }
                 DesktopAction::ShowDesktop => self.shell.toggle_desktop(),
+                DesktopAction::MinimizeAll => self.shell.minimize_all(),
+                DesktopAction::UndoMinimizeAll => self.shell.undo_minimize_all(),
                 DesktopAction::Files | DesktopAction::Snip => {
                     use crate::desktop::actions::{SystemAction, execute_system_action};
                     let action = if matches!(action, DesktopAction::Snip) {

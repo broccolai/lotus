@@ -283,9 +283,7 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
         let readiness =
             InputReadiness::from_bits(state.shared.readiness.load(Ordering::Acquire));
         let pressed = state.sequence.pressed_keys();
-        let shift = state.standalone
-            && key == crate::desktop::SNIP
-            && pressed.windows_chord(event, true);
+        let shift = state.standalone && pressed.windows_chord(event, true);
         let shortcut = state.standalone && (shift || pressed.windows_chord(event, false));
         let decision = state.sequence.transition(event, readiness.switcher);
         if shortcut

@@ -77,6 +77,19 @@ impl ShellRuntime {
         dock.update_activity(activity, &mut self.monitors)
     }
 
+    pub(crate) fn minimize_all(&mut self) {
+        if let DesktopServices::Shell { show_desktop, .. } = &mut self.desktop {
+            let view = self.applications.view();
+            show_desktop.minimize_all(view.assignments().by_window.keys().copied());
+        }
+    }
+
+    pub(crate) fn undo_minimize_all(&mut self) {
+        if let DesktopServices::Shell { show_desktop, .. } = &mut self.desktop {
+            show_desktop.undo_minimize_all();
+        }
+    }
+
     pub(crate) fn toggle_desktop(&mut self) {
         if let DesktopServices::Shell { show_desktop, .. } = &mut self.desktop {
             let view = self.applications.view();
