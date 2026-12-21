@@ -15,7 +15,7 @@ when the first finding lands. Check related areas before filing a duplicate.
 | Snap flyout stability | `snap.md` |
 | Idle CPU and wakeups | `idle.md` |
 | Architecture and code quality | `architecture.md` |
-| Dock grouping and pinned apps | `grouping.md` |
+| Dock grouping and pinned apps | [grouping.md](grouping.md) |
 
 ## What to record
 
