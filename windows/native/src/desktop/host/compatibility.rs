@@ -2,7 +2,7 @@
 //! Optional integrations never gate unrelated capabilities.
 use windows::core::GUID;
 
-use super::verified::{self, Image};
+use super::verified::{self, Image, Mismatch};
 use super::windows_directory;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,6 +22,12 @@ pub enum Finding {
         file: &'static str,
         actual: [u8; 32],
     },
+    /// The revision-only comparison passed, but local trust was not established.
+    CatalogUnverified {
+        file: &'static str,
+        actual: [u8; 32],
+        error: String,
+    },
     ImageUnavailable {
         file: &'static str,
         error: std::io::Error,
@@ -36,7 +42,11 @@ pub enum Finding {
         error: String,
     },
     SymbolCache(String),
-    StartupClass(&'static str),
+    StartupClassChanged(&'static str),
+    StartupClassUnavailable {
+        class: &'static str,
+        error: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,6 +93,9 @@ impl std::fmt::Display for Finding {
             Self::ImageChanged { file, .. } => {
                 write!(f, "Unverified Windows build for {file}")
             }
+            Self::CatalogUnverified { file, error, .. } => {
+                write!(f, "Cannot verify the servicing catalog for {file}: {error}")
+            }
             Self::ImageUnavailable { file, error } => {
                 write!(f, "Cannot verify {file}: {error}")
             }
@@ -92,7 +105,12 @@ impl std::fmt::Display for Finding {
             Self::RegistrationUnavailable { file, class, error } => {
                 write!(f, "Cannot verify {file} ({class:?}): {error}")
             }
-            Self::StartupClass(class) => write!(f, "Cannot verify {class}"),
+            Self::StartupClassChanged(class) => {
+                write!(f, "Unexpected registration for {class}")
+            }
+            Self::StartupClassUnavailable { class, error } => {
+                write!(f, "Cannot verify {class}: {error}")
+            }
             Self::SymbolCache(error) => f.write_str(error),
         }
     }
@@ -134,16 +152,32 @@ fn inspect(request: Option<Capability>) -> std::io::Result<Assessment> {
         let path = system.join(file);
         match verified::mismatch(&path, file, image.digest) {
             Ok(None) => {}
-            Ok(Some(actual)) => {
+            Ok(Some(Mismatch::Catalog { actual, error })) => {
+                report.push((
+                    scope,
+                    Finding::CatalogUnverified {
+                        file,
+                        actual,
+                        error,
+                    },
+                ));
+            }
+            Ok(Some(Mismatch::Changed(actual))) => {
                 report.push((scope, Finding::ImageChanged { file, actual }));
             }
             Err(error) => report.push((scope, Finding::ImageUnavailable { file, error })),
         }
         if scope == Startup {
             for class in [verified::STATICS, verified::ACTIVATOR] {
-                if !verified::winrt_registered(class, &path).unwrap_or(false) {
-                    report.push((scope, Finding::StartupClass(class)));
-                }
+                let finding = match verified::winrt_registered(class, &path) {
+                    Ok(true) => continue,
+                    Ok(false) => Finding::StartupClassChanged(class),
+                    Err(error) => Finding::StartupClassUnavailable {
+                        class,
+                        error: error.to_string(),
+                    },
+                };
+                report.push((scope, finding));
             }
         }
     }

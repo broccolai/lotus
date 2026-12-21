@@ -21,11 +21,16 @@ pub(super) fn registered(class: &GUID, file: &str, path: &Path) -> Result<bool> 
         || location.eq_ignore_ascii_case(&path.to_string_lossy()))
 }
 
+pub(super) enum Mismatch {
+    Changed([u8; 32]),
+    Catalog { actual: [u8; 32], error: String },
+}
+
 pub(super) fn mismatch(
     path: &Path,
     file: &str,
     expected: [u8; 32],
-) -> std::io::Result<Option<[u8; 32]>> {
+) -> std::io::Result<Option<Mismatch>> {
     let mut input = File::open(path)?;
     let actual = image_digest(&mut input)?;
     if actual == expected {
@@ -39,12 +44,12 @@ pub(super) fn mismatch(
         input.read_exact(&mut bytes)?;
         if layout.matches(&mut bytes, expected) {
             input.rewind()?;
-            if catalog::trusted(path, &input) {
-                return Ok(None);
-            }
+            return Ok(catalog::verify(path, &input)
+                .err()
+                .map(|error| Mismatch::Catalog { actual, error }));
         }
     }
-    Ok(Some(actual))
+    Ok(Some(Mismatch::Changed(actual)))
 }
 
 fn image_digest(input: &mut File) -> std::io::Result<[u8; 32]> {
