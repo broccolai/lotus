@@ -74,10 +74,11 @@ impl Settings {
         ];
         let actions = layout::actions(actions.map(super::workspace::footer_action));
         let footer = container(actions).width(Fill).align_x(Right);
-        let body = if self.page == Page::Appearance && session.pending.is_none() {
-            body
-        } else {
-            layout::scroll(container(body).padding([0, 16]).width(Fill), None)
+        // Preference pages own their scroll viewport, including the app list while loading.
+        let body = match session.pending {
+            None => body,
+            Some(Pending::Apps) if self.page == Page::Apps => body,
+            _ => settings::preferences([body]),
         };
         let footer =
             iced::widget::column([Element::from(footer)].into_iter().chain(feedback))

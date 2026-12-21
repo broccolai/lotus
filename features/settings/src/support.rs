@@ -1,9 +1,12 @@
 use iced::Element;
 use lotus_framework_ui::controls::Button;
+use lotus_framework_ui::icons::Icon;
 use lotus_framework_ui::popup::{self, Confirmation};
 use lotus_framework_ui::settings;
 use lotus_framework_ui::status::{self, Kind};
 use lotus_settings_protocol::{DesktopMode, SupportAction, SupportOutcome};
+
+use super::workspace::section;
 
 const RESET: &str = "lotus-support-reset";
 
@@ -90,7 +93,7 @@ impl State {
             SupportOutcome::Exported => Some((
                 Kind::Success,
                 match action {
-                    Some(SupportAction::ExportDiagnostics) => "Debug snapshot saved.",
+                    Some(SupportAction::ExportDiagnostics) => "Diagnostic report saved.",
                     _ => "Settings backup saved.",
                 },
             )),
@@ -129,43 +132,39 @@ impl State {
     ) -> Element<'_, Event> {
         let enabled = interactive && pending.is_none();
         let mut sections = if self.restart_required {
-            vec![settings::section(
+            vec![section(
                 "Recovery",
                 [action_row(
                     "Finish resetting Lotus",
-                    "Your previous settings are backed up.",
-                    "Restart Lotus",
+                    "Restart",
                     SupportAction::FinishReset,
                     enabled,
                 )],
             )]
         } else {
             vec![
-                settings::section(
+                section(
                     "Exports",
                     [
                         action_row(
                             "Settings backup",
-                            "Save a copy of your applied settings.",
-                            "Export settings…",
+                            "Export…",
                             SupportAction::ExportSettings,
                             enabled,
                         ),
                         action_row(
-                            "Debug snapshot",
-                            "Save a report about Lotus and its Windows integration.",
-                            "Export snapshot…",
+                            "Diagnostic report",
+                            "Export…",
                             SupportAction::ExportDiagnostics,
                             enabled,
                         ),
                     ],
                 ),
-                settings::section("Recovery", {
+                section("Recovery", {
                     let mut rows = Vec::new();
                     if self.welcome_repair {
                         rows.push(action_row(
-                            "Desktop at sign-in",
-                            "Wait for your wallpaper before leaving Welcome.",
+                            "Wallpaper at sign-in",
                             "Repair",
                             SupportAction::RepairWelcome,
                             enabled,
@@ -174,15 +173,13 @@ impl State {
                     if self.mode == DesktopMode::Shell {
                         rows.push(action_row(
                             "Windows integration",
-                            "Refresh dock placement and input.",
-                            "Restart integration",
+                            "Restart",
                             SupportAction::RestartIntegration,
                             enabled,
                         ));
                     }
                     rows.push(action_row(
-                        "Reset Lotus",
-                        "Back up settings and restore the defaults.",
+                        "Lotus settings",
                         "Reset…",
                         SupportAction::Reset,
                         enabled,
@@ -197,7 +194,7 @@ impl State {
         if let Some((kind, text)) = feedback {
             sections.push(status::Notice::new(kind, text).view());
         }
-        settings::page(iced::widget::container(settings::groups(sections)).padding([0, 16]))
+        settings::preferences(sections)
     }
 
     pub(super) fn panel<M: Clone + 'static>(
@@ -226,18 +223,24 @@ impl State {
 
 fn action_row(
     label: &str,
-    detail: &str,
     button: &str,
     action: SupportAction,
     enabled: bool,
 ) -> Element<'static, Event> {
+    let icon = match action {
+        SupportAction::ExportSettings => Icon::Settings,
+        SupportAction::ExportDiagnostics => Icon::Database,
+        SupportAction::RepairWelcome => Icon::Monitor,
+        SupportAction::RestartIntegration | SupportAction::FinishReset => Icon::Refresh,
+        SupportAction::Reset => Icon::Return,
+    };
     let message = Event::Run(action);
     let message = enabled.then_some(message);
     let action = match action {
         SupportAction::Reset => popup::dialog_trigger(RESET, button, message),
         _ => Button::new(button, message).view(),
     };
-    settings::action_row(label, detail, action)
+    settings::preference_line(icon, label, action)
 }
 
 const fn pending_message(action: SupportAction) -> &'static str {
@@ -258,7 +261,9 @@ const fn failure_message(action: Option<SupportAction>) -> &'static str {
             "Could not repair sign-in. Approve with the same account."
         }
         Some(SupportAction::ExportSettings) => "Lotus could not export its settings.",
-        Some(SupportAction::ExportDiagnostics) => "Lotus could not save a debug snapshot.",
+        Some(SupportAction::ExportDiagnostics) => {
+            "Lotus could not save a diagnostic report."
+        }
         Some(SupportAction::Reset) => "Lotus could not reset its settings.",
         _ => "Lotus could not finish this action.",
     }

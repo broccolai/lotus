@@ -99,33 +99,6 @@ pub(super) fn footer_action(
         .into()
 }
 
-pub(super) fn line<'a, M: 'a>(label: &str, value: Element<'a, M>) -> Element<'a, M> {
-    // Color swatches and paired actions can wrap. Reserve one control height,
-    // but let additional lines enlarge the row before placing its divider.
-    container(
-        row![
-            container(theme::body(label)).center_y(32),
-            container(value).width(Fill).align_x(iced::Right),
-        ]
-        .align_y(Center)
-        .spacing(12),
-    )
-    .padding([0, 8])
-    .width(Fill)
-    .into()
-}
-
-pub(super) fn rows<'a, M: 'a>(
-    items: impl IntoIterator<Item = Element<'a, M>>,
-) -> Element<'a, M> {
-    layout::divided_rows(
-        items
-            .into_iter()
-            .map(|item| container(item).padding([8.5, 0.0]).width(Fill).into()),
-        layout::RowDivider::Text,
-    )
-}
-
 fn destination(
     page: Page,
     active: Page,
@@ -207,22 +180,22 @@ pub(super) fn section<'a, M: 'a>(
     items: impl IntoIterator<Item = Element<'a, M>>,
 ) -> Element<'a, M> {
     column![
-        container(layout::section_heading(title)).padding([0, 8]),
-        rows(items)
+        lotus_framework_ui::workspace::heading(title, None, None),
+        lotus_framework_ui::settings::preference_group(items)
     ]
-    .spacing(4)
+    .spacing(8)
     .into()
 }
 
-pub(super) fn range<'a, M: 'a>(
+pub(super) fn switch<M: Clone + 'static>(
+    icon: Icon,
     label: &str,
-    slider: Element<'a, M>,
-    readout: String,
-) -> Element<'a, M> {
-    line(
-        label,
-        lotus_framework_ui::settings::range_readout(slider, readout),
-    )
+    value: bool,
+    on_toggle: fn(bool) -> M,
+) -> Element<'static, M> {
+    lotus_framework_ui::ui::switch(label, value, on_toggle(!value))
+        .preference(icon)
+        .view()
 }
 
 pub(super) fn mark<'a, M: 'a>(size: f32) -> Element<'a, M> {

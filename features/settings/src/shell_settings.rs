@@ -1,8 +1,11 @@
 //! The taskbar, status and search pages use the shared Settings geometry.
 
 use iced::Element;
-use lotus_framework_ui::{fields, settings};
+use lotus_framework_ui::icons::{Icon, Tabler};
+use lotus_framework_ui::{fields, layout, settings, theme};
 use lotus_settings_protocol::{DockZone, SearchOptions, StatusOptions, TaskbarOptions};
+
+use super::workspace::{section, switch};
 
 #[derive(Clone, Copy, Debug)]
 pub enum TaskbarEdit {
@@ -46,70 +49,100 @@ impl TaskbarEdit {
 pub fn taskbar(value: TaskbarOptions) -> Element<'static, TaskbarEdit> {
     use TaskbarEdit as Edit;
 
-    let sections = vec![
-        super::workspace::section(
+    settings::preferences([
+        section(
             "Visibility",
             [
-                switch("Application dock", value.show_app_dock, Edit::ShowDock),
                 switch(
+                    Icon::Layers,
+                    "Show dock",
+                    value.show_app_dock,
+                    Edit::ShowDock,
+                ),
+                switch(
+                    Icon::Fit,
                     "Hide in fullscreen",
                     value.hide_when_fullscreen,
                     Edit::HideFullscreen,
                 ),
-                switch("Auto-hide", value.auto_hide_dock, Edit::AutoHide),
                 switch(
-                    "All monitors",
+                    Icon::Minimize,
+                    "Auto-hide",
+                    value.auto_hide_dock,
+                    Edit::AutoHide,
+                ),
+                switch(
+                    Icon::Monitor,
+                    "Show on all monitors",
                     value.show_on_all_monitors,
                     Edit::AllMonitors,
                 ),
             ],
         ),
-        super::workspace::section(
+        section(
             "Layout",
             [
                 position("Dock position", value.dock_zone, Edit::Position),
                 switch(
-                    "Desktop button",
+                    Icon::Sidebar,
+                    "Show desktop button",
                     value.show_desktop_button,
                     Edit::DesktopButton,
                 ),
                 switch(
+                    Icon::Dimming,
                     "Running indicators",
                     value.show_running_indicators,
                     Edit::RunningIndicators,
                 ),
-                switch("App icon badges", value.show_app_badges, Edit::AppBadges),
+                switch(
+                    Icon::Bell,
+                    "App icon badges",
+                    value.show_app_badges,
+                    Edit::AppBadges,
+                ),
+            ],
+        ),
+        section(
+            "Size and spacing",
+            [
                 dimension(
+                    Icon::Fit,
                     "Icon size",
                     value.icon_size,
                     TaskbarOptions::ICON_SIZE,
                     Edit::IconSize,
                 ),
                 dimension(
+                    Icon::Layers,
                     "Item spacing",
                     value.item_spacing,
                     TaskbarOptions::ITEM_SPACING,
                     Edit::ItemSpacing,
                 ),
                 dimension(
+                    Icon::Sidebar,
                     "Horizontal padding",
                     value.horizontal_padding,
                     TaskbarOptions::HORIZONTAL_PADDING,
                     Edit::HorizontalPadding,
                 ),
                 dimension(
+                    Icon::Overlay,
                     "Vertical padding",
                     value.vertical_padding,
                     TaskbarOptions::VERTICAL_PADDING,
                     Edit::VerticalPadding,
                 ),
                 dimension(
+                    Icon::Minimize,
                     "Bottom offset",
                     value.bottom_offset,
                     TaskbarOptions::EDGE_OFFSET,
                     Edit::BottomOffset,
                 ),
                 dimension(
+                    Icon::Monitor,
                     "Screen edge inset",
                     value.screen_edge_inset,
                     TaskbarOptions::EDGE_OFFSET,
@@ -117,8 +150,7 @@ pub fn taskbar(value: TaskbarOptions) -> Element<'static, TaskbarEdit> {
                 ),
             ],
         ),
-    ];
-    settings::groups(sections)
+    ])
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -159,35 +191,72 @@ impl StatusEdit {
 pub fn status(value: StatusOptions) -> Element<'static, StatusEdit> {
     use StatusEdit as Edit;
 
-    settings::groups([
-        super::workspace::section(
+    settings::preferences([
+        section(
             "System status",
             [
-                switch("Show status", value.show_system_status, Edit::ShowStatus),
+                switch(
+                    Icon::Options,
+                    "Show status",
+                    value.show_system_status,
+                    Edit::ShowStatus,
+                ),
                 position(
                     "Status position",
                     value.system_status_zone,
                     Edit::StatusPosition,
                 ),
-                switch("Volume", value.show_volume_status, Edit::Volume),
-                switch("HDR", value.show_hdr_status, Edit::Hdr),
-                switch("Network", value.show_network_status, Edit::Network),
+                switch(Icon::Bell, "Volume", value.show_volume_status, Edit::Volume),
+                switch(Icon::Dimming, "HDR", value.show_hdr_status, Edit::Hdr),
                 switch(
+                    Icon::Monitor,
+                    "Network",
+                    value.show_network_status,
+                    Edit::Network,
+                ),
+                switch(
+                    Icon::Layers,
                     "Background apps",
                     value.show_background_apps_status,
                     Edit::BackgroundApps,
                 ),
-                switch("Clock", value.show_date_time_status, Edit::Clock),
-                dependent("Show date", value.show_date_in_status, Edit::Date),
-                dependent("24-hour time", value.use_24_hour_time, Edit::Use24HourTime),
             ],
         ),
-        super::workspace::section(
+        section(
+            "Date and time",
+            [
+                switch(
+                    Icon::Clock,
+                    "Clock",
+                    value.show_date_time_status,
+                    Edit::Clock,
+                ),
+                switch(
+                    Icon::Tabler(Tabler::CalendarEvent),
+                    "Show date",
+                    value.show_date_in_status,
+                    Edit::Date,
+                ),
+                switch(
+                    Icon::Clock,
+                    "24-hour time",
+                    value.use_24_hour_time,
+                    Edit::Use24HourTime,
+                ),
+            ],
+        ),
+        section(
             "Media",
             [
-                switch("Media controls", value.show_media_controls, Edit::ShowMedia),
+                switch(
+                    Icon::Overlay,
+                    "Media controls",
+                    value.show_media_controls,
+                    Edit::ShowMedia,
+                ),
                 position("Media position", value.media_zone, Edit::MediaPosition),
-                dependent(
+                switch(
+                    Icon::Info,
                     "Track details",
                     value.show_media_metadata,
                     Edit::MediaMetadata,
@@ -223,41 +292,29 @@ pub fn search(
     let mut rows = Vec::new();
     if mode != lotus_settings_protocol::DesktopMode::Shell {
         rows.extend([
-            switch("Enable search", value.search_enabled, Edit::Enabled),
-            dependent(
-                "Open search with the Windows key",
+            switch(
+                Icon::Search,
+                "Enable search",
+                value.search_enabled,
+                Edit::Enabled,
+            ),
+            switch(
+                Icon::Shell,
+                "Open with the Windows key",
                 value.search_open_with_windows_key,
                 Edit::WindowsKey,
             ),
         ]);
     }
     rows.push(integer(
+        Icon::Search,
         "Result limit",
         value.search_result_limit,
         SearchOptions::RESULT_LIMIT,
         "",
         Edit::ResultLimit,
     ));
-    super::workspace::rows(rows)
-}
-
-fn switch<M: Clone + 'static>(
-    label: &str,
-    value: bool,
-    on_toggle: fn(bool) -> M,
-) -> Element<'static, M> {
-    lotus_framework_ui::ui::switch(label, value, on_toggle(!value)).view()
-}
-
-fn dependent<M: Clone + 'static>(
-    label: &str,
-    value: bool,
-    on_toggle: fn(bool) -> M,
-) -> Element<'static, M> {
-    iced::widget::container(switch(label, value, on_toggle))
-        .padding(iced::Padding::ZERO.left(16))
-        .width(iced::Fill)
-        .into()
+    settings::preferences([section("Search", rows)])
 }
 
 fn position<M: Clone + 'static>(
@@ -265,22 +322,33 @@ fn position<M: Clone + 'static>(
     value: DockZone,
     on_select: fn(DockZone) -> M,
 ) -> Element<'static, M> {
-    super::workspace::line(
+    settings::preference_line(
+        Icon::Location,
         label,
-        fields::choice(&DockZone::ALL, Some(value), on_select),
+        settings::segmented_choice(
+            [
+                (DockZone::Left, "Left"),
+                (DockZone::Center, "Center"),
+                (DockZone::Right, "Right"),
+            ],
+            value,
+            on_select,
+        ),
     )
 }
 
 fn dimension<M: Clone + 'static>(
+    icon: Icon,
     label: &str,
     value: u32,
     bounds: (u32, u32),
     on_change: fn(u32) -> M,
 ) -> Element<'static, M> {
-    integer(label, value, bounds, " DIP", on_change)
+    integer(icon, label, value, bounds, " DIP", on_change)
 }
 
 fn integer<M: Clone + 'static>(
+    icon: Icon,
     label: &str,
     value: u32,
     (minimum, maximum): (u32, u32),
@@ -303,5 +371,17 @@ fn integer<M: Clone + 'static>(
             on_change(step)
         }),
     );
-    super::workspace::range(label, slider, format!("{value}{unit}"))
+    // Give the slider the remaining width when the sidebar leaves little room.
+    let readout = settings::range_readout(slider, format!("{value}{unit}"));
+    layout::control_row(
+        iced::widget::row![
+            iced::widget::container(layout::icon_label(icon, theme::body(label)))
+                .width(158),
+            iced::widget::container(readout)
+                .width(iced::Fill)
+                .align_x(iced::Right),
+        ]
+        .align_y(iced::Center)
+        .spacing(8),
+    )
 }

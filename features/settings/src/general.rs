@@ -2,10 +2,11 @@
 
 use iced::Element;
 use lotus_framework_ui::controls::Button;
-use lotus_framework_ui::layout;
+use lotus_framework_ui::icons::{Icon, Phosphor};
+use lotus_framework_ui::{layout, settings};
 use lotus_settings_protocol::{GeneralOptions, MascotSelection, UpdateChannel};
 
-use super::workspace;
+use super::workspace::{section, switch};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Edit {
@@ -25,30 +26,42 @@ pub fn view(general: GeneralOptions, mascot: MascotSelection) -> Element<'static
         "Choose image"
     };
     let choose_image = Button::new(label, Edit::ChooseImage).view();
-    let restore =
-        custom.then(|| Button::new("Restore Lotus icon", Edit::RestoreImage).view());
+    let restore = custom.then(|| Button::new("Restore default", Edit::RestoreImage).view());
     let images = layout::actions([choose_image].into_iter().chain(restore));
 
-    workspace::rows([
-        toggle(
-            "Show unpinned running applications",
-            general.show_unpinned_running_apps,
-            Edit::UnpinnedApps,
+    settings::preferences([
+        section(
+            "Dock",
+            [
+                settings::preference_line(
+                    Phosphor::FlowerLotus.into(),
+                    "Dock image",
+                    images,
+                ),
+                switch(
+                    Icon::Layers,
+                    "Show unpinned running apps",
+                    general.show_unpinned_running_apps,
+                    Edit::UnpinnedApps,
+                ),
+            ],
         ),
-        toggle(
-            "Replace Alt+Tab with lotus",
-            general.alt_tab_enabled,
-            Edit::AltTab,
-        ),
-        workspace::line("Dock image", images),
-        toggle(
-            "Prerelease updates",
-            general.update_channel == UpdateChannel::Alpha,
-            Edit::Prerelease,
+        section(
+            "System",
+            [
+                switch(
+                    Icon::Overlay,
+                    "Use Lotus for Alt+Tab",
+                    general.alt_tab_enabled,
+                    Edit::AltTab,
+                ),
+                switch(
+                    Icon::Update,
+                    "Prerelease updates",
+                    general.update_channel == UpdateChannel::Alpha,
+                    Edit::Prerelease,
+                ),
+            ],
         ),
     ])
-}
-
-fn toggle(label: &str, value: bool, on_toggle: fn(bool) -> Edit) -> Element<'static, Edit> {
-    lotus_framework_ui::ui::switch(label, value, on_toggle(!value)).view()
 }
