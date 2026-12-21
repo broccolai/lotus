@@ -114,10 +114,6 @@ pub(super) fn switch(
     };
     let (owner, popup) = destination(window, target)?;
     let destination = popup.map_or(owner, |p| p.hwnd);
-    if switch.is_none() && !unsafe { IsIconic(owner) }.as_bool() {
-        // SW_RESTORE could unmaximize a visible app if the export is absent.
-        return super::focus_visible(window, target);
-    }
     let denied = ActivationError::PresentationDenied {
         window,
         operation: "restore",
