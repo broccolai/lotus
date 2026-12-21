@@ -76,6 +76,34 @@ calls _OnAltTab at 897a0. This is independent of the launcher subscription.
 A native activation callback alone would not supply Lotus switcher cycling,
 reverse, modifier release and cancellation semantics.
 
+### Borderless foreground comparison, 21 December 2026
+
+An offline 26300.10251 guest reproduced failed keyboard switching without a
+game. Seed an editor B, then foreground a separate normal, non-topmost
+borderless form A covering the 1024×768 screen. B stays visible and restored.
+Hold Alt, tap Tab, sample foreground and GUI focus, then release Alt. Check
+again at 250 and 1250 ms. Send a test character only if B owns both.
+
+| Session | While held | After release |
+| --- | --- | --- |
+| Explorer control | Explorer owned foreground and focus | B owned both at 250 ms and received the character. Return to A passed. |
+| Lotus 8fc1e8a | A retained both | SwitchToThisWindow requested B. The one-second check found B unminimized and unfocused. |
+| Lotus f699349 | A retained both | The desktop's AllowSetForegroundWindow request and the dock foreground request were both denied. |
+| Lotus 95d1bae | The switcher failed to claim focus at entry | Transfer before hiding also failed. |
+
+All three Lotus switchers were visible and uncloaked in 18/18 samples.
+These experimental changes were removed. The keyboard hook sees the chord
+but the dock has no demonstrated foreground entitlement from it. A click
+can change the last input recipient under the
+[foreground rules](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setforegroundwindow).
+Mouse input and League itself were not tested. The installed pre.11 log
+records foreground denials without app names.
+
+Next compare the original Windows hotkey delivery described above with the
+hook path, before the switcher opens. Retain Lotus selection and cancellation.
+Verify Escape, rapid release and typing in the actual destination. Avoid
+delayed focus retries that could interrupt a subsequent user action.
+
 ## Why the launcher stays
 
 XamlLauncher publishes SID_ImmersiveLauncher
