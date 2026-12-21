@@ -98,6 +98,11 @@ impl WorkAreas {
     }
 
     pub fn sync(&mut self, settings: &DockSettings, dock: &DockWindow) {
+        if !settings.show_on_all_monitors {
+            // Even a failed refresh must retire the old replica placements.
+            // Keep the leases themselves until Windows accepts each release.
+            dock.set_secondary_reservations(Vec::new());
+        }
         if let Err(error) = self.update(settings, dock, |_, area| set_area(area)) {
             crate::diagnostics::record_message("desktop.work_area", &error.to_string());
         }
@@ -111,7 +116,13 @@ impl WorkAreas {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut secondary = Vec::new();
         let mut release_error = None;
-        for screen in all_displays()? {
+        let mut displays = all_displays()?;
+        if !settings.show_on_all_monitors && !self.0.is_empty() {
+            // Release the former primary before any fallible DPI, sizing or
+            // placement work on its replacement. Enumeration order can vary.
+            displays.sort_by_key(|screen| screen.is_primary());
+        }
+        for screen in displays {
             let key = monitor_key(screen);
             // Keep disconnected monitors until they return. Relinquish ownership
             // if another application changed the bottom edge in the meantime.

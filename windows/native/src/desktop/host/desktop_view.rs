@@ -10,10 +10,12 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{E_POINTER, HANDLE, HWND, LPARAM, LRESULT, S_OK, WPARAM};
+use windows::Win32::Foundation::{
+    E_POINTER, HANDLE, HWND, LPARAM, LRESULT, POINT, S_OK, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
-    MONITOR_DEFAULTTOPRIMARY, MonitorFromWindow, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
-    RedrawWindow,
+    MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow, RDW_ERASE,
+    RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
 };
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -243,15 +245,25 @@ unsafe extern "system" fn display_change(
     id: usize,
     anchor: usize,
 ) -> LRESULT {
-    if message >= 0xc000 && message == monitor_message() {
+    let dock_changed = message >= 0xc000 && message == monitor_message();
+    if dock_changed || matches!(message, WM_DISPLAYCHANGE | WM_SETTINGCHANGE) {
         let anchor = HWND(std::ptr::with_exposed_provenance_mut(anchor));
-        if let Err(error) = refresh_monitor(anchor) {
+        let result = if dock_changed {
+            refresh_monitor(anchor)
+        } else {
+            // The desktop can receive the broadcast before the dock moves.
+            // Its destination is the primary display, which contains (0, 0).
+            unsafe {
+                let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+                SetPropW(anchor, w!("TaskbarMonitor"), Some(HANDLE(monitor.0)))
+            }
+        };
+        if let Err(error) = result {
             crate::diagnostics::record_message("shell.desktop_monitor", &error.to_string());
         }
-        return LRESULT(0);
-    }
-    if matches!(message, WM_DISPLAYCHANGE | WM_SETTINGCHANGE) {
-        let _ = refresh_monitor(HWND(std::ptr::with_exposed_provenance_mut(anchor)));
+        if dock_changed {
+            return LRESULT(0);
+        }
     }
     if message == WM_NCDESTROY {
         let _ = unsafe { RemoveWindowSubclass(hwnd, Some(display_change), id) };
