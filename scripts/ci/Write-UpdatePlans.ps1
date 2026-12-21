@@ -50,6 +50,11 @@ function Get-ComponentPlan([string]$tag, $current) {
             $dock = $true
             continue
         }
+        # Only the dock builds the installed search catalog and resolves window identities.
+        if ($file -in 'shell/core/src/application/installed.rs','windows/native/src/applications/identity.rs') {
+            $dock = $true
+            continue
+        }
         # Dock surfaces own these window messages. They never cross the supervisor or Settings protocols.
         if ($file -match '^windows/native/src/window/(events|procedure|procedure/pointer_capture)\.rs$') {
             $dock = $true
