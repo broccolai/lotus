@@ -108,17 +108,7 @@ pub(super) fn restart_integration(
     )
 }
 
-pub(super) fn run_support(
-    action: SupportAction,
-    replies: &SettingsReplies,
-    context: &mut SettingsEventContext<'_>,
-) {
-    if let Some(outcome) = support(action, replies, context) {
-        let _ = replies.try_send(Reply::Support(outcome));
-    }
-}
-
-fn support(
+pub(super) fn support(
     action: SupportAction,
     replies: &SettingsReplies,
     context: &mut SettingsEventContext<'_>,

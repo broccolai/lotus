@@ -1,34 +1,13 @@
 use lotus_core::settings::DockSettings;
-use lotus_settings_protocol::{Reply, SetupAction, SetupOutcome};
+use lotus_settings_protocol::{SetupAction, SetupOutcome};
 
+use super::SettingsReplies;
 use super::draft::prepare_settings;
-use super::{SettingsEvent, SettingsReplies, SettingsWindow};
 use crate::settings::persistence::{
     PersistenceRequestError, SettingsPersistence, SettingsSaveReason,
 };
 
-impl SettingsWindow {
-    pub(super) fn handle_setup(
-        &mut self,
-        action: SetupAction,
-        replies: &SettingsReplies,
-        settings: &DockSettings,
-        persistence: &SettingsPersistence,
-    ) -> SettingsEvent {
-        let outcome = if self.first_run() {
-            submit_setup(settings, persistence, action, replies)
-        } else {
-            Some(SetupOutcome::Failed)
-        };
-        if let Some(outcome) = outcome {
-            let _ = replies.try_send(Reply::Setup(outcome));
-        }
-        SettingsEvent::Handled
-    }
-}
-
-// As with Apply, a queued write replies through its completion.
-fn submit_setup(
+pub(super) fn submit_setup(
     settings: &DockSettings,
     persistence: &SettingsPersistence,
     action: SetupAction,

@@ -1,16 +1,16 @@
-use lotus_settings_protocol::{Reply, SetupOutcome, SupportAction};
+use lotus_settings_protocol::{Reply, Request, SetupOutcome, SupportAction};
 use lotus_windows::applications::window_tracker::WindowTracker;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::system::dialog::show_error;
 
 use super::commit::apply_persisted_settings;
-use super::support::{complete_reset_lotus, run_support};
+use super::setup::submit_setup;
+use super::support::{complete_reset_lotus, support};
 use crate::ShellRuntime;
 use crate::desktop::recovery::IntegrationRecovery;
 use crate::features::dock::DockRuntime;
 use crate::features::dock::primary::PrimaryDock;
 use crate::presentation::PresentationChange;
-use crate::settings::SettingsEvent;
 use crate::settings::persistence::{PersistenceCompletion, SettingsSaveReason};
 
 pub(crate) struct SettingsEventContext<'a> {
@@ -25,17 +25,61 @@ pub(crate) struct SettingsEventContext<'a> {
 pub(crate) fn drain_settings_event(
     context: &mut SettingsEventContext<'_>,
 ) -> Option<PresentationChange> {
-    let event = context
-        .shell
-        .dispatch_settings_request(context.dock_model.items())?;
-    // Ordinary edits affect the shell only when a durable write completes.
-    if let SettingsEvent::Support(action, replies) = event {
-        run_support(action, &replies, context);
-        if action == SupportAction::RestartIntegration {
-            return Some(PresentationChange::Frame);
+    let shell = &mut *context.shell;
+    let persistence = &shell.persistence;
+    let window = &mut shell.settings.window;
+    let (generation, request, replies) = window.next()?;
+    let mut presentation = PresentationChange::None;
+    // Onboarding accepts only Setup, and regular sessions cannot submit it.
+    let reply = match (window.first_run(), request) {
+        (true, Request::Setup(action)) => {
+            submit_setup(&shell.applied, persistence, action, &replies).map(Reply::Setup)
         }
+        (true, _) | (false, Request::Setup(_)) => Some(Reply::Setup(SetupOutcome::Failed)),
+        (false, Request::Apply(change)) => window.apply(
+            generation,
+            &change,
+            &replies,
+            &shell.applied,
+            persistence,
+            shell.session.profile,
+        ),
+        (false, Request::ChooseMascot) => Some(Reply::MascotPicked(
+            window.pick_mascot(persistence.directory()),
+        )),
+        (false, Request::Apps(request)) => {
+            let catalog = shell.applications.snapshot();
+            let (page, icons) = window.app_request(
+                request,
+                &shell.applied,
+                &catalog,
+                context.dock_model.items(),
+                persistence.directory(),
+            );
+            shell.settings.icon_hydrator.request_settings(icons);
+            Some(Reply::Apps(page))
+        }
+        (false, Request::Update(action)) => {
+            shell.settings.updates.handle_action(
+                window,
+                action,
+                shell.applied.update_channel,
+                &shell.session,
+            );
+            None
+        }
+        (false, Request::Support(action)) => {
+            if action == SupportAction::RestartIntegration {
+                presentation = PresentationChange::Frame;
+            }
+            support(action, &replies, context).map(Reply::Support)
+        }
+    };
+    // Deferred operations own their replies.
+    if let Some(reply) = reply {
+        let _ = replies.try_send(reply);
     }
-    Some(PresentationChange::None)
+    Some(presentation)
 }
 
 pub(crate) fn apply_persistence_completion(context: &mut SettingsEventContext<'_>) -> bool {
@@ -46,7 +90,7 @@ pub(crate) fn apply_persistence_completion(context: &mut SettingsEventContext<'_
     }
     let Some(completion) = context.shell.persistence.drain_completion() else {
         if !context.shell.persistence.has_pending_operation() {
-            context.shell.handle_settings_disconnect();
+            context.shell.settings.handle_disconnect();
         }
         return false;
     };
@@ -59,7 +103,12 @@ pub(crate) fn apply_persistence_completion(context: &mut SettingsEventContext<'_
                     generation,
                     replies,
                 } => {
-                    context.shell.settings_applied(generation, &replies);
+                    let shell = &mut *context.shell;
+                    shell
+                        .settings
+                        .window
+                        .app_icons_saved(generation, &shell.applied);
+                    let _ = replies.try_send(Reply::Applied(shell.applied.as_ref().into()));
                 }
                 SettingsSaveReason::Setup { replies } => {
                     let _ = replies.try_send(Reply::Setup(SetupOutcome::Saved));
@@ -94,7 +143,7 @@ pub(crate) fn apply_persistence_completion(context: &mut SettingsEventContext<'_
             SettingsSaveReason::Setup { replies, .. } => {
                 lotus_windows::diagnostics::record_message("settings.setup_save", &error);
                 let _ = replies.try_send(Reply::Setup(SetupOutcome::Failed));
-                context.shell.handle_settings_disconnect();
+                context.shell.settings.handle_disconnect();
             }
         },
         PersistenceCompletion::Reset { replies, result } => {

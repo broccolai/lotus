@@ -14,7 +14,7 @@ mod window;
 use applications::SettingsApplicationRecord;
 use lotus_core::dock::DockItem;
 use lotus_core::settings::DockSettings;
-use lotus_settings_protocol::{Reply, Request, SetupOptions, SetupOutcome, SupportAction};
+use lotus_settings_protocol::SetupOptions;
 use lotus_windows::WindowHandle;
 use lotus_windows::assets::icon_hydrator::{HydratedSettingsIcon, SettingsIconClient};
 use lotus_windows::system::dialog::show_error;
@@ -24,12 +24,6 @@ use window::SettingsWindow;
 
 use crate::ShellRuntime;
 use crate::error::AppError;
-
-/// Only actions that need desktop integration or process restart leave this module.
-pub(crate) enum SettingsEvent {
-    Handled,
-    Support(SupportAction, SettingsReplies),
-}
 
 pub(super) struct SettingsRuntime {
     dock: WindowHandle,
@@ -136,10 +130,6 @@ impl ShellRuntime {
         self.settings.open(&self.applied, Some(&record));
     }
 
-    pub(crate) fn handle_settings_disconnect(&mut self) {
-        self.settings.handle_disconnect();
-    }
-
     pub(crate) fn drain_update_results(&mut self) {
         self.settings
             .updates
@@ -155,76 +145,7 @@ impl ShellRuntime {
         self.settings.window.foreground_owner()
     }
 
-    pub(crate) fn settings_applied(&mut self, generation: u64, replies: &SettingsReplies) {
-        self.settings
-            .window
-            .app_icons_saved(generation, &self.applied);
-        let _ = replies.try_send(Reply::Applied(self.applied.as_ref().into()));
-    }
-
     pub(crate) fn has_pending_settings_events(&self) -> bool {
         self.settings.window.pending()
-    }
-
-    pub(crate) fn dispatch_settings_request(
-        &mut self,
-        items: &[DockItem],
-    ) -> Option<SettingsEvent> {
-        let persistence = &self.persistence;
-        let window = &mut self.settings.window;
-        let (generation, request, replies) = window.next()?;
-        if window.first_run() && !matches!(request, Request::Setup(_)) {
-            let _ = replies.try_send(Reply::Setup(SetupOutcome::Failed));
-            return Some(SettingsEvent::Handled);
-        }
-        let reply = match request {
-            Request::Apply(change) => window.apply(
-                generation,
-                &change,
-                &replies,
-                &self.applied,
-                persistence,
-                self.session.profile,
-            ),
-            Request::ChooseMascot => Some(Reply::MascotPicked(
-                window.pick_mascot(persistence.directory()),
-            )),
-            Request::Apps(request) => {
-                let catalog = self.applications.snapshot();
-                let (page, icons) = window.app_request(
-                    request,
-                    &self.applied,
-                    &catalog,
-                    items,
-                    persistence.directory(),
-                );
-                self.settings.icon_hydrator.request_settings(icons);
-                Some(Reply::Apps(page))
-            }
-            Request::Update(action) => {
-                self.settings.updates.handle_action(
-                    window,
-                    action,
-                    self.applied.update_channel,
-                    &self.session,
-                );
-                None
-            }
-            Request::Support(action) => {
-                return Some(SettingsEvent::Support(action, replies));
-            }
-            Request::Setup(action) => {
-                return Some(window.handle_setup(
-                    action,
-                    &replies,
-                    &self.applied,
-                    persistence,
-                ));
-            }
-        };
-        if let Some(reply) = reply {
-            let _ = replies.try_send(reply);
-        }
-        Some(SettingsEvent::Handled)
     }
 }
