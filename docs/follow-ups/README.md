@@ -10,7 +10,7 @@ when the first finding lands. Check related areas before filing a duplicate.
 | Windows update compatibility | [compatibility.md](compatibility.md) |
 | Native window tracking | [tracking.md](tracking.md) |
 | Jump Lists | `jump-lists.md` |
-| Native notification banners | `banners.md` |
+| Native notification banners | [banners.md](banners.md) |
 | Emoji picker and clipboard history | `emoji.md` |
 | Snap flyout stability | `snap.md` |
 | Idle CPU and wakeups | [idle.md](idle.md) |
