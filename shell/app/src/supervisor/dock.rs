@@ -35,6 +35,8 @@ pub(super) enum Poll {
 
 pub(super) struct Dock {
     child: Child,
+    launched: Instant,
+    payload: std::path::PathBuf,
     phase: Phase,
     misses: u8,
     healthy: u8,
@@ -54,7 +56,7 @@ impl Dock {
         } else {
             lotus_windows::update::dock_payload(executable)?
         };
-        let mut command = Command::new(payload);
+        let mut command = Command::new(&payload);
         command.arg("--standalone-shell");
         host::attach(&mut command, rehearsal);
         if settings {
@@ -68,6 +70,8 @@ impl Dock {
         record_message("shell.dock", &format!("Started PID {}", child.id()));
         Ok(Self {
             child,
+            launched: Instant::now(),
+            payload,
             phase: Phase::Starting,
             misses: 0,
             healthy: 0,
@@ -127,6 +131,19 @@ impl Dock {
 
     pub(super) fn poll(&mut self) -> Result<Poll> {
         let exited = self.child.try_wait()?;
+        if let Some(status) = exited.filter(|status| !status.success()) {
+            let context = match self.phase {
+                Phase::Starting => "shell.exit.dock_starting",
+                Phase::Ready { .. } => "shell.exit.dock_running",
+                Phase::Stopping(..) => "shell.exit.dock_stopping",
+            };
+            lotus_windows::diagnostics::record_child_failure(
+                context,
+                &self.payload,
+                status,
+                self.launched.elapsed(),
+            );
+        }
         if let Phase::Stopping(since, next) = self.phase {
             if exited.is_none() {
                 if since.elapsed() < STOP_GRACE {

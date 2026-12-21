@@ -21,6 +21,7 @@ use permission::{Mode, arm, cancel};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn main() -> ExitCode {
+    lotus_windows::diagnostics::install_panic_hook();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -89,9 +90,25 @@ fn run() -> Result<()> {
             }
             match lotus_windows::update::boot_payload(&launcher) {
                 Ok(Some(payload)) if executable == launcher => {
-                    return match Command::new(payload).status() {
+                    let started = std::time::Instant::now();
+                    return match Command::new(&payload).status() {
                         Ok(status) if status.success() => Ok(()),
-                        _ => return_to_windows(),
+                        Ok(status) => {
+                            lotus_windows::diagnostics::record_child_failure(
+                                "shell.exit.supervisor",
+                                &payload,
+                                status,
+                                started.elapsed(),
+                            );
+                            return_to_windows()
+                        }
+                        Err(error) => {
+                            lotus_windows::diagnostics::record_error(
+                                "shell.supervisor_start",
+                                &error,
+                            );
+                            return_to_windows()
+                        }
                     };
                 }
                 Ok(Some(payload)) if payload == executable => (),

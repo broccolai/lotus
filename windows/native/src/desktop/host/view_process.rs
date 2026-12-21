@@ -152,6 +152,20 @@ impl DesktopView {
     }
 
     fn log_exit(&self, status: std::process::ExitStatus, stage: &str) {
+        if !status.success() {
+            let context = match self.phase {
+                Phase::Original => "shell.exit.desktop",
+                Phase::Replacing(_) => "shell.exit.replacement_starting",
+                Phase::Replaced => "shell.exit.replacement",
+                Phase::Stopping => "shell.exit.replacement_timeout",
+            };
+            crate::diagnostics::record_exit_state(
+                context,
+                env!("CARGO_PKG_VERSION"),
+                status,
+                self.launched.elapsed(),
+            );
+        }
         let code = status.code().map_or_else(
             || "unknown".to_owned(),
             |code| format!("0x{:08X}", code.cast_unsigned()),

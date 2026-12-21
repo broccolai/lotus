@@ -66,6 +66,59 @@ pub fn record_state(context: &'static str, fields: &[(&'static str, u64)]) {
     write_entry("state", context, &format!("@state {details}"));
 }
 
+/// The log header identifies the observer. During a staged update the observed
+/// binary may be newer. Never export payload paths or command lines.
+pub fn record_child_failure(
+    context: &'static str,
+    payload: &Path,
+    status: std::process::ExitStatus,
+    elapsed: std::time::Duration,
+) {
+    let release = payload.parent().filter(|directory| {
+        directory.parent().and_then(Path::file_name)
+            == Some(std::ffi::OsStr::new("releases"))
+    });
+    let version = release
+        .and_then(Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    record_exit_state(context, version, status, elapsed);
+}
+
+pub(crate) fn record_exit_state(
+    context: &'static str,
+    version: &str,
+    status: std::process::ExitStatus,
+    elapsed: std::time::Duration,
+) {
+    let Some(code) = status.code().filter(|code| *code != 0) else {
+        return;
+    };
+    let mut fields = vec![
+        ("exit_code", u64::from(code.cast_unsigned())),
+        (
+            "lifetime_ms",
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        ),
+    ];
+    if let Ok(version) = semver::Version::parse(version) {
+        fields.extend([
+            ("major", version.major),
+            ("minor", version.minor),
+            ("patch", version.patch),
+        ]);
+        if let Some(pre) = version
+            .pre
+            .as_str()
+            .strip_prefix("pre.")
+            .and_then(|n| n.parse().ok())
+        {
+            fields.push(("prerelease", pre));
+        }
+    }
+    record_state(context, &fields);
+}
+
 pub fn log_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .filter(|path| !path.is_empty())
