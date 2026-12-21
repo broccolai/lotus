@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
-use lotus_core::input::CycleDirection;
+use lotus_core::input::{CycleDirection, Transition, key};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -39,6 +39,7 @@ thread_local! {
 
 pub(super) struct HookState {
     standalone: bool,
+    native_tab_down: bool,
     pub(super) sequence: InputSequence,
     pub(super) sender: mpsc::SyncSender<InputAction>,
     pub(super) shared: Arc<Shared>,
@@ -101,6 +102,7 @@ pub(super) fn input_thread(
     let initial_pressed = pressed_keys();
     HOOK_STATE.with(|slot| {
         *slot.borrow_mut() = Some(HookState {
+            native_tab_down: false,
             standalone: std::env::args_os().any(|arg| arg == "--standalone-shell")
                 && crate::desktop::host::Supervisor::inherited()
                     .is_some_and(|s| s.active_sign_in()),
@@ -254,6 +256,12 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
         let Some(state) = borrowed.as_mut() else {
             return HookOutcome::Pass;
         };
+        // Windows must see the matching key-up even if Alt was released first,
+        // Escape cancelled selection or Tab repeated while the key was held.
+        let release_tab = !event.self_injected
+            && key == key::TAB
+            && transition == Transition::Up
+            && std::mem::take(&mut state.native_tab_down);
         if let Some(delivery) = &mut state.alt_delivery {
             delivery.observe_key(event);
         } else if let Some(replay) = &mut state.alt_fallback {
@@ -286,6 +294,9 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
         let shift = state.standalone && pressed.windows_chord(event, true);
         let shortcut = state.standalone && (shift || pressed.windows_chord(event, false));
         let decision = state.sequence.transition(event, readiness.switcher);
+        if release_tab {
+            return HookOutcome::Pass;
+        }
         if shortcut
             && matches!(decision, HookDecision::Pass)
             && crate::desktop::post_shortcut(state.ui_thread, key, shift)
@@ -296,7 +307,20 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
             HookDecision::Pass => HookOutcome::Pass,
             HookDecision::Suppress => HookOutcome::Suppress,
             HookDecision::Effect(effect) => {
-                if accept_effect(state, effect) {
+                // Let Windows deliver only the initial chord to the shell. Further
+                // Tab presses, Escape and Alt release stay in the same sequence.
+                let native = match effect {
+                    SequenceEffect::Action(InputAction::AltTabBegin {
+                        sequence, ..
+                    }) => state.shared.handoff.request(sequence),
+                    _ => false,
+                };
+                state.native_tab_down |= native;
+                let accepted = accept_effect(state, effect);
+                if native && !accepted {
+                    state.shared.handoff.clear();
+                }
+                if accepted && !native {
                     HookOutcome::Suppress
                 } else {
                     HookOutcome::Pass

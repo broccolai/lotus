@@ -110,6 +110,13 @@ fn prepare(
     sequence: u64,
     captured_at: u64,
 ) -> Option<PendingShortcut<'_>> {
+    if shared.handoff.missed(sequence) {
+        let mut decision = lock_decision(shared);
+        decision.invalid_before = decision.invalid_before.max(sequence.saturating_add(1));
+        decision.claimed_sequence = decision.claimed_sequence.max(sequence);
+        mailbox::clear_cycles(shared, sequence);
+        return None;
+    }
     if !sequence_is_current(shared, &lock_decision(shared), sequence) {
         return None;
     }

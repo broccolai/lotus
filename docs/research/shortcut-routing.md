@@ -76,11 +76,23 @@ calls _OnAltTab at 897a0. This is independent of the launcher subscription.
 A native activation callback alone would not supply Lotus switcher cycling,
 reverse, modifier release and cancellation semantics.
 
+### Where the Tab registrations go
+
+On the pinned images, pcshell's PrivilegedHotkeyOperations::RequestPrivilegedHotkeys
+queries service and interface `fc62ce95-8396-401a-b74f-88df0d75e112` at
+1001fa, then calls slot 7 at 100259. In twinui, the matching
+CImmersiveWindowMessageService::RequestHotkeys (ed400) subscribes to WM_HOTKEY
+at ed45a. Its registration loop reads ID, modifiers and key from each record
+and calls USER32 RegisterHotKey at ed57c. The loop does not check the BOOL
+before recording the ID. v_PublishServices passes s_MessageMsgWndProc (f9b0)
+to SHCreateWorkerWindowW at 365af7. This is a different window from the
+WindowManagementEvents receiver that handles bare Win.
+
 ### Borderless foreground comparison, 21 December 2026
 
 An offline 26300.10251 guest reproduced failed keyboard switching without a
 game. Seed an editor B, then foreground a separate normal, non-topmost
-borderless form A covering the 1024×768 screen. B stays visible and restored.
+borderless form A covering the 1024Ã—768 screen. B stays visible and restored.
 Hold Alt, tap Tab, sample foreground and GUI focus, then release Alt. Check
 again at 250 and 1250 ms. Send a test character only if B owns both.
 
@@ -99,10 +111,29 @@ can change the last input recipient under the
 Mouse input and League itself were not tested. The installed pre.11 log
 records foreground denials without app names.
 
-Next compare the original Windows hotkey delivery described above with the
-hook path, before the switcher opens. Retain Lotus selection and cancellation.
-Verify Escape, rapid release and typing in the actual destination. Avoid
-delayed focus retries that could interrupt a subsequent user action.
+### Task switch handoff
+
+On the same borderless fixture with Lotus switching off, both ordinary Tab
+registrations returned 1409 (already registered). While held, the desktop
+process owned focus and showed a XAML island. On release the editor received
+focus and a test character. The existing Windows registration supplies the
+foreground opportunity missing from the keyboard hook.
+
+The [desktop receiver](../../windows/native/src/desktop/host/start_route/switch.rs)
+handles only the verified process-local window on the pinned image. An opted-in,
+ready dock passes the first Tab press and its corresponding release through to
+Windows. Cycling and cancellation stay in Lotus. The receiver grants the
+supervised dock foreground permission only for a recent request, then wakes
+its existing input queue. The dock claims focus after preparing its switcher
+and commits the destination before hiding. A stale request must not cause a
+second switcher after Windows handles the shortcut.
+
+In the offline 26300.10251 comparison `switch-keystate-20261221-204049`,
+the Lotus switcher held focus, the editor received the test character, a
+second switch returned to the borderless window, Escape kept it focused,
+and quick release switched to the editor. All sampled keys were up after
+each gesture. This used a synthetic borderless form, not League. These
+checks do not establish behavior with elevated or exclusive fullscreen games.
 
 ## Why the launcher stays
 

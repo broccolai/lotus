@@ -16,6 +16,7 @@ use thiserror::Error;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
 use crate::NativeError;
+use crate::desktop::host::start_route::switch::SwitchHandoff;
 use crate::diagnostics::responsiveness::InputFailOpenReason;
 use crate::system::background_worker::BackgroundWorker;
 
@@ -59,7 +60,7 @@ impl InputController {
 
         let (sender, receiver) = mpsc::sync_channel(MAILBOX_CAPACITY);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
-        let shared = Arc::new(Shared::new());
+        let shared = Arc::new(Shared::new(config));
         // A previous worker may have returned control to the native switcher
         // while Alt remains held. Recovery waits for that session to finish.
         shared.fail_open.store(true, Ordering::Release);
@@ -126,6 +127,12 @@ impl InputController {
     }
 
     pub fn drain_action_batch(&self) -> Option<InputActionBatch> {
+        if self.shared.mailbox_depth.load(Ordering::Acquire) != 0
+            && !self.shared.fail_open.load(Ordering::Acquire)
+            && self.shared.handoff.waiting()
+        {
+            return None;
+        }
         // Fail-open cleanup can still publish a dismissal to a started worker.
         self.is_started()
             .then(|| InputActionBatch::drain(&self.receiver, &self.shared))
@@ -173,6 +180,7 @@ impl Drop for InputController {
 }
 
 pub(super) struct Shared {
+    handoff: SwitchHandoff,
     heartbeat: AtomicU64,
     fail_open: AtomicBool,
     stopping: AtomicBool,
@@ -191,8 +199,9 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    fn new() -> Self {
+    fn new(config: InputConfig) -> Self {
         Self {
+            handoff: SwitchHandoff::new(config),
             heartbeat: AtomicU64::new(health::tick_count()),
             fail_open: AtomicBool::new(false),
             stopping: AtomicBool::new(false),

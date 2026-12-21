@@ -1,5 +1,7 @@
-//! Route bare Windows key notifications from the verified desktop to the dock.
+//! Route launcher and task-switch requests from the verified desktop to the dock.
 //! See docs/research/shortcut-routing.md for the pinned message layout.
+pub(crate) mod switch;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lotus_core::input::InputConfig;
@@ -80,6 +82,17 @@ pub(super) fn attach() {
     if super::verified::verify(&[], "win32kfull.sys", kernel).is_err() {
         return note("kernel mismatch");
     }
+    if let Some(window) = switch::locate() {
+        let thread = owner(window).1;
+        // SAFETY: Only subclass directly when running on the receiver thread.
+        if thread == unsafe { GetCurrentThreadId() } {
+            switch::attach(window);
+        } else {
+            on_owner_thread(window, thread);
+        }
+    } else {
+        note("no switch receiver");
+    }
     let Some(window) = receiver(std::process::id()) else {
         return note("no unique receiver");
     };
@@ -155,7 +168,7 @@ fn on_owner_thread(window: HWND, thread: u32) {
             note("receiver dispatch cleanup failed");
         }
     }
-    if !marked(window) {
+    if receiver(std::process::id()) == Some(window) && !marked(window) {
         note("receiver dispatch incomplete");
     }
 }
@@ -174,10 +187,13 @@ unsafe extern "system" fn on_wake(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     Ordering::Acquire,
                 )
                 .is_ok()
-            && receiver(std::process::id()) == Some(event.hwnd)
         {
-            note("receiver owner dispatch");
-            attach_verified(event.hwnd, false);
+            if receiver(std::process::id()) == Some(event.hwnd) {
+                note("receiver owner dispatch");
+                attach_verified(event.hwnd, false);
+            } else if switch::locate() == Some(event.hwnd) {
+                switch::attach(event.hwnd);
+            }
         }
     }
     // SAFETY: Pass the original unmodified message on in every case.
