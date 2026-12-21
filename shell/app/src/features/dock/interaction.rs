@@ -68,15 +68,12 @@ impl DockRuntime {
         let Some(item) = self.model.items().get(source_index) else {
             return Vec::new();
         };
-        let identity = item.id.clone();
-        let display_name = item.display_name.clone();
-        let windows = item.windows.clone();
         let recent = self
             .recent_windows
-            .get(&identity)
-            .cloned()
+            .get(&item.id)
+            .map(Vec::as_slice)
             .unwrap_or_default();
-        let ordered = order_picker_windows(&windows, foreground, &recent);
+        let ordered = order_picker_windows(&item.windows, foreground, recent);
 
         let size = self
             .scene
@@ -96,7 +93,7 @@ impl DockRuntime {
                 NativePickerWindow {
                     key,
                     title: if window.title.trim().is_empty() {
-                        display_name.clone()
+                        item.display_name.clone()
                     } else {
                         window.title
                     },
@@ -115,7 +112,17 @@ impl DockRuntime {
         let Some(item) = self.model.items().get(source_index) else {
             return;
         };
+        if !item
+            .windows
+            .iter()
+            .any(|candidate| candidate.key() == window)
+        {
+            return;
+        }
         let recent = self.recent_windows.entry(item.id.clone()).or_default();
+        if recent.first() == Some(&window) {
+            return;
+        }
         recent.retain(|candidate| *candidate != window);
         recent.insert(0, window);
     }
@@ -124,17 +131,18 @@ impl DockRuntime {
         let Some(window) = window else {
             return;
         };
-        let key = self.model.items().iter().find_map(|item| {
-            item.windows
-                .iter()
-                .find(|candidate| candidate.id == window)
-                .map(WindowInfo::key)
-        });
-        if let Some(key) = key
-            && let Some(source_index) = self.model.items().iter().position(|item| {
-                item.windows.iter().any(|candidate| candidate.key() == key)
-            })
-        {
+        let member = self
+            .model
+            .items()
+            .iter()
+            .enumerate()
+            .find_map(|(index, item)| {
+                item.windows
+                    .iter()
+                    .find(|candidate| candidate.id == window)
+                    .map(|candidate| (index, candidate.key()))
+            });
+        if let Some((source_index, key)) = member {
             self.record_window_activation(source_index, key);
         }
     }

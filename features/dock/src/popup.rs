@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use lotus_core::settings::WindowPickerStyle;
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
 use lotus_ui::geometry::{
@@ -327,7 +329,8 @@ impl<Asset: Clone> DockPopup<Asset> {
             scale: DpiScale::new(dpi)?,
             kind: PopupKind::Picker { style, entries },
             hovered: None,
-            selected: PopupSelection::Default,
+            // Enter and the first arrow both start from the visibly focused member.
+            selected: PopupSelection::Explicit(0),
             offset: 0,
             theme: Theme::default(),
         })
@@ -343,12 +346,21 @@ impl<Asset: Clone> DockPopup<Asset> {
                 style: previous_style,
                 entries: previous_entries,
             },
-        ) = (&self.kind, &previous.kind)
+        ) = (&mut self.kind, &previous.kind)
         else {
             return false;
         };
+        // Recency seeds each opening. Keep surviving cards in session order while
+        // refreshing their contents, then append newcomers in incoming MRU order.
+        let positions: HashMap<_, _> = previous_entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.key, index))
+            .collect();
+        entries
+            .sort_by_key(|entry| positions.get(&entry.key).copied().unwrap_or(usize::MAX));
         let targets_unchanged = self.scale == previous.scale
-            && style == previous_style
+            && *style == *previous_style
             && entries
                 .iter()
                 .map(|entry| entry.key)
@@ -519,7 +531,11 @@ impl<Asset: Clone> DockPopup<Asset> {
         }
         self.offset = next_offset;
         self.hovered = None;
-        self.selected = PopupSelection::Default;
+        self.selected = if matches!(self.kind, PopupKind::Picker { .. }) {
+            PopupSelection::Explicit(next_offset)
+        } else {
+            PopupSelection::Default
+        };
         true
     }
 
