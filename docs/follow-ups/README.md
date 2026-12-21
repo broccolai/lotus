@@ -7,7 +7,7 @@ when the first finding lands. Check related areas before filing a duplicate.
 | Area | File |
 | --- | --- |
 | Automatic update rollback | `rollback.md` |
-| Windows update compatibility | `compatibility.md` |
+| Windows update compatibility | [compatibility.md](compatibility.md) |
 | Native window tracking | `tracking.md` |
 | Jump Lists | `jump-lists.md` |
 | Native notification banners | `banners.md` |
