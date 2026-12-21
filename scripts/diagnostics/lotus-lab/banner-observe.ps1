@@ -37,6 +37,9 @@ public static class BannerObserver {
     [StructLayout(LayoutKind.Sequential)]
     struct Rect { public int left, top, right, bottom; }
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetTaskmanWindow();
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr FindWindow(string className, string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool EnumThreadWindows(int tid, Visit visit, IntPtr context);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -67,6 +70,21 @@ public static class BannerObserver {
         uint pid;
         return hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out pid) != 0 ? pid : 0;
     }
+    static void TaskList(StringBuilder row) {
+        // The controller property and the kernel's task-list destination
+        // belong to separate registrations. Never send a probe message.
+        IntPtr tray = FindWindow("Shell_TrayWnd", null);
+        IntPtr band = tray == IntPtr.Zero ? IntPtr.Zero : GetProp(tray, "TaskbandHWND");
+        uint trayPid = Owner(tray), bandPid = Owner(band);
+        row.AppendFormat(" trayPid={0} bandPid={1}", trayPid, bandPid);
+        try {
+            IntPtr task = GetTaskmanWindow();
+            uint pid = Owner(task);
+            row.AppendFormat(" taskPid={0} taskIsTray={1} taskIsBand={2}", pid,
+                pid == 0 || trayPid == 0 ? "?" : (task == tray).ToString(),
+                pid == 0 || bandPid == 0 ? "?" : (task == band).ToString());
+        } catch (EntryPointNotFoundException) { row.Append(" taskPid=?"); }
+    }
     static void WindowsFor(Process host, StringBuilder row) {
         row.AppendFormat(" host={0}", host.Id);
         int count = 0;
@@ -94,6 +112,7 @@ public static class BannerObserver {
         IntPtr shell = GetShellWindow();
         IntPtr receiver = shell == IntPtr.Zero ? IntPtr.Zero : GetProp(shell, "Lotus.ViewEventReceiver");
         row.AppendFormat(" shellPid={0} receiverPid={1}", Owner(shell), Owner(receiver));
+        TaskList(row);
         foreach (Process host in Process.GetProcessesByName("ShellExperienceHost")) {
             using (host) {
                 try {

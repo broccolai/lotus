@@ -1,10 +1,12 @@
 # Native notification banners in standalone Lotus
 
 21 December 2026. **Visible Lotus delivery is still unverified.** The
-current route already forwards both readiness events. Matching symbols
-confirm separate session and notification subscriptions. The
-[paired observer](#paired-guest-observation) samples both change stamps without
-signalling readiness or forcing presentation.
+current route already forwards both readiness events. On 26H2 Windows
+checks the desktop's Application Manager thread **before** choosing how
+to deliver either event. A healthy Lotus controller alone cannot establish
+delivery. The [paired observer](#paired-guest-observation) samples both
+change stamps and checks the task-list destination separately from the
+controller without signalling readiness or forcing presentation.
 
 ## What the guest actually established
 
@@ -157,6 +159,77 @@ Windows now does so on its own needs a fresh sign-in measurement. Leave the
 production shell unchanged. Publishing Explorer's private state would make
 a session-wide assertion beyond the evidence for this one consumer.
 
+## Where 26H2 can stop presentation
+
+Offline x64 trace at Lotus `6c297ac`. I rechecked the historical
+`163949207045` serial samples 2–4 and 106. They show the sized window
+between two collapsed states, all with cloak 2. That run predates
+`fd12f4d`. It recorded neither the wait mask nor event receipt. It cannot
+tell us whether the forwarding fix cleared that wait.
+
+For reproduction use the Taskbar and PC shell hashes and symbol procedure
+[above](native-dock-views.md#evidence-boundary-and-reproduction) plus these
+two images. All four CodeView GUIDs and DBI ages matched. Addresses are RVAs.
+
+| System32 image | Symbol key | SHA-256 |
+| --- | --- | --- |
+| win32kfull.sys | `75622D1D5D90B6507D18909AED7FF2571` | `78FD66F8DB8F120F921C1629153887C8D0E7B4D40070DF6CD27EEFE2A3D6FA37` |
+| twinui.dll | `41DE61D83B9F77EEFFDFEA17745018B61` | `06BDC47D3542466C2A78F6D84E6542EBD8E399D1EA6CDD2852A7A659B17228A8` |
+
+1. **Before launch.** In twinui.pcshell the manager subscribes at
+   `1c5f84`. ShellReadyCallback posts kind 0 at `2d6c29`. OnTargetedMessage
+   calls OnShellReady at `217b9f`, which sets byte +199 hex at `f97cb`.
+   Launch checks that byte at `67b1b` and can take NoOp_ShellNotReady at
+   `67d3b`. A scan of direct relative calls and jumps in PE exception
+   ranges found only that caller of OnShellReady and only OnShellReady
+   calling SubscribeToNewNotificationWnf. This does not exclude indirect
+   callers. No dock event can clear a presentation wait on a view that
+   never launched.
+2. **Before the dock.** In win32kfull, NtUserLayoutCompleted at `2af439`
+   and the unfreeze branch at `1b3c6d` call PostIAMShellHookMessage.
+   PostIAMShellHookMessageEx exits at `a753b` or `a7549` if a session
+   flag or desktop field +1538 hex is missing. IsIAMThread compares
+   that field to the thread at `c41e`, and IAMKeyAcquired checks it
+   at `28bc02`. A manager HWND alone cannot prove this condition.
+   Window checks at `a7595` and `a75b4` also precede delivery.
+   At `a7666` the low two HSHELL_IAM_Delivery variant bits select
+   taskman (0 or 1), an alternate call (2), or both (3). The taskman
+   branch loads the +b8 hex slot at `a76a0` and posts at `a76ce`.
+   Compare _SetTaskmanWindow at `232a53`. Neither variant nor IAM
+   ownership was measured in the old guest. Missing tray traffic alone
+   does not establish a lost event.
+3. **After the dock.** Taskbar calls its local handler at `611f4` and
+   service slot 5 at `6125f`. The property test at `61237` gates only
+   telemetry. In twinui the service table at `416090` maps 0x24 and
+   0x26 to zero-based bits 31 and 32. A subscription mask miss at
+   `2cdea`, a missing destination at `2cdf3`, and even the direct
+   PostMessageW path at `2cef7` all reach the same zero return at
+   `2cf03`. **S_OK cannot prove dispatch.** Reposting on that result
+   could duplicate a real completion.
+4. **At the view.** In twinui.pcshell OnEventQueued can position at
+   `247e2` before requesting Show at `248af`. ShowViewAsync registers
+   a wait at `243927`, saves the request at `243939` and can skip
+   ShowView at `2439b3`. The dispatcher looks up the wrapper at
+   `e152a` and skips it if absent. HandlePresentationReadinessChange
+   at `e0156` clears mask 4 for 0x24 or 2 for 0x26. With no remaining
+   flags it **rechecks** DWM attribute 15 at `e077b` and can immediately
+   set 4 again at `e07a7`. VisibilityChanged and FrameworkKindChanged
+   can independently set 1 and 0x10 at `e02a5` and `e109d`.
+   IsReadyForPresentation at `9efd8` requires a window and zero flags.
+   A resize, a cleared layout bit, or even receipt of both events cannot
+   substitute for that decision.
+
+If an existing authorized capture is available, the image contains two
+useful TraceLogging records under Microsoft.Windows.Desktop.Shell.ViewManagerInterop
+(`15322370-3694-59f5-f979-0c7a918b81da`, provider metadata `8a6cfd`).
+Match WindowEventDispatcher_OnShellHookMessage (`87a5f3`, message and
+32-bit hwnd) to WindowReadiness_FlagChange (`87b703`, window, oldWaitFlags,
+newWaitFlags) by controller PID, time and observed HWND lifetime. The first
+is emitted before wrapper lookup. A clear can log equal old and new masks
+at `e0805`. A final zero with persistent cloak shifts investigation to the
+pending Show and presentation callback. Missing records without coverage
+and loss information are inconclusive. The passive pair enables no tracing.
+
 ## Paired guest observation
 
 Use [banner-observe.ps1](../../scripts/diagnostics/lotus-lab/banner-observe.ps1)
@@ -206,13 +279,21 @@ completion is historical evidence only. Do not repeat it in this pair.
   platform publication first. Stamps are shared, lack sender identity and
   cannot prove subscription. An NT error is unknown. A pre-existing host
   or a nonzero logon stamp alone says little about delivery.
+* Match `trayPid`, `bandPid` and `taskPid` to the verified **dock** PID.
+  In Lotus both `taskIsTray` and `taskIsBand` should be True after button
+  sync. Explorer can use a distinct taskband HWND. A sustained mismatch
+  in Lotus points to [lease acquisition](../../windows/native/src/desktop/notification_area/minimize.rs)
+  or taskband publication. Zero means no owner resolved, `?` means unknown.
+  These reads race teardown and establish neither registration success
+  nor which kernel path ran.
 * Compare nonzero `shellPid` and `receiverPid` to the verified Lotus desktop
   child. Missing or mismatched receiver warrants checking route setup.
   Equality establishes only a candidate destination. Explorer needs no
   Lotus property. If publication and a sized, persistently shell-cloaked
-  view recur, the next discriminant is the dock receipt, PostMessageW
-  result and controller HRESULT for that HWND and codes 0x24/0x26.
-  No such event trace is implied by this sampler. Any later route change
+  view recur, distinguish dock receipt and PostMessageW success from
+  actual dispatcher receipt and the subsequent wait mask for 0x24/0x26.
+  The controller HRESULT alone cannot do that. No such event trace is
+  implied by this sampler. Any later route change
   also needs a Settings restore and input check because other views share it.
 * [EnumWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows)
   has a desktop-app limitation. The observer samples
