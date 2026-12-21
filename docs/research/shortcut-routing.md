@@ -182,7 +182,9 @@ removed in pre.6. The input hook still handles chords and the switcher.
 
 ## Production checks
 
-The desktop checks the win32kfull image hash and requires a unique receiver
+Alt+Tab uses a separately verified twinui hotkey receiver. It can attach even
+when the kernel check fails. For the bare Windows key, the desktop verifies
+win32kfull and requires a unique receiver
 in its own process. It uses [SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
 only on the verified owner thread. It accepts only [sent or notified messages](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insendmessageex)
 and bounds the local copy to the header. These checks do not authenticate

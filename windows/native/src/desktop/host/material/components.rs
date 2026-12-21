@@ -37,7 +37,7 @@ pub(super) struct Components {
 
 impl Components {
     pub(super) fn start(parent: &super::Supervisor) -> Result<Self> {
-        super::super::verified::verify_shell()?;
+        super::super::compatibility::Capability::Material.require()?;
         // Hashing can take long enough for another policy owner to appear.
         if !parent.active_sign_in() || super::ending_session() {
             return Err("Sign-in ended during component verification".into());

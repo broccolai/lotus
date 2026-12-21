@@ -58,7 +58,7 @@ pub fn run_desktop_view(with_services: bool) -> Result<()> {
     if !parent.active_sign_in() || !available(host) {
         return Err("Desktop already owned".into());
     }
-    super::verified::verify(&[], "shell32.dll", desktop_view::SHELL32)?;
+    let api = super::verified::desktop::DesktopApi::resolve()?;
     let pid = parent.pid;
     // The child must not obstruct Explorer recovery if the supervisor dies.
     std::thread::Builder::new()
@@ -75,7 +75,7 @@ pub fn run_desktop_view(with_services: bool) -> Result<()> {
                 }
             }
         })?;
-    desktop_view::start(pid, with_services)
+    desktop_view::start(&api, pid, with_services)
 }
 
 const START_TIMEOUT: Duration = Duration::from_secs(45);

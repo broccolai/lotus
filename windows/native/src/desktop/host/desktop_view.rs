@@ -7,7 +7,6 @@
     reason = "windows-core COM macros"
 )]
 use std::cell::Cell;
-use std::ffi::c_void;
 use std::rc::Rc;
 
 use windows::Win32::Foundation::{
@@ -18,7 +17,6 @@ use windows::Win32::Graphics::Gdi::{
     RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
 };
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{
@@ -32,17 +30,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
 };
 use windows::core::{
-    BOOL, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCWSTR, implement, interface,
-    w,
+    HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, implement, interface, w,
 };
 
+use super::verified::desktop::DesktopApi;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-// See docs/research/windows-26h2.md for the ordinal and callback checks.
-pub(super) const SHELL32: [u8; 32] = [
-    0x89, 0x6f, 0x4a, 0xeb, 0x5b, 0x66, 0x23, 0x16, 0xc2, 0x7d, 0x1c, 0xbb, 0xe1, 0x1a,
-    0xf1, 0x6f, 0xd9, 0xd7, 0xcb, 0xb8, 0xb0, 0xc9, 0x20, 0x47, 0xdd, 0x90, 0xe9, 0xf2,
-    0x0e, 0x98, 0x6c, 0xe3,
-];
 
 // Private, local IID for the base callback passed directly to SHCreateDesktop.
 // Never advertise Explorer's extended desk tray interfaces.
@@ -88,12 +81,12 @@ impl Drop for Apartment {
     }
 }
 
-pub(super) fn start(parent: u32, with_services: bool) -> Result<()> {
+pub(super) fn start(api: &DesktopApi, parent: u32, with_services: bool) -> Result<()> {
     crate::window::dpi::enable_per_monitor_v2()?;
     // SAFETY: This child owns the shell browser STA for its whole lifetime.
     unsafe { OleInitialize(None)? };
     let _apartment = Apartment;
-    run(parent, with_services)
+    run(api, parent, with_services)
 }
 
 // CDesktopBrowser caches the site HWND at creation and reads TaskbarMonitor
@@ -171,18 +164,7 @@ fn refresh_monitor(anchor: HWND) -> windows::core::Result<()> {
     }
 }
 
-fn run(supervisor: u32, with_services: bool) -> Result<()> {
-    type Create = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
-    type Pump = unsafe extern "system" fn(*mut c_void) -> BOOL;
-    // The reviewed x64 build exports this private ordinal pair. The
-    // opaque cookie moves directly into its matching loop, on the same STA.
-    let module = unsafe { GetModuleHandleW(w!("shell32.dll"))? };
-    let ordinal = |id| {
-        unsafe { GetProcAddress(module, PCSTR(std::ptr::without_provenance(id))) }
-            .ok_or("Missing desktop export")
-    };
-    let create: Create = unsafe { std::mem::transmute(ordinal(200)?) };
-    let pump: Pump = unsafe { std::mem::transmute(ordinal(201)?) };
+fn run(api: &DesktopApi, supervisor: u32, with_services: bool) -> Result<()> {
     let desktop = Rc::new(Cell::new(HWND::default()));
     let anchor = DesktopAnchor::create()?;
     let site: ITraySite = Site {
@@ -190,7 +172,7 @@ fn run(supervisor: u32, with_services: bool) -> Result<()> {
         desktop: Rc::clone(&desktop),
     }
     .into();
-    let cookie = unsafe { create(site.as_raw()) };
+    let cookie = unsafe { (api.create)(site.as_raw()) };
     let window = desktop.get();
     if cookie.is_null()
         || window.is_invalid()
@@ -226,7 +208,7 @@ fn run(supervisor: u32, with_services: bool) -> Result<()> {
         None
     };
     crate::diagnostics::record_message("shell.desktop_view", "Native view ready");
-    let result = unsafe { pump(cookie) };
+    let result = unsafe { (api.pump)(cookie) };
     crate::diagnostics::record_diagnostic(
         "shell.desktop_view",
         &format!("Desktop message loop returned result={}", result.0),

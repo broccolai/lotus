@@ -6,6 +6,24 @@ service and component lifetimes. Lotus uses a restricted creation list.
 The presence of Explorer or a matching Windows version cannot establish that
 the private calls on that list still work.
 
+## Capability boundary
+
+The host calls `Capability::require()` at the point of use. Diagnostics use
+the same dependency map. The desktop adapter resolves both Shell32 exports
+before starting its owner watcher. Keep private signatures in typed adapters
+and leave recovery decisions with the owner of the affected feature.
+
+Exact SHA-256 is the fast path. For the four catalog-signed reference
+images in [revision.rs](../../windows/native/src/desktop/host/verified/revision.rs),
+a newer resource revision can also match. Both numeric fields and both
+text fields must agree, the checksum must follow from the change, and a
+scratch copy with those fields restored must hash to the reviewed image.
+Windows must also verify the original file against a local catalog. Nothing
+is written back. Changed code, debug identifiers, layout or other data
+still require review. Shell32 and ApplicationModel remain exact-only.
+The standalone Lotus-Check script reports strict baseline hashes and can
+therefore flag a revision that the host accepts.
+
 ## Read-only assessment
 
 Call `host::compatibility::assess()` off the UI thread and inspect
@@ -22,6 +40,8 @@ Do not save the report as permission or use it to select a reduced controller.
 | NativeTrial | Material plus monitors, hooks, settings, notifications, environment, the service provider image and both controller and broker registrations |
 | DailyServices | NativeTrial plus the two pinned local symbol files |
 | DesktopSetup | DailyServices plus DesktopView, mirroring setup preflight |
+| PackagedStartup | ApplicationModel and two in-process WinRT classes. Failure skips packaged dispatch. |
+| StartKey | Additional win32kfull check for the bare Windows key after controller verification. Failure leaves that route to Windows. |
 
 Each DLL is hashed once. Each [InprocServer32](https://learn.microsoft.com/en-us/windows/win32/com/inprocserver32)
 default path is checked independently through the same merged classes view

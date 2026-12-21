@@ -52,7 +52,7 @@ function Test-Pin($path, $expected) {
     return $false
 }
 
-# Mirror verified.rs and native_trial.rs. Inspect the effective 64-bit HKCR view.
+# Strict reference hashes only. Setup also verifies supported revision-only changes. Inspect the effective 64-bit HKCR view.
 function Test-ControllerModule($name, $digest, $classes) {
     $path = Join-Path $system $name
     $fileOK = Test-Pin $path $digest
@@ -217,7 +217,7 @@ try {
     $symbols = $desktopSymbols -and $providerSymbols
     Write-Host ''
     if (!$modules) {
-        Write-Host 'Desktop files or mappings unverified. Wait for a Lotus release matching Windows. Symbols alone cannot fix this.'
+        Write-Host 'Outside this exact reference. Keep Explorer selected unless Lotus Setup verifies this build.'
     } elseif (!$symbols) {
         Write-Host 'Windows desktop files match. Matching Lotus Setup can fetch verified symbols during installation or update.'
     } else { Write-Host 'Desktop DLLs, COM mappings and cached symbols match this reference.' }

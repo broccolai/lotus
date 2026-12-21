@@ -12,41 +12,13 @@ use windows::Win32::System::WinRT::{
 use windows::core::{HSTRING, Interface};
 
 use self::abi::{Activator, AsyncInfo, Operation, Statics, Task, View};
+use super::super::compatibility::Capability;
+use super::super::verified::{ACTIVATOR, STATICS};
 use super::{AliasCheck, Claims};
 use crate::diagnostics::record_diagnostic;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const STATICS: &str = "Windows.ApplicationModel.Internal.StartupTaskInternal";
-const ACTIVATOR: &str = "Windows.ApplicationModel.Internal.StartupTaskActivator";
 pub(super) const LOG: &str = "desktop.startup.packaged";
-
-fn verify() -> Result<()> {
-    const DLL: &str = "Windows.ApplicationModel.dll";
-    let path = super::super::windows_directory()?
-        .join("System32")
-        .join(DLL);
-    for class in [STATICS, ACTIVATOR] {
-        let key = windows_registry::LOCAL_MACHINE.open(format!(
-            r"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\{class}"
-        ))?;
-        if key.get_u32("ActivationType")? != 0
-            || !key
-                .get_string("DllPath")?
-                .eq_ignore_ascii_case(&path.to_string_lossy())
-        {
-            return Err("unexpected startup class registration".into());
-        }
-    }
-    super::super::verified::verify(
-        &[],
-        DLL,
-        [
-            0x1e, 0xee, 0x4d, 0xe6, 0x83, 0xc7, 0x99, 0xd1, 0x0a, 0x37, 0xad, 0x87, 0xe7,
-            0x87, 0xd9, 0xc9, 0x3b, 0x49, 0x88, 0x26, 0x64, 0x3d, 0x41, 0x35, 0x4d, 0xca,
-            0x47, 0x0a, 0xd0, 0x24, 0x15, 0xbf,
-        ],
-    )
-}
 
 struct Apartment;
 
@@ -66,7 +38,9 @@ pub(super) fn run(claims: Option<AliasCheck>) {
 }
 
 fn start(claims: Option<AliasCheck>) -> std::result::Result<(), &'static str> {
-    verify().map_err(|_| "unverified registration or build")?;
+    Capability::PackagedStartup
+        .require()
+        .map_err(|_| "unverified registration or build")?;
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|_| "MTA unavailable")?;
     let _apartment = Apartment;
     let enumeration = Instant::now();

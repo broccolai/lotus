@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, interface};
 
+use super::compatibility::Capability;
 use super::verified;
 use crate::diagnostics::{record_diagnostic, record_message};
 #[cfg(debug_assertions)]
@@ -31,8 +32,6 @@ use crate::window::interaction::next_message;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const LOG: &str = "shell.native_trial";
 pub(super) const STOP: u32 = WM_APP + 93;
-const CONTROLLER: GUID = GUID::from_u128(0x23650f94_13b8_4f39_b2c3_817e6564a756);
-const BROKER_HOST: GUID = GUID::from_u128(0x4075b76f_fcdc_43b6_b0b9_5a005b38b335);
 
 // Private ABI verified against this build. Never start the default configuration.
 #[interface("d6948331-eaf5-4365-86ac-d8d1d03b4600")]
@@ -45,26 +44,18 @@ unsafe trait IController: IUnknown {
 /// The recurring controller also needs the local symbol cache. The limited
 /// one-use trial does not use it and retains its own prerequisites.
 pub fn verify_daily_services() -> Result<()> {
-    verify_native_trial()?;
-    nickel_uwu::verify_symbol_cache().map_err(Into::into)
+    verify_services(Capability::DailyServices)
 }
 
-pub(super) const PROVIDER: verified::Image = verified::Image {
-    file: "Windows.ImmersiveShell.ServiceProvider.dll",
-    digest: [
-        0x11, 0x3d, 0x14, 0xfa, 0xfe, 0xe8, 0x70, 0xda, 0xba, 0xb6, 0x19, 0x35, 0x0a, 0xb1,
-        0xe4, 0xa5, 0x57, 0x21, 0x2b, 0xdc, 0xf7, 0xde, 0xdf, 0x6d, 0x59, 0x7c, 0xe7, 0xe4,
-        0x51, 0x21, 0x94, 0x76,
-    ],
-};
-
-pub(super) const PROVIDER_CLASSES: &[GUID] = &[CONTROLLER, BROKER_HOST];
-
 pub fn verify_native_trial() -> Result<()> {
-    verified::verify_trial_classes()?;
+    verify_services(Capability::NativeTrial)
+}
+
+pub(super) fn verify_services(capability: Capability) -> Result<()> {
+    capability.require()?;
     #[cfg(debug_assertions)]
     lab::prepare()?;
-    PROVIDER.verify(PROVIDER_CLASSES)
+    Ok(())
 }
 
 struct Apartment;
@@ -77,7 +68,7 @@ impl Drop for Apartment {
 
 fn create() -> Result<IController> {
     let controller: IController =
-        unsafe { CoCreateInstance(&CONTROLLER, None, CLSCTX_INPROC_SERVER)? };
+        unsafe { CoCreateInstance(&verified::CONTROLLER, None, CLSCTX_INPROC_SERVER)? };
     let selection = selection::limited();
     // SetCreationBehavior retains its own COM reference before returning.
     unsafe { controller.set_creation_behavior(selection.as_raw()).ok()? };

@@ -74,14 +74,8 @@ fn mark(window: HWND) -> bool {
 
 /// Called on the embedded STA after `verify_native_trial` pinned twinui and pcshell.
 pub(super) fn attach() {
-    let kernel = [
-        0x78, 0xfd, 0x66, 0xf8, 0xdb, 0x8f, 0x12, 0x0f, 0x92, 0x1c, 0x16, 0x29, 0x15, 0x38,
-        0x87, 0xc8, 0xd0, 0xe7, 0xb4, 0xd4, 0x00, 0x70, 0xdf, 0x6c, 0xd2, 0x7e, 0xef, 0xe2,
-        0xa3, 0xd6, 0xfa, 0x37,
-    ];
-    if super::verified::verify(&[], "win32kfull.sys", kernel).is_err() {
-        return note("kernel mismatch");
-    }
+    // Alt+Tab uses WM_HOTKEY and a verified twinui receiver. Only the
+    // private bare-Win packet below depends on the win32kfull layout.
     if let Some(window) = switch::locate() {
         let thread = owner(window).1;
         // SAFETY: Only subclass directly when running on the receiver thread.
@@ -92,6 +86,13 @@ pub(super) fn attach() {
         }
     } else {
         note("no switch receiver");
+    }
+
+    if super::compatibility::Capability::StartKey
+        .require()
+        .is_err()
+    {
+        return note("kernel mismatch");
     }
     let Some(window) = receiver(std::process::id()) else {
         return note("no unique receiver");

@@ -137,13 +137,7 @@ fn check(exe: &Path, enable: bool) -> Result<()> {
 }
 
 pub fn verify_desktop() -> Result<()> {
-    super::verify_daily_services()?;
-    super::verified::verify(&[], "shell32.dll", super::desktop_view::SHELL32).map_err(
-        |_| {
-            "This Windows build has not been verified. Keep Windows Explorer selected."
-                .into()
-        },
-    )
+    super::native_trial::verify_services(super::compatibility::Capability::DesktopSetup)
 }
 
 pub fn apply(exe: &Path, enable: bool) -> Result<()> {
