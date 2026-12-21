@@ -9,9 +9,10 @@ use std::{fs, ptr};
 
 use lotus_core::application::is_reliable_registered_id;
 use windows::Management::Policies::NamedPolicy;
-use windows::System::Launcher;
+use windows::System::{Launcher, User};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
+use windows::Win32::Storage::Packaging::Appx::VerifyApplicationUserModelId;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
@@ -161,6 +162,7 @@ impl RecentDocuments {
             || app_id.contains(':')
             || app_id.chars().any(|c| c.is_control() || c.is_whitespace())
             || app_id.encode_utf16().count() > 128
+            || unsafe { VerifyApplicationUserModelId(&HSTRING::from(app_id)) }.is_err()
         {
             return None;
         }
@@ -338,24 +340,51 @@ fn local_file(path: &Path) -> bool {
 fn history_enabled() -> bool {
     const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
     const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
-    CURRENT_USER
-        .open(ADVANCED)
-        .and_then(|k| k.get_value("Start_TrackDocs"))
-        .is_ok_and(|v| v == Value::from(1_u32))
+    let preference = |hive| read_setting(hive, ADVANCED, "Start_TrackDocs");
+    tracking_enabled(preference(CURRENT_USER), || preference(LOCAL_MACHINE))
         && [CURRENT_USER, LOCAL_MACHINE].into_iter().all(|hive| {
-            unrestricted(hive, POLICY, "NoRecentDocsHistory")
-                && unrestricted(hive, POLICY, "NoRecentDocsMenu")
+            ["NoRecentDocsHistory", "NoRecentDocsMenu"]
+                .into_iter()
+                .all(|name| {
+                    read_setting(hive, POLICY, name)
+                        .is_ok_and(|value| value.is_none_or(|v| v == Value::from(0_u32)))
+                })
         })
-        && NamedPolicy::GetPolicyFromPath(h!("Start"), h!("HideRecentJumplists"))
-            .and_then(|policy| policy.GetInt32())
-            .is_ok_and(|value| value == 0)
+        && jump_list_policy_allows().unwrap_or(false)
 }
 
-fn unrestricted(hive: &Key, key: &str, name: &str) -> bool {
-    match hive.open(key).and_then(|k| k.get_value(name)) {
-        Ok(value) => value == Value::from(0_u32),
-        Err(error) => {
-            [HRESULT::from_win32(2), HRESULT::from_win32(3)].contains(&error.code())
-        }
+// The shell checks HKCU, then HKLM, then defaults to enabled. Only a
+// confirmed missing setting can advance to the next source.
+fn tracking_enabled(
+    user: Result<Option<Value>, ()>,
+    machine: impl FnOnce() -> Result<Option<Value>, ()>,
+) -> bool {
+    match user {
+        Ok(None) => machine(),
+        value => value,
     }
+    .is_ok_and(|value| value.is_none_or(|v| v == Value::from(1_u32)))
+}
+
+fn read_setting(hive: &Key, key: &str, name: &str) -> Result<Option<Value>, ()> {
+    match hive.open(key).and_then(|k| k.get_value(name)) {
+        Ok(value) => Ok(Some(value)),
+        Err(error)
+            if [HRESULT::from_win32(2), HRESULT::from_win32(3)].contains(&error.code()) =>
+        {
+            Ok(None)
+        }
+        Err(_) => Err(()),
+    }
+}
+
+fn jump_list_policy_allows() -> windows::core::Result<bool> {
+    let area = h!("Start");
+    let name = h!("HideRecentJumplists");
+    let device = NamedPolicy::GetPolicyFromPath(area, name)?;
+    if device.GetInt32()? != 0 {
+        return Ok(false);
+    }
+    let user = User::GetDefault()?;
+    Ok(NamedPolicy::GetPolicyFromPathForUser(&user, area, name)?.GetInt32()? == 0)
 }

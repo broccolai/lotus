@@ -1,4 +1,4 @@
-use lotus_core::application::ApplicationKey;
+use lotus_core::application::{ApplicationKey, LaunchSpec, is_shared_host_executable};
 use lotus_core::dock::DockItem;
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
 use lotus_windows::applications::jump_list::RecentMenu;
@@ -13,6 +13,7 @@ struct Source {
     identity: String,
     app_id: String,
     windows: Vec<TrackedWindowKey>,
+    launch: LaunchSpec,
 }
 
 impl Source {
@@ -24,7 +25,7 @@ impl Source {
             || item.app_user_model_id.as_deref() != Some(id)
             || !matches!(&item.application_key, ApplicationKey::Registered(key) if key.eq_ignore_ascii_case(id))
             || launch.arguments.is_some()
-            || launch.target.strip_prefix(r"shell:AppsFolder\") != Some(id)
+            || !same_target(item, launch, id)
             || !item
                 .windows
                 .iter()
@@ -41,6 +42,7 @@ impl Source {
         Some(Self {
             identity: item.id.clone(),
             app_id: id.to_owned(),
+            launch: launch.clone(),
             windows,
         })
     }
@@ -51,6 +53,36 @@ impl Source {
             .as_ref()
             == Some(self)
     }
+}
+
+fn apps_folder_id(target: &str) -> Option<&str> {
+    let (prefix, value) = target.split_once('\\')?;
+    prefix
+        .eq_ignore_ascii_case("shell:AppsFolder")
+        .then_some(value)
+}
+
+fn same_target(item: &DockItem, launch: &LaunchSpec, id: &str) -> bool {
+    if let Some(target) = apps_folder_id(&launch.target) {
+        return target == id;
+    }
+    // Before catalog hydration running_launch can supply the actual EXE.
+    // Only accept a direct target corroborated by every OS package identity.
+    // It never becomes the history key or an activation command.
+    let path = std::path::Path::new(&launch.target);
+    path.is_absolute()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        && !is_shared_host_executable(&launch.target)
+        && item.windows.iter().all(|window| {
+            window.executable_path == path
+                && window
+                    .application_facts
+                    .process_app_user_model_id
+                    .as_deref()
+                    == Some(id)
+        })
 }
 
 // The tracker gets the original package ID via GetApplicationUserModelId.
@@ -76,12 +108,10 @@ fn claims_id(item: &DockItem, id: &str) -> bool {
         ApplicationKey::Registered(value) => Some(value.as_str()),
         _ => None,
     };
-    let target = item.launch.as_ref().and_then(|launch| {
-        let (prefix, value) = launch.target.split_once('\\')?;
-        prefix
-            .eq_ignore_ascii_case("shell:AppsFolder")
-            .then_some(value)
-    });
+    let target = item
+        .launch
+        .as_ref()
+        .and_then(|launch| apps_folder_id(&launch.target));
     [
         Some(item.id.as_str()),
         key,
