@@ -10,6 +10,9 @@ use std::time::Instant;
 use windows::Win32::Foundation::{FILETIME, HANDLE};
 use windows::Win32::System::Threading::GetProcessTimes;
 
+#[cfg(target_arch = "x86_64")]
+mod stacks;
+
 #[derive(Clone, Copy, Debug)]
 pub enum Role {
     Supervisor,
@@ -20,6 +23,7 @@ pub enum Role {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Stage {
+    Capture,
     Supervised,
     Starting,
     Running,
@@ -30,6 +34,7 @@ pub enum Stage {
     Timeout,
 }
 
+#[derive(Clone)]
 pub struct Report {
     role: Role,
     version: String,
@@ -38,18 +43,21 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn spawn(
-        command: &mut Command,
-        role: Role,
-        stage: Stage,
-    ) -> io::Result<(Child, Self)> {
+    pub fn spawn(command: Command, role: Role, stage: Stage) -> io::Result<(Child, Self)> {
         let mut report = Self {
             role,
             version: payload_version(Path::new(command.get_program())).to_owned(),
             pid: 0,
             started: Instant::now(),
         };
-        let child = command.spawn().inspect_err(|error| {
+        #[cfg(target_arch = "x86_64")]
+        let result = stacks::spawn(command, &report, stage);
+        #[cfg(not(target_arch = "x86_64"))]
+        let result = {
+            let mut command = command;
+            command.spawn()
+        };
+        let child = result.inspect_err(|error| {
             let code = error.raw_os_error().unwrap_or_default();
             report.event(stage, &format!("SpawnFailed win32={code}"));
         })?;
@@ -150,12 +158,16 @@ fn process_times(child: &Child) -> Option<String> {
     Some(format!(" lifetime_ms={lifetime} cpu_ms={cpu}"))
 }
 
-fn append(line: &str) -> io::Result<()> {
-    const LIMIT: u64 = 64 * 1024;
+fn directory() -> io::Result<std::path::PathBuf> {
     let root = std::env::var_os("LOCALAPPDATA")
         .filter(|root| !root.is_empty())
         .ok_or(io::ErrorKind::NotFound)?;
-    let directory = Path::new(&root).join("Lotus").join("crashes");
+    Ok(Path::new(&root).join("Lotus").join("crashes"))
+}
+
+fn append(line: &str) -> io::Result<()> {
+    const LIMIT: u64 = 64 * 1024;
+    let directory = directory()?;
     fs::create_dir_all(&directory)?;
     let path = directory.join("timeline.txt");
     let mut file = OpenOptions::new().create(true).append(true).open(&path)?;

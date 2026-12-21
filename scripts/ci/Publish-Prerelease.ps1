@@ -48,8 +48,16 @@ try {
     }
     ./vendor/lotus-framework/scripts/Test-Runtime.ps1
     ./scripts/ci/verify.ps1
-    cargo build --release --locked -p lotus-app -p lotus-settings-window
+    cargo build --release --locked --config profile.release.debug=1 -p lotus-app -p lotus-settings-window
     $output = Join-Path 'dist' "$tag-$([guid]::NewGuid().ToString('N'))"
+    # Preserve the actual linked pairs privately. Only release-bundle is published.
+    $symbols = New-Item -ItemType Directory -Path (Join-Path $output 'local-symbols')
+    foreach ($name in 'lotus', 'lotus-shell', 'lotus-settings') {
+        $stem = $name.Replace('-', '_')
+        Copy-Item -LiteralPath "target/release/$name.exe", "target/release/$stem.pdb" -Destination $symbols.FullName
+    }
+    $head | Set-Content (Join-Path $symbols.FullName 'commit.txt') -Encoding ascii
+    Write-Host "Private debug files retained locally in $($symbols.FullName)"
     ./scripts/ci/Package-Windows.ps1 -Version $version -OutputDirectory $output
     Assert-ReleaseSource
     $bundle = Join-Path $output 'release-bundle'

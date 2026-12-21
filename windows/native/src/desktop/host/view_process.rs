@@ -143,7 +143,8 @@ impl DesktopView {
         } else {
             Stage::Replacing
         };
-        let (child, report) = Report::spawn(command.arg(argument), role, stage)?;
+        command.arg(argument);
+        let (child, report) = Report::spawn(command, role, stage)?;
         let view = Self {
             host,
             child,

@@ -181,16 +181,12 @@ fn start(executable: &Path, rehearsal: bool) -> Result<()> {
 }
 
 fn supervise(payload: &Path) -> Result<()> {
-    let result = Report::spawn(
-        &mut Command::new(payload),
-        Role::Supervisor,
-        Stage::Starting,
-    )
-    .and_then(|(mut child, report)| {
-        let status = child.wait()?;
-        report.exit(&child, status, Stage::Supervised, "shell.exit.supervisor");
-        Ok(status)
-    });
+    let result = Report::spawn(Command::new(payload), Role::Supervisor, Stage::Starting)
+        .and_then(|(mut child, report)| {
+            let status = child.wait()?;
+            report.exit(&child, status, Stage::Supervised, "shell.exit.supervisor");
+            Ok(status)
+        });
     match result {
         Ok(status) if status.success() => Ok(()),
         Ok(_) => return_to_windows(),

@@ -10,8 +10,9 @@ $stampPattern = '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}
 $versionPattern = '(?:unknown|[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?)'
 $timeline = "^$stampPattern observer=$versionPattern observer_pid=[0-9]+ " +
     "role=(?:Supervisor|DesktopView|DesktopOnly|Dock) version=$versionPattern pid=[0-9]+ " +
-    'stage=(?:Starting|Supervised|Running|Recovery|Replacing|Replaced|Stopping|Timeout) elapsed_ms=[0-9]+ ' +
-    'event=(?:Started|SpawnFailed win32=-?[0-9]+|Ready(?: desktop_tid=[0-9]+)?|Timeout missed_probes=[0-9]+|' +
+    'stage=(?:Capture|Starting|Supervised|Running|Recovery|Replacing|Replaced|Stopping|Timeout) elapsed_ms=[0-9]+ ' +
+    'event=(?:CaptureStarted|CaptureUnavailable|Unhandled code=0x[A-F0-9]{8} tid=[0-9]+ slot=[0-3](?: fast_fail=[0-9]+)?|' +
+    'Started|SpawnFailed win32=-?[0-9]+|Ready(?: desktop_tid=[0-9]+)?|Timeout missed_probes=[0-9]+|' +
     'RecoveryUnavailable|(?:Retry|RetriesExhausted) consecutive=[0-9]+|' +
     'Exit code=0x[A-F0-9]{8}(?: lifetime_ms=[0-9]+ cpu_ms=[0-9]+)?)$'
 
@@ -79,7 +80,7 @@ function Read-History {
             }
         }
     }
-    foreach ($name in 'lotus-shell.exe','lotus.exe','lotus-settings.exe','monitor') {
+    foreach ($name in 'lotus-shell.exe','lotus.exe','lotus-settings.exe','monitor','stacks') {
         $folder = Join-Path $lotus "crashes\$name"
         if (Test-Path -LiteralPath $folder -PathType Container) {
             Get-ChildItem -LiteralPath $folder -Filter '*.dmp' -File |

@@ -66,7 +66,7 @@ impl Dock {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let (child, report) = Report::spawn(&mut command, Role::Dock, Stage::Starting)?;
+        let (child, report) = Report::spawn(command, Role::Dock, Stage::Starting)?;
         Ok(Self {
             child,
             report,

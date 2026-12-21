@@ -50,6 +50,93 @@ unwritable timeline leaves nonzero exits in the normal numeric log when
 possible. The support export retains those numeric states. The local timeline
 contains no paths, window titles, command lines, panic text or memory.
 
+## Capture a supervised crash without Windows Error Reporting
+
+For an x64 diagnostic session, pick the failing role from the timeline. Run
+these commands from the checkout as the affected user. The first command
+only shows status. The second arms the next and subsequent supervised launches.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/diagnostics/local-crash-stacks.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/diagnostics/local-crash-stacks.ps1 -Action Enable -Role DesktopView
+```
+
+The updated parent must launch the child. Use the next normal sign-in or
+supervised restart. No running process is attached or restarted by the script.
+Choose DesktopView, DesktopOnly, Dock or Supervisor. Supervisor applies only
+when the root launcher starts a separate versioned supervisor. This cannot
+capture the root itself, unsupervised launches, Settings or unrelated apps.
+The per-user setting covers all copies with this feature under that profile.
+
+Capture is off by default. An empty `<Role>.enabled` file under
+`%LOCALAPPDATA%\Lotus\crashes\stacks` opts in. The parent creates just that
+child under the Windows debugger and blocks one worker thread waiting for
+events. Descendants are excluded. Debugging can change timing, exception
+handling and other software's behavior. Avoid running other debuggers or
+the desktop monitor on the same child. After reproducing, disarm the role.
+This affects future launches. An existing observer stays until its child exits.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/diagnostics/local-crash-stacks.ps1 -Action Disable -Role DesktopView
+```
+
+* Look for CaptureStarted with the child's PID. CaptureUnavailable means
+  observation failed or stopped. Launch falls back to ordinary supervision
+  if debugger creation fails.
+* An Unhandled row records the second-chance exception, thread and dump slot.
+  For 0xC0000409, fast_fail is the first exception parameter when present.
+  Capture is an independent observation stage. Use the surrounding Ready
+  and Exit events to determine the lifecycle stage. A plain exit or forced
+  termination can leave only an Exit row.
+* Slots 1 through 3 are shared across roles. The first free `child-N.dmp`
+  receives a normal minidump while the faulting thread is stopped. Existing
+  dumps are never overwritten. Slot 0 means no dump was saved. Check free
+  slots, permissions, disk space and the system DbgHelp DLL. Move or delete
+  old dumps manually. An interrupted write can leave an incomplete file.
+  Dump size varies with thread stacks. Disabling preserves existing evidence.
+
+Dumps can include sensitive memory, paths and process information. No upload,
+registry changes, service, elevation or symbol download is required. Keep
+dumps and private symbols local and outside support reports.
+
+### Read the stack offline
+
+To identify the fault site without installing a debugger, use the slot number
+from Unhandled. This explicitly reads the local dump and displays the exception,
+thread, fail-fast parameter, module basename, image-relative address (RVA)
+and PDB identifier when available. It never opens paths embedded in the dump.
+Review the module name before sharing.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/diagnostics/read-crash-site.ps1 -Slot 1
+```
+
+The local v2 prerelease script builds optimized binaries with line information
+and saves the exact EXE/PDB pairs and source commit under
+`dist\<tag>-<id>\local-symbols`, beside the published bundle. Preserve this
+private directory before cleaning build outputs. For a manual build use
+`cargo build --release --locked --config profile.release.debug=1 -p lotus-app -p lotus-settings-window`
+and save the pairs from `target\release` immediately. Use the faulting child's
+build, which can differ from the parent. Rebuilding a tag need not reproduce
+the PDB identifier. Earlier releases may lack matching symbols.
+
+Open the dump with a local debugger configured for local symbols only.
+For example, with x64 CDB and the matching folder as the current directory,
+run `cdb -y . -i . -z <dump-path>` and enter the following commands.
+
+```text
+.reload /f
+.exr -1
+.ecxr
+kv
+lmv m lotus*
+q
+```
+
+Check the module and PDB match before relying on source lines. Never force a
+mismatched PDB. Optimizations, missing system symbols and stack damage may
+limit unwinding. The fail-fast site can be downstream of the original fault.
+
 ## Optional Windows dumps
 
 Use 64-bit PowerShell to run `scripts/diagnostics/local-crash-dumps.ps1`.
