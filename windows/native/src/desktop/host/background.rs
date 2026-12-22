@@ -39,8 +39,6 @@ pub enum DesktopChange {
 pub enum Action {
     Tick,
     FirstFrame(u32),
-    Files,
-    TaskManager,
     Restart,
     RestartSettings(u32),
     Material(bool),
@@ -264,10 +262,6 @@ impl DesktopHost {
 
     fn recovery(&self, point: (i32, i32)) -> Option<Action> {
         let choice = super::menu::choose_recovery(point, self.rehearsal)?;
-        if choice == super::menu::SIGN_OUT && !self.rehearsal {
-            crate::desktop::confirm_sign_out(self.window.handle());
-            return None;
-        }
         super::menu::action(choice)
     }
 }

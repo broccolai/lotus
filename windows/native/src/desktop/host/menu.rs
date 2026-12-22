@@ -22,7 +22,6 @@ use crate::desktop::owner::Owner;
 
 pub(super) const SELECT: u32 = WM_APP + 56;
 pub(super) const FALLBACK: u32 = WM_APP + 57;
-pub(super) const SIGN_OUT: i32 = 5;
 const FIRST: u32 = 100;
 const LAST: u32 = 0x6fff;
 const POSITION: &str = "LOTUS_DESKTOP_MENU_POSITION";
@@ -68,32 +67,23 @@ pub(super) fn launch((x, y): (i32, i32), rehearsal: bool) -> bool {
 
 pub(super) fn action(id: i32) -> Option<Action> {
     match id {
-        1 => Some(Action::Files),
-        2 => Some(Action::TaskManager),
         3 => Some(Action::Restart),
         4 => Some(Action::Return),
         _ => None,
     }
 }
 
-pub(super) fn recovery(rehearsal: bool) -> windows::core::Result<HMENU> {
+fn recovery(rehearsal: bool) -> windows::core::Result<Popup> {
     let exit = if rehearsal {
         w!("End rehearsal")
     } else {
         w!("Return to Windows")
     };
     unsafe {
-        let menu = CreatePopupMenu()?;
-        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Open Files"));
-        let _ = AppendMenuW(menu, MF_STRING, 2, w!("Task Manager"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, 3, w!("Restart Lotus"));
-        let _ = AppendMenuW(menu, MF_STRING, 4, exit);
-        if !rehearsal {
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, SIGN_OUT as usize, w!("Sign out..."));
-        }
-        Ok(menu)
+        let popup = Popup(CreatePopupMenu()?);
+        AppendMenuW(popup.0, MF_STRING, 3, w!("Restart Lotus"))?;
+        AppendMenuW(popup.0, MF_STRING, 4, exit)?;
+        Ok(popup)
     }
 }
 
@@ -132,7 +122,7 @@ pub(super) fn choose_recovery((x, y): (i32, i32), rehearsal: bool) -> Option<i32
     // The background is deliberately nonactivating and may be hidden. Give
     // the modal menu its own foreground owner so outside clicks dismiss it.
     let owner = Owner::new(x, y).ok()?;
-    let menu = Popup(recovery(rehearsal).ok()?);
+    let menu = recovery(rehearsal).ok()?;
     unsafe {
         let _ = SetForegroundWindow(owner.0);
         Some(
@@ -162,7 +152,7 @@ fn choose((x, y): (i32, i32), rehearsal: bool) -> Result<Option<usize>, Box<dyn 
             .QueryContextMenu(menu.0, 0, FIRST, LAST, CMF_NORMAL)
             .ok()?;
         AppendMenuW(menu.0, MF_SEPARATOR, 0, None)?;
-        let controls = Popup(recovery(rehearsal)?);
+        let controls = recovery(rehearsal)?;
         AppendMenuW(menu.0, MF_POPUP, controls.0.0.addr(), w!("Lotus"))?;
         std::mem::forget(controls); // Parent menu now owns the submenu.
         // The borrowed context remains alive and stationary throughout the modal loop.
@@ -179,10 +169,6 @@ fn choose((x, y): (i32, i32), rehearsal: bool) -> Result<Option<usize>, Box<dyn 
         )
         .0;
         let _ = RemoveWindowSubclass(owner.0, Some(forward), 1);
-        if choice == SIGN_OUT && !rehearsal {
-            crate::desktop::confirm_sign_out(crate::WindowHandle::from_raw(owner.0));
-            return Ok(None);
-        }
         if action(choice).is_some() {
             return Ok(Some(usize::try_from(choice)?));
         }

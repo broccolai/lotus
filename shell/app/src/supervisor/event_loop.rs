@@ -1,7 +1,5 @@
 use std::path::Path;
 
-use lotus_windows::applications::activation::take_launch_completions;
-use lotus_windows::desktop::SystemCommand;
 use lotus_windows::desktop::host::{self, Action, DesktopHost};
 use lotus_windows::diagnostics::record_message;
 use lotus_windows::window::dpi::enable_per_monitor_v2;
@@ -32,8 +30,6 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
         }
         match action {
             Action::SignOut => break End::SignOut,
-            Action::Files => launch(SystemCommand::HomeFolder),
-            Action::TaskManager => launch(SystemCommand::TaskManager),
             Action::Restart => {
                 attempt = None;
                 dock.stop(Next::Restart { settings: false });
@@ -106,12 +102,6 @@ fn tick(
     desktop: &mut DesktopHost,
     attempt: &mut Option<lotus_windows::update::StartupAttempt>,
 ) -> Result<Option<Next>> {
-    for completion in take_launch_completions() {
-        if let Err(error) = completion.result {
-            record_message("shell.launch", &error.to_string());
-        }
-    }
-
     let mut competing = host::another_desktop(dock.id());
     if !dock.quitting() && !competing {
         let change = desktop.maintain_desktop(dock.id());
@@ -172,11 +162,5 @@ fn tick(
             }
             Ok(None)
         }
-    }
-}
-
-fn launch(command: SystemCommand) {
-    if let Err(error) = command.launch() {
-        record_message("shell.launch", &error.to_string());
     }
 }

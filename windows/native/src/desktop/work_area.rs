@@ -90,7 +90,9 @@ impl WorkAreas {
         // A new lease has nothing to restore. PrimaryDock already placed the
         // unreserved window, but keep the owner for later settings changes.
         if !settings.auto_hide_dock
-            && let Err(error) = result.update(settings, dock, reserve_at_startup)
+            && let Err(error) = result.update(settings, dock, |screen, target| {
+                publish_area(screen, target, None)
+            })
         {
             crate::diagnostics::record_message("desktop.work_area", &error.to_string());
         }
@@ -213,15 +215,26 @@ fn original(screen: Display) -> ScreenArea {
 
 impl Drop for WorkAreas {
     fn drop(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
         if let Ok(displays) = all_displays() {
+            // Share a single budget across monitors, well within the supervisor stop grace.
+            let deadline = Instant::now() + Duration::from_secs(1);
             for screen in displays {
                 let key = monitor_key(screen);
-                if self
+                if !self
                     .0
                     .iter()
                     .any(|l| l.key == key && l.owns(screen.bounds, screen.work_area))
                 {
-                    let _ = set_area(original(screen));
+                    continue;
+                }
+                if let Err(error) = publish_area(screen, original(screen), Some(deadline)) {
+                    crate::diagnostics::record_message(
+                        "desktop.work_area.release",
+                        &error.to_string(),
+                    );
                 }
             }
         }
@@ -230,11 +243,15 @@ impl Drop for WorkAreas {
 
 // Windows can publish the new rectangle long before the synchronous
 // WM_SETTINGCHANGE broadcast returns. Keep the real system notification,
-// but only hold the first frame until this monitor has the requested area.
-fn reserve_at_startup(display: Display, area: ScreenArea) -> windows::core::Result<()> {
+// but hold startup and shutdown only until the requested geometry is visible.
+fn publish_area(
+    display: Display,
+    area: ScreenArea,
+    stop_deadline: Option<Instant>,
+) -> windows::core::Result<()> {
     let (send, result) = mpsc::sync_channel(1);
     std::thread::Builder::new()
-        .name("lotus-reserve".into())
+        .name("lotus-work-area".into())
         .spawn(move || {
             let _ = send.send(set_area(area));
         })
@@ -253,9 +270,19 @@ fn reserve_at_startup(display: Display, area: ScreenArea) -> windows::core::Resu
         if display.has_work_area(area) {
             crate::diagnostics::record_diagnostic(
                 "desktop.work_area",
-                "reservation observed",
+                if stop_deadline.is_some() {
+                    "release observed"
+                } else {
+                    "reservation observed"
+                },
             );
             return Ok(());
+        }
+        if stop_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_FAIL,
+                "Work area release not observed before shutdown",
+            ));
         }
         // The dock itself may receive a synchronous message. Dispatch sent
         // messages only, leaving queued input for the regular message loop.
