@@ -1,4 +1,4 @@
-use lotus_settings_protocol::{Reply, Request, SetupOutcome, SupportAction};
+use lotus_settings_protocol::{Reply, Request, SetupOutcome};
 use lotus_windows::applications::window_tracker::WindowTracker;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::system::dialog::show_error;
@@ -10,7 +10,6 @@ use crate::ShellRuntime;
 use crate::desktop::recovery::IntegrationRecovery;
 use crate::features::dock::DockRuntime;
 use crate::features::dock::primary::PrimaryDock;
-use crate::presentation::PresentationChange;
 use crate::settings::persistence::{PersistenceCompletion, SettingsSaveReason};
 
 pub(crate) struct SettingsEventContext<'a> {
@@ -22,14 +21,11 @@ pub(crate) struct SettingsEventContext<'a> {
     pub(crate) integration: &'a mut IntegrationRecovery,
 }
 
-pub(crate) fn drain_settings_event(
-    context: &mut SettingsEventContext<'_>,
-) -> Option<PresentationChange> {
+pub(crate) fn drain_settings_event(context: &mut SettingsEventContext<'_>) -> Option<()> {
     let shell = &mut *context.shell;
     let persistence = &shell.persistence;
     let window = &mut shell.settings.window;
     let (generation, request, replies) = window.next()?;
-    let mut presentation = PresentationChange::None;
     // Onboarding accepts only Setup, and regular sessions cannot submit it.
     let reply = match (window.first_run(), request) {
         (true, Request::Setup(action)) => {
@@ -69,9 +65,6 @@ pub(crate) fn drain_settings_event(
             None
         }
         (false, Request::Support(action)) => {
-            if action == SupportAction::RestartIntegration {
-                presentation = PresentationChange::Frame;
-            }
             support(action, &replies, context).map(Reply::Support)
         }
     };
@@ -79,7 +72,7 @@ pub(crate) fn drain_settings_event(
     if let Some(reply) = reply {
         let _ = replies.try_send(reply);
     }
-    Some(presentation)
+    Some(())
 }
 
 pub(crate) fn apply_persistence_completion(context: &mut SettingsEventContext<'_>) -> bool {

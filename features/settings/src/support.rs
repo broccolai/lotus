@@ -47,8 +47,8 @@ impl State {
         self.confirmation = None;
     }
 
-    pub(super) fn action(&mut self, event: Event) -> Option<SupportAction> {
-        use SupportAction::{FinishReset, Reset, RestartIntegration};
+    pub(super) fn action(&mut self, event: Event, unsaved: bool) -> Option<SupportAction> {
+        use SupportAction::{FinishReset, Reset, RestartLotus};
 
         let action = match event {
             Event::Run(_) if self.confirmation.is_some() => return None,
@@ -56,10 +56,15 @@ impl State {
             Event::Run(action) if self.restart_required && action != FinishReset => {
                 return None;
             }
-            Event::Run(RestartIntegration) if self.mode != DesktopMode::Shell => {
+            Event::Run(RestartLotus) if self.mode != DesktopMode::Shell => {
                 return None;
             }
 
+            Event::Run(RestartLotus) if unsaved => {
+                self.feedback =
+                    Some((Kind::Attention, "Apply or discard your changes first."));
+                return None;
+            }
             Event::Run(Reset) => {
                 self.confirmation = Some(Reset);
                 return None;
@@ -96,13 +101,6 @@ impl State {
                     Some(SupportAction::ExportDiagnostics) => "Diagnostic report saved.",
                     _ => "Settings backup saved.",
                 },
-            )),
-            SupportOutcome::Recovered => {
-                Some((Kind::Success, "Windows integration restarted."))
-            }
-            SupportOutcome::Degraded => Some((
-                Kind::Attention,
-                "Lotus restarted integration, but some parts still need attention.",
             )),
             SupportOutcome::Unavailable => Some((
                 Kind::Attention,
@@ -172,9 +170,9 @@ impl State {
                     }
                     if self.mode == DesktopMode::Shell {
                         rows.push(action_row(
-                            "Windows integration",
+                            "Lotus",
                             "Restart",
-                            SupportAction::RestartIntegration,
+                            SupportAction::RestartLotus,
                             enabled,
                         ));
                     }
@@ -231,7 +229,7 @@ fn action_row(
         SupportAction::ExportSettings => Icon::Settings,
         SupportAction::ExportDiagnostics => Icon::Database,
         SupportAction::RepairWelcome => Icon::Monitor,
-        SupportAction::RestartIntegration | SupportAction::FinishReset => Icon::Refresh,
+        SupportAction::RestartLotus | SupportAction::FinishReset => Icon::Refresh,
         SupportAction::Reset => Icon::Return,
     };
     let message = Event::Run(action);
@@ -249,9 +247,8 @@ const fn pending_message(action: SupportAction) -> &'static str {
             "Preparing export…"
         }
         SupportAction::RepairWelcome => "Waiting for Windows approval...",
-        SupportAction::RestartIntegration => "Restarting Windows integration…",
         SupportAction::Reset => "Backing up and resetting Lotus…",
-        SupportAction::FinishReset => "Restarting Lotus…",
+        SupportAction::RestartLotus | SupportAction::FinishReset => "Restarting Lotus…",
     }
 }
 
@@ -264,6 +261,7 @@ const fn failure_message(action: Option<SupportAction>) -> &'static str {
         Some(SupportAction::ExportDiagnostics) => {
             "Lotus could not save a diagnostic report."
         }
+        Some(SupportAction::RestartLotus) => "Lotus could not restart.",
         Some(SupportAction::Reset) => "Lotus could not reset its settings.",
         _ => "Lotus could not finish this action.",
     }

@@ -5,7 +5,6 @@ use lotus_windows::window::interaction::post_runtime_continuation;
 use super::{MessageLoop, MessageTiming, windows};
 use crate::error::AppError;
 use crate::features::dock::events as dock_events;
-use crate::presentation::PresentationChange;
 use crate::settings::events as settings_events;
 
 #[derive(Clone, Copy)]
@@ -105,12 +104,10 @@ impl MessageLoop<'_, '_> {
                 outcome.drained_events
             }
             Source::Settings => {
-                let change =
-                    settings_events::drain_settings_event(&mut self.settings_context());
-                if change.is_some_and(PresentationChange::requests_frame) {
-                    self.request_frame();
-                }
-                return Ok(usize::from(change.is_some()));
+                return Ok(usize::from(
+                    settings_events::drain_settings_event(&mut self.settings_context())
+                        .is_some(),
+                ));
             }
             Source::Switcher => self
                 .shell

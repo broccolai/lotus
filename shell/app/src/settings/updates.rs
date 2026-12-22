@@ -62,6 +62,14 @@ struct Offer {
 }
 
 impl SettingsUpdates {
+    pub(super) fn restart_blocked(&self) -> bool {
+        self.job.is_some()
+            || matches!(
+                self.state,
+                UpdateState::Preparing { .. } | UpdateState::Scheduled(_)
+            )
+    }
+
     pub(super) fn discard_offer(&mut self) {
         self.offer = None;
     }

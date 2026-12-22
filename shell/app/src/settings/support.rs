@@ -5,9 +5,6 @@ use lotus_windows::WindowHandle;
 use lotus_windows::system::settings_file;
 
 use super::events::SettingsEventContext;
-use crate::desktop::recovery::{
-    IntegrationRecoveryContext, IntegrationRecoveryOutcome, IntegrationRecoverySource,
-};
 use crate::settings::SettingsReplies;
 use crate::settings::persistence::PersistenceRequestError;
 
@@ -93,21 +90,6 @@ fn export_file(
     Ok(Some(destination))
 }
 
-pub(super) fn restart_integration(
-    context: &mut SettingsEventContext<'_>,
-) -> IntegrationRecoveryOutcome {
-    context.integration.recover(
-        IntegrationRecoverySource::Settings,
-        &mut IntegrationRecoveryContext {
-            primary_dock: context.primary_dock,
-            graphics: context.graphics,
-            window_tracker: context.window_tracker,
-            dock_model: context.dock_model,
-            shell: context.shell,
-        },
-    )
-}
-
 pub(super) fn support(
     action: SupportAction,
     replies: &SettingsReplies,
@@ -118,7 +100,7 @@ pub(super) fn support(
     };
     if context.shell.persistence.restart_required() {
         return Some(if action == SupportAction::FinishReset {
-            finish_reset(context)
+            restart_lotus(context)
         } else {
             SupportOutcome::RestartRequired
         });
@@ -161,11 +143,19 @@ pub(super) fn support(
                 Err(_) => SupportOutcome::Failed,
             }
         }
-        SupportAction::RestartIntegration => match restart_integration(context) {
-            IntegrationRecoveryOutcome::Disabled => SupportOutcome::Unavailable,
-            IntegrationRecoveryOutcome::Recovered => SupportOutcome::Recovered,
-            IntegrationRecoveryOutcome::Degraded => SupportOutcome::Degraded,
-        },
+        SupportAction::RestartLotus => {
+            let shell = &context.shell;
+            if !shell.session.has_attached_supervisor() {
+                return Some(SupportOutcome::Unavailable);
+            }
+            if shell.persistence.has_pending_operation()
+                || shell.settings.window.icons_dirty()
+                || shell.settings.updates.restart_blocked()
+            {
+                return Some(SupportOutcome::Busy);
+            }
+            restart_lotus(context)
+        }
         SupportAction::Reset => {
             match context.shell.persistence.request_reset(replies.clone()) {
                 Ok(()) => return None,
@@ -197,19 +187,20 @@ pub(super) fn complete_reset_lotus(
         "settings.reset_persisted",
         &format!("backup_path={}", reset.backup_path.display()),
     );
-    let outcome = finish_reset(context);
+    let outcome = restart_lotus(context);
     let _ = replies.try_send(Reply::Support(outcome));
 }
 
-fn finish_reset(context: &SettingsEventContext<'_>) -> SupportOutcome {
+fn restart_lotus(context: &SettingsEventContext<'_>) -> SupportOutcome {
     match context.shell.session.restart() {
         Ok(()) => SupportOutcome::Restarting,
         Err(error) => {
-            lotus_windows::diagnostics::record_error(
-                "settings.reset_restart_failed",
-                &error,
-            );
-            SupportOutcome::RestartRequired
+            lotus_windows::diagnostics::record_error("settings.restart_failed", &error);
+            if context.shell.persistence.restart_required() {
+                SupportOutcome::RestartRequired
+            } else {
+                SupportOutcome::Failed
+            }
         }
     }
 }

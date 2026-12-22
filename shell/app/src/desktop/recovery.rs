@@ -20,12 +20,6 @@ pub(crate) enum IntegrationRecoverySource {
     SessionUnlock,
 }
 
-pub(crate) enum IntegrationRecoveryOutcome {
-    Disabled,
-    Recovered,
-    Degraded,
-}
-
 impl IntegrationRecoverySource {
     const fn diagnostic_name(self) -> &'static str {
         match self {
@@ -127,13 +121,13 @@ impl IntegrationRecovery {
         &mut self,
         source: IntegrationRecoverySource,
         context: &mut IntegrationRecoveryContext<'_>,
-    ) -> IntegrationRecoveryOutcome {
+    ) {
         lotus_windows::diagnostics::record_diagnostic(
             "integration.recovery_requested",
             &format!("source={}", source.diagnostic_name()),
         );
         if !self.shell_effects_allowed {
-            return IntegrationRecoveryOutcome::Disabled;
+            return;
         }
         self.lifecycle.recover_registration();
         let mut degraded = false;
@@ -202,7 +196,7 @@ impl IntegrationRecovery {
 
         context.primary_dock.invalidate();
         context.shell.invalidate_surfaces();
-        self.record_recovery_outcome(source, context, degraded)
+        self.record_recovery_outcome(source, context, degraded);
     }
 
     fn record_recovery_outcome(
@@ -210,7 +204,7 @@ impl IntegrationRecovery {
         source: IntegrationRecoverySource,
         context: &IntegrationRecoveryContext<'_>,
         mut degraded: bool,
-    ) -> IntegrationRecoveryOutcome {
+    ) {
         let lifecycle_health = match self.lifecycle.health() {
             SystemLifecycleHealth::Healthy => "healthy",
             SystemLifecycleHealth::Degraded => {
@@ -241,10 +235,5 @@ impl IntegrationRecovery {
                 input_health,
             ),
         );
-        if degraded {
-            IntegrationRecoveryOutcome::Degraded
-        } else {
-            IntegrationRecoveryOutcome::Recovered
-        }
     }
 }

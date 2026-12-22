@@ -343,7 +343,7 @@ impl Settings {
         if self.page == Page::Support
             && let Some(session) = &mut self.session
             && session.pending.is_none()
-            && let Some(action) = self.support.action(event)
+            && let Some(action) = self.support.action(event, session.can_revert())
         {
             session.pending = Some(Pending::Support(action));
             return send(Request::Support(action));

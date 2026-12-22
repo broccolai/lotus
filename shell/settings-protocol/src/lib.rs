@@ -198,7 +198,7 @@ pub enum SupportAction {
     RepairWelcome,
     ExportSettings,
     ExportDiagnostics,
-    RestartIntegration,
+    RestartLotus,
     Reset,
     FinishReset,
 }
@@ -208,8 +208,6 @@ pub enum SupportOutcome {
     WelcomeRepaired,
     Exported,
     Canceled,
-    Recovered,
-    Degraded,
     Unavailable,
     BringToFront,
     Busy,
