@@ -7,7 +7,7 @@ mod session;
 use lotus_ui::geometry::{DpiScale, PhysicalRect, physical_rect};
 use lotus_ui::icon::RasterIcon;
 pub use mailbox::{MediaEvent, MediaMailbox, MediaSessionSnapshot, MediaWorkerState};
-pub use refresh::{MediaRefresh, MediaRefreshRequests};
+pub use refresh::MediaMetadata;
 pub use session::{MediaSession, MediaSessionId};
 
 const ARTWORK_DIPS: u32 = 40;

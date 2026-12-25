@@ -1,12 +1,12 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::time::Duration;
 
-use lotus_media::{MediaMailbox, MediaRefresh, MediaRefreshRequests, MediaWorkerState};
+use lotus_media::{MediaMailbox, MediaWorkerState};
 
 use super::session::MediaWorker;
 use super::{MediaCommand, MediaEvent, MediaSessionId};
-use crate::window::interaction::WorkerSignal;
 
 pub(super) enum WorkerCommand {
     Wake,
@@ -18,13 +18,14 @@ pub(super) enum WorkerCommand {
 }
 
 pub(super) fn run_worker(
-    signal: &WorkerSignal,
+    signal: &crate::window::interaction::WorkerSignal,
     commands: &Receiver<WorkerCommand>,
     callback_sender: &SyncSender<WorkerCommand>,
     mailbox: &Arc<MediaMailbox>,
 ) {
     let _completion = WorkerCompletion(Arc::clone(mailbox));
-    let refresh_pending = Arc::new(MediaRefreshRequests::default());
+    let refresh_pending = Arc::new(AtomicBool::default());
+    let mut reconcile = false;
     let mut applied = None;
     let mut media = None;
     loop {
@@ -36,7 +37,8 @@ pub(super) fn run_worker(
             // Subscriptions and all COM objects retire on their owning worker.
             media = None;
             applied = Some(state);
-            let _ = refresh_pending.take();
+            reconcile = false;
+            refresh_pending.store(false, Ordering::Release);
             if state.is_enabled() {
                 let callback = RefreshCallback::new(
                     callback_sender.clone(),
@@ -47,7 +49,7 @@ pub(super) fn run_worker(
                 match MediaWorker::start(callback) {
                     Ok(worker) => {
                         media = Some(worker);
-                        refresh_pending.request(MediaRefresh::Properties);
+                        refresh_pending.store(true, Ordering::Release);
                     }
                     Err(error) => publish_event(
                         signal,
@@ -64,22 +66,32 @@ pub(super) fn run_worker(
             continue;
         }
         if let Some(worker) = &mut media
-            && let Some(refresh) = refresh_pending.take()
+            && (refresh_pending.swap(false, Ordering::AcqRel)
+                || worker.retry_in() == Some(Duration::ZERO))
         {
-            worker.refresh(refresh, signal, mailbox, state);
+            worker.refresh(reconcile, signal, mailbox, state);
+            reconcile = false;
         }
         if mailbox.state() != state {
             continue;
         }
-        let command = match commands.recv_timeout(Duration::from_secs(30)) {
+        if !state.is_enabled() {
+            if commands.recv().is_err() {
+                break;
+            }
+            continue;
+        }
+        let retry = media.as_ref().and_then(MediaWorker::retry_in);
+        let command = match commands.recv_timeout(retry.unwrap_or(Duration::from_secs(30)))
+        {
             Ok(command) => command,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if state.is_enabled() {
-                    if media.is_none() {
-                        applied = None;
-                    } else {
-                        refresh_pending.request(MediaRefresh::Properties);
-                    }
+                if media.is_none() {
+                    applied = None;
+                } else if retry.is_none() {
+                    // Keep the existing safety refresh for missed notifications.
+                    reconcile = true;
+                    refresh_pending.store(true, Ordering::Release);
                 }
                 continue;
             }
@@ -114,7 +126,7 @@ impl Drop for WorkerCompletion {
 #[derive(Clone)]
 pub(super) struct RefreshCallback {
     sender: SyncSender<WorkerCommand>,
-    pending: Arc<MediaRefreshRequests>,
+    pending: Arc<AtomicBool>,
     mailbox: Arc<MediaMailbox>,
     state: MediaWorkerState,
 }
@@ -122,7 +134,7 @@ pub(super) struct RefreshCallback {
 impl RefreshCallback {
     pub(super) fn new(
         sender: SyncSender<WorkerCommand>,
-        pending: Arc<MediaRefreshRequests>,
+        pending: Arc<AtomicBool>,
         mailbox: Arc<MediaMailbox>,
         state: MediaWorkerState,
     ) -> Self {
@@ -134,8 +146,8 @@ impl RefreshCallback {
         }
     }
 
-    pub(super) fn request(&self, refresh: MediaRefresh) {
-        if !self.mailbox.accepts(self.state) || !self.pending.request(refresh) {
+    pub(super) fn request(&self) {
+        if !self.mailbox.accepts(self.state) || self.pending.swap(true, Ordering::AcqRel) {
             return;
         }
         // Keep the dirty flag if the bounded queue is full: the worker checks
@@ -145,7 +157,7 @@ impl RefreshCallback {
 }
 
 pub(super) fn publish_event(
-    signal: &WorkerSignal,
+    signal: &crate::window::interaction::WorkerSignal,
     mailbox: &MediaMailbox,
     state: MediaWorkerState,
     event: MediaEvent,

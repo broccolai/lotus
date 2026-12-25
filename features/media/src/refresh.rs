@@ -1,33 +1,66 @@
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MediaRefresh {
-    Playback,
-    Properties,
+/// Each binding owns its invalidation flag. A late callback from a retired
+/// session can wake the worker but cannot invalidate the new track.
+pub struct MediaMetadata<T> {
+    changed: Arc<AtomicBool>,
+    cached: Option<T>,
+    retry: Option<Instant>,
 }
 
-/// Coalesces callbacks without losing a properties change behind a playback event.
-#[derive(Default)]
-pub struct MediaRefreshRequests {
-    pending: AtomicU8,
+impl<T> Default for MediaMetadata<T> {
+    fn default() -> Self {
+        Self {
+            changed: Arc::new(AtomicBool::new(true)),
+            cached: None,
+            retry: None,
+        }
+    }
 }
 
-impl MediaRefreshRequests {
-    /// Returns whether the worker needs a new wake command.
-    pub fn request(&self, refresh: MediaRefresh) -> bool {
-        let flag = match refresh {
-            MediaRefresh::Playback => 1,
-            MediaRefresh::Properties => 2,
-        };
-        self.pending.fetch_or(flag, Ordering::AcqRel) == 0
+impl<T> MediaMetadata<T> {
+    pub fn change_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.changed)
     }
 
-    /// Requests arriving after this call belong to the next refresh.
-    pub fn take(&self) -> Option<MediaRefresh> {
-        match self.pending.swap(0, Ordering::AcqRel) {
-            0 => None,
-            pending if pending & 2 != 0 => Some(MediaRefresh::Properties),
-            _ => Some(MediaRefresh::Playback),
+    pub fn is_invalidated(&self) -> bool {
+        self.changed.load(Ordering::Acquire)
+    }
+
+    pub fn retry_in(&self) -> Option<Duration> {
+        self.retry
+            .map(|due| due.saturating_duration_since(Instant::now()))
+    }
+
+    /// Only an actual properties change invalidates a known track. Give each
+    /// change one delayed retry for missing properties or incomplete artwork.
+    pub fn refresh(
+        &mut self,
+        reconcile: bool,
+        read: impl FnOnce() -> Option<(T, bool)>,
+    ) -> Option<&T> {
+        let changed = self.changed.swap(false, Ordering::AcqRel);
+        if changed {
+            self.cached = None;
+        } else if self
+            .retry_in()
+            .map_or(!reconcile, |remaining| !remaining.is_zero())
+        {
+            return self.cached.as_ref();
         }
+
+        self.retry = None;
+        let incomplete = if let Some((metadata, retry_artwork)) = read() {
+            self.cached = Some(metadata);
+            retry_artwork
+        } else {
+            true
+        };
+        if changed && incomplete {
+            self.retry = Some(Instant::now() + Duration::from_millis(500));
+        }
+        self.cached.as_ref()
     }
 }
