@@ -4,7 +4,7 @@ mod sync;
 use lotus_core::settings::{DockSettings, SettingsChanges};
 use lotus_ui::frame::FramePass;
 use lotus_windows::applications::window_tracker::WindowTracker;
-use lotus_windows::graphics::{DeviceRecovery, DeviceState};
+use lotus_windows::graphics::{DeviceRecovery, DeviceState, SurfaceError};
 use lotus_windows::window::{DockWindow, backdrop};
 
 use self::replica::MonitorDock;
@@ -12,6 +12,7 @@ use crate::error::AppError;
 use crate::features::dock::DockRuntime;
 use crate::features::dock::pointer::DockAction;
 
+#[derive(Default)]
 pub(crate) struct MonitorDockEventDrain {
     pub(crate) actions: Vec<DockAction>,
     pub(crate) drained_events: usize,
@@ -35,7 +36,51 @@ pub(crate) enum MonitorIntegrationHealth {
     Degraded,
 }
 
+impl MonitorIntegrationHealth {
+    fn isolate<T>(
+        &mut self,
+        operation: &'static str,
+        result: Result<T, AppError>,
+    ) -> Result<Option<T>, AppError> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(
+                error @ (AppError::Surface(SurfaceError::DeviceLost(_))
+                | AppError::GraphicsUnavailable
+                | AppError::Graphics(_)),
+            ) => Err(error),
+            Err(error) => {
+                *self = Self::Degraded;
+                lotus_windows::diagnostics::record_error(operation, &error);
+                Ok(None)
+            }
+        }
+    }
+}
+
 impl MonitorDocks {
+    // Retire only the failing HWND. A shared device failure interrupts the pass
+    // and leaves the replicas available for the graphics recovery transaction.
+    fn visit(
+        &mut self,
+        operation: &'static str,
+        mut update: impl FnMut(&mut MonitorDock) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let mut index = 0;
+        while index < self.docks.len() {
+            if self
+                .health
+                .isolate(operation, update(&mut self.docks[index]))?
+                .is_some()
+            {
+                index += 1;
+            } else {
+                self.docks.remove(index);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_pending_events(&self) -> bool {
         self.docks.iter().any(MonitorDock::has_pending_events)
     }
@@ -46,10 +91,11 @@ impl MonitorDocks {
     ) -> Result<bool, AppError> {
         let mut changed = false;
         let mut refresh = false;
-        for dock in &mut self.docks {
+        self.visit("monitors.auto_hide", |dock| {
             changed |= dock.sync_auto_hide(tick)?;
             refresh |= dock.display_refresh_pending();
-        }
+            Ok(())
+        })?;
         if refresh {
             // Recheck fullscreen even if the foreground didn't change again.
             self.request_display_sync();
@@ -99,23 +145,20 @@ impl MonitorDocks {
         }
 
         if self.topology_dirty {
-            if let Err(error) = self.recreate(dock, model, graphics) {
-                self.record_recovery_failure(&error);
-                return Err(error);
-            }
+            self.recreate(dock, model, graphics)?;
         } else {
-            let reservation_changed =
-                self.reservation_revision != dock.reservation_revision();
-            for replica in &mut self.docks {
-                let reposition = self.placement_dirty
-                    || reservation_changed
-                    || replica.display_refresh_pending();
-                if self.rendered_revision != model.revision() {
+            let placement_changed = self.placement_dirty
+                || self.reservation_revision != dock.reservation_revision();
+            let refresh = self.rendered_revision != model.revision();
+            self.visit("monitors.refresh", |replica| {
+                let reposition = placement_changed || replica.display_refresh_pending();
+                if refresh {
                     replica.refresh(dock, model, graphics, reposition)?;
                 } else if reposition {
                     replica.reposition(dock, settings)?;
                 }
-            }
+                Ok(())
+            })?;
         }
         self.placement_dirty = false;
         self.reservation_revision = dock.reservation_revision();
@@ -169,10 +212,9 @@ impl MonitorDocks {
     }
 
     pub(crate) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
-        for replica in &mut self.docks {
-            replica.render_frame(pass)?;
-        }
-        Ok(())
+        self.visit("monitors.render_frame", |replica| {
+            replica.render_frame(pass)
+        })
     }
 
     pub(crate) fn update_activity(
@@ -197,10 +239,9 @@ impl MonitorDocks {
         &mut self,
         device: &DeviceRecovery<'_>,
     ) -> Result<(), AppError> {
-        for replica in &mut self.docks {
-            replica.recover_surface(device)?;
-        }
-        Ok(())
+        self.visit("monitors.recover_surface", |replica| {
+            replica.recover_surface(device)
+        })
     }
 
     fn sync_visibility(
@@ -217,10 +258,9 @@ impl MonitorDocks {
         } else {
             None
         };
-        for replica in &mut self.docks {
-            replica.sync_visibility(fullscreen)?;
-        }
-        Ok(())
+        self.visit("monitors.sync_visibility", |replica| {
+            replica.sync_visibility(fullscreen)
+        })
     }
 
     pub(crate) fn drain_events_up_to(
@@ -228,28 +268,30 @@ impl MonitorDocks {
         graphics: &mut DeviceState,
         limit: usize,
     ) -> Result<MonitorDockEventDrain, AppError> {
-        let mut actions = Vec::new();
+        let mut drain = MonitorDockEventDrain::default();
         let mut refresh = false;
-        let mut drained = 0;
-        for replica in &mut self.docks {
-            let remaining = limit.saturating_sub(drained);
-            if remaining == 0 {
-                break;
+        self.visit("monitors.events", |replica| {
+            let remaining = limit.saturating_sub(drain.drained_events);
+            if remaining != 0 {
+                let first = drain.actions.len();
+                if let Err(error) =
+                    replica.drain_events_up_to(graphics, remaining, &mut drain)
+                {
+                    drain.actions.truncate(first);
+                    return Err(error);
+                }
+                refresh |= replica.display_refresh_pending();
             }
-            drained += replica.drain_events_up_to(graphics, remaining, &mut actions)?;
-            refresh |= replica.display_refresh_pending();
-        }
+            Ok(())
+        })?;
         if refresh {
             self.request_display_sync();
         }
         // A display change can supersede actions collected earlier in this batch.
         if self.topology_dirty {
-            actions.clear();
+            drain.actions.clear();
         }
-        Ok(MonitorDockEventDrain {
-            actions,
-            drained_events: drained,
-        })
+        Ok(drain)
     }
 
     fn recreate(
@@ -258,38 +300,39 @@ impl MonitorDocks {
         model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        let windows = dock.create_secondary_dock_windows()?;
-        lotus_windows::diagnostics::record_diagnostic(
-            "monitors.recovery_requested",
-            &format!(
-                "previous_replicas={} topology={}",
-                self.docks.len(),
-                self.topology_generation
-            ),
-        );
-        // Build the whole replacement before publishing any of its windows.
-        self.docks = windows
-            .into_iter()
-            .map(|window| MonitorDock::create(dock, window, model, graphics))
-            .collect::<Result<_, _>>()?;
+        // Windows may move disconnected HWNDs onto the primary. Never keep
+        // those windows as a fallback for a superseded topology.
+        self.docks.clear();
+        self.health = MonitorIntegrationHealth::Degraded;
+        let mut health = MonitorIntegrationHealth::Healthy;
+        let mut replacements = Vec::new();
+        if let Some(windows) = health.isolate(
+            "monitors.enumerate",
+            dock.create_secondary_dock_windows().map_err(AppError::from),
+        )? {
+            for window in windows {
+                let result = window
+                    .map_err(AppError::from)
+                    .and_then(|window| MonitorDock::create(dock, window, model, graphics));
+                if let Some(replica) = health.isolate("monitors.create", result)? {
+                    replacements.push(replica);
+                }
+            }
+        }
+        // Even a partial or empty result consumes this request. Only a fresh
+        // topology signal or re-enabling replicas retries local failures.
+        self.docks = replacements;
+        self.health = health;
         self.topology_dirty = false;
-        self.health = MonitorIntegrationHealth::Healthy;
         lotus_windows::diagnostics::record_diagnostic(
-            "monitors.recovered",
+            "monitors.rebuilt",
             &format!(
-                "replicas={} topology={}",
+                "replicas={} topology={} health={:?}",
                 self.docks.len(),
-                self.topology_generation
+                self.topology_generation,
+                self.health
             ),
         );
         Ok(())
-    }
-
-    fn record_recovery_failure(&mut self, error: &AppError) {
-        // The previous HWNDs belong to a superseded topology. Windows can move
-        // them onto the primary screen when their displays disappear.
-        self.docks.clear();
-        self.health = MonitorIntegrationHealth::Degraded;
-        lotus_windows::diagnostics::record_error("monitors.recovery_failed", error);
     }
 }

@@ -10,9 +10,10 @@ use lotus_windows::applications::window_tracker::FullscreenDisplay;
 use lotus_windows::graphics::{CompositionSurfaceState, DeviceRecovery, DeviceState};
 use lotus_windows::window::{DockEvent, DockReplicaWindow, DockWindow, backdrop};
 
+use super::MonitorDockEventDrain;
 use crate::error::AppError;
 use crate::features::dock::DockRuntime;
-use crate::features::dock::pointer::{DockAction, DockSource};
+use crate::features::dock::pointer::DockSource;
 use crate::presentation::layout::resize_surface;
 use crate::presentation::render::render_dock;
 use crate::presentation::visuals::{DockScene, DockSize, surface_size};
@@ -225,9 +226,11 @@ impl MonitorDock {
         &mut self,
         graphics: &mut DeviceState,
         limit: usize,
-        actions: &mut Vec<DockAction>,
-    ) -> Result<usize, AppError> {
+        drain: &mut MonitorDockEventDrain,
+    ) -> Result<(), AppError> {
         let events = self.window.drain_events_up_to(limit).collect::<Vec<_>>();
+        drain.drained_events += events.len();
+        let actions = &mut drain.actions;
         let first_action = actions.len();
         for event in &events {
             match event {
@@ -274,7 +277,7 @@ impl MonitorDock {
                 | DockEvent::StatusRefreshRequested => {}
             }
         }
-        Ok(events.len())
+        Ok(())
     }
 
     pub(super) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {

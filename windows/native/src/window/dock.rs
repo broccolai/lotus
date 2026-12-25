@@ -117,7 +117,7 @@ impl DockWindow {
         self.surface.occluded()
     }
 
-    fn resting_bottom_gap(&self) -> (i32, u32) {
+    pub(super) fn resting_bottom_gap(&self) -> (i32, u32) {
         let gap = self.surface.resting.get().map_or(0, |placement| {
             placement.display.bottom.saturating_sub(
                 placement
@@ -282,7 +282,9 @@ impl DockWindow {
         StatusWindow::create(Rc::clone(&self.class), self.hwnd())
     }
 
-    pub fn create_secondary_dock_windows(&self) -> Result<Vec<DockReplicaWindow>> {
+    pub fn create_secondary_dock_windows(
+        &self,
+    ) -> Result<impl Iterator<Item = Result<DockReplicaWindow>> + '_> {
         StatusWindow::create_secondary_displays(&self.class, self.hwnd())
     }
 
@@ -292,13 +294,15 @@ impl DockWindow {
         size: NonZeroPhysicalSize,
         settings: &DockSettings,
     ) -> Result<()> {
-        let reserved = self
-            .secondary
+        window.place_replica(self, size, settings)
+    }
+
+    pub(super) fn secondary_reservation(&self, bounds: ScreenArea) -> Option<ScreenArea> {
+        self.secondary
             .borrow()
             .iter()
-            .find(|(bounds, _)| Some(*bounds) == window.display_bounds())
-            .map(|(_, area)| ScreenArea::from(*area));
-        window.place_replica(self.resting_bottom_gap(), size, settings, reserved)
+            .find(|(screen, _)| *screen == bounds)
+            .map(|(_, area)| ScreenArea::from(*area))
     }
 
     pub fn place_status_window(
@@ -308,7 +312,7 @@ impl DockWindow {
         zone: DockZone,
         settings: &DockSettings,
     ) -> Result<()> {
-        status.place_aligned(self.resting_bottom_gap(), size, zone, settings, None)
+        status.place_aligned(self, size, zone, settings)
     }
 }
 
@@ -341,7 +345,11 @@ impl ContentSize {
     }
 }
 
-fn current_reservation(area: ScreenArea, bounds: ScreenArea, work: ScreenArea) -> bool {
+pub(super) fn current_reservation(
+    area: ScreenArea,
+    bounds: ScreenArea,
+    work: ScreenArea,
+) -> bool {
     area.left == bounds.left
         && area.right == bounds.right
         && area.bottom == bounds.bottom

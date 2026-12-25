@@ -2,15 +2,18 @@ use std::rc::Rc;
 
 use lotus_core::settings::{DockSettings, DockZone};
 use lotus_ui::geometry::{DpiScale, NonZeroPhysicalSize};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{E_FAIL, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
+use windows::core::Error;
 
-use super::DockSurface;
 use super::procedure::{DockEvent, StatusEvent, WindowClass, WindowState};
+use super::{DockSurface, DockWindow};
 use crate::NativeError;
-use crate::window::display::{Display, ScreenArea, primary_display, secondary_displays};
+use crate::window::display::{
+    Display, ScreenArea, nearest_display_to_point, primary_display, secondary_displays,
+};
 use crate::window::native::{Activation, WindowCreation, WindowHandle, WindowPlacement};
 
 type Result<T> = std::result::Result<T, NativeError>;
@@ -30,14 +33,11 @@ impl StatusWindow {
     pub(super) fn create_secondary_displays(
         class: &Rc<WindowClass>,
         owner: HWND,
-    ) -> Result<Vec<DockReplicaWindow>> {
-        secondary_displays()?
-            .into_iter()
-            .map(|display| {
-                Self::create_on_display(Rc::clone(class), owner, display, Some(display))
-                    .map(DockReplicaWindow)
-            })
-            .collect()
+    ) -> Result<impl Iterator<Item = Result<DockReplicaWindow>> + '_> {
+        Ok(secondary_displays()?.into_iter().map(move |display| {
+            Self::create_on_display(Rc::clone(class), owner, display, Some(display))
+                .map(DockReplicaWindow)
+        }))
     }
 
     fn create_on_display(
@@ -82,29 +82,45 @@ impl StatusWindow {
 
     pub(super) fn place_aligned(
         &self,
-        (source_gap, source_dpi): (i32, u32),
+        dock: &DockWindow,
         size: NonZeroPhysicalSize,
         zone: DockZone,
         settings: &DockSettings,
-        reserved: Option<ScreenArea>,
     ) -> Result<()> {
-        // A dormant status HWND can still be on the old primary. Use the
-        // destination dock's DPI before moving it to its new monitor.
-        let (display, dpi) = if let Some(display) = self.display {
-            (display, self.dpi())
-        } else {
-            (primary_display()?, source_dpi)
-        };
-        let target_dpi = DpiScale::from_system(dpi);
         let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
         let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
-        let inset = target_dpi.physical_i32(settings.screen_edge_inset);
-        let area = reserved.unwrap_or(display.bounds);
-        let edge_gap = if reserved.is_some() {
-            super::dock::centered_bottom_offset(area.height().saturating_sub(height))
+        let (display, area, edge_gap, dpi) = if let Some(original) = self.display {
+            // A lease may have changed since HWND creation. Query the resting
+            // monitor, even when auto-hide has moved the window off its edge.
+            let display =
+                nearest_display_to_point(original.bounds.left, original.bounds.top)?;
+            if display.is_primary()
+                || display.monitor() != original.monitor()
+                || display.bounds != original.bounds
+            {
+                return Err(Error::new(E_FAIL, "secondary dock display changed").into());
+            }
+            let dpi = DpiScale::from_system(self.dpi());
+            let (area, gap) = replica_placement(
+                display.bounds,
+                display.work_area,
+                dock.secondary_reservation(display.bounds),
+                height,
+                dpi.physical_i32(settings.bottom_offset),
+            );
+            (display, area, gap, dpi)
         } else {
-            scale_physical_gap(source_gap, source_dpi, target_dpi.dpi())
+            // A dormant status HWND can still be on the old primary.
+            let (source_gap, source_dpi) = dock.resting_bottom_gap();
+            let display = primary_display()?;
+            (
+                display,
+                display.bounds,
+                source_gap,
+                DpiScale::from_system(source_dpi),
+            )
         };
+        let inset = dpi.physical_i32(settings.screen_edge_inset);
         let x = super::dock::zone_x(area, width, zone, inset);
         let y = area.bottom.saturating_sub(edge_gap).saturating_sub(height);
 
@@ -177,13 +193,12 @@ impl DockReplicaWindow {
 
     pub(super) fn place_replica(
         &self,
-        source: (i32, u32),
+        dock: &DockWindow,
         size: NonZeroPhysicalSize,
         settings: &DockSettings,
-        reserved: Option<ScreenArea>,
     ) -> Result<()> {
         self.0
-            .place_aligned(source, size, settings.dock_zone, settings, reserved)
+            .place_aligned(dock, size, settings.dock_zone, settings)
     }
     pub fn set_visible(&self, visible: bool) {
         self.0.set_visible(visible);
@@ -213,16 +228,21 @@ impl DockReplicaWindow {
     }
 }
 
-fn scale_physical_gap(gap: i32, source_dpi: u32, target_dpi: u32) -> i32 {
-    let scaled = i64::from(gap)
-        .saturating_mul(i64::from(target_dpi))
-        .checked_div(i64::from(source_dpi.max(1)))
-        .unwrap_or_default();
-    i32::try_from(scaled).unwrap_or_else(|_| {
-        if scaled.is_negative() {
-            i32::MIN
-        } else {
-            i32::MAX
-        }
-    })
+fn replica_placement(
+    bounds: ScreenArea,
+    work: ScreenArea,
+    reserved: Option<ScreenArea>,
+    height: i32,
+    bottom_offset: i32,
+) -> (ScreenArea, i32) {
+    if let Some(area) =
+        reserved.filter(|area| super::dock::current_reservation(*area, bounds, work))
+    {
+        (
+            area,
+            super::dock::centered_bottom_offset(area.height().saturating_sub(height)),
+        )
+    } else {
+        (work, bottom_offset)
+    }
 }
