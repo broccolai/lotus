@@ -549,8 +549,7 @@ fn worker_message_loop(state: &mut WorkerState) {
             events::REFRESH_MESSAGE => state.restart_debounce_timer(),
             WM_TIMER if state.debounce_timer == Some(message.wParam.0) => {
                 state.cancel_debounce_timer();
-                events::clear_refresh_notification();
-                state.refresh();
+                state.refresh_pending();
             }
             WM_TIMER if state.identity_timer == Some(message.wParam.0) => {
                 state.cancel_identity_timer();
@@ -569,6 +568,62 @@ fn worker_message_loop(state: &mut WorkerState) {
 }
 
 impl WorkerState {
+    fn refresh_pending(&mut self) {
+        if let Some(id) = events::take_refresh_target()
+            && self.failures == 0
+            && self.shared.running.load(AtomicOrdering::Acquire)
+            && self.refresh_single_window(id)
+        {
+            return;
+        }
+        self.refresh();
+    }
+
+    // A partial observation must never sweep the registry or postpone the
+    // periodic full pass. Keep snapshot order for the shell's title projection.
+    fn refresh_single_window(&mut self, id: WindowId) -> bool {
+        let Some(index) = self.windows.iter().position(|window| window.id == id) else {
+            return false;
+        };
+        let old = &self.windows[index];
+        let key = old.key();
+        let before = events::destroy_sequence();
+        let Some(Some(observed)) = with_live_tracked_window(key, |hwnd| {
+            enumeration::window_info(
+                hwnd,
+                self.own_process_id,
+                &mut self.process_cache,
+                &mut std::collections::HashSet::new(),
+            )
+        }) else {
+            return false;
+        };
+        if events::destroy_sequence() != before
+            || !TRACKED_WINDOWS.lock().is_ok_and(|registry| {
+                registry
+                    .lookup(key)
+                    .is_some_and(|entry| entry.matches(&observed))
+            })
+            || old.taskbar_suppressed != observed.info.taskbar_suppressed
+            || old.executable_path != observed.info.executable_path
+            || old.application_facts.process_app_user_model_id
+                != observed.info.application_facts.process_app_user_model_id
+        {
+            return false;
+        }
+
+        if !self.shared.running.load(AtomicOrdering::Acquire) {
+            return false;
+        }
+        METRICS.record_tracker_worker_refresh_execution();
+        let changed = old.title != observed.info.title;
+        if changed {
+            Arc::make_mut(&mut self.windows)[index].title = observed.info.title;
+        }
+        self.finish_snapshot(changed, false);
+        true
+    }
+
     fn refresh(&mut self) {
         if !self.shared.running.load(AtomicOrdering::Acquire) {
             return;
@@ -625,10 +680,17 @@ impl WorkerState {
     }
 
     fn update_snapshot(&mut self, windows: Vec<WindowInfo>, sync_buttons: bool) {
+        let windows_changed = !same_window_snapshot(&self.windows, &windows);
+        if windows_changed {
+            self.windows = Arc::from(windows);
+        }
+        self.finish_snapshot(windows_changed, sync_buttons);
+    }
+
+    fn finish_snapshot(&mut self, windows_changed: bool, sync_buttons: bool) {
         let foreground_window = foreground::observe_foreground_window(self.own_process_id);
         let fullscreen_window =
             foreground_window.filter(|&id| foreground::is_fullscreen_window(id));
-        let windows_changed = !same_window_snapshot(&self.windows, &windows);
         let foreground_changed = self.foreground_window != foreground_window
             || self.fullscreen_window != fullscreen_window;
         if !windows_changed && !foreground_changed && !sync_buttons {
@@ -637,7 +699,6 @@ impl WorkerState {
         }
 
         if windows_changed {
-            self.windows = Arc::from(windows);
             self.window_revision = self.window_revision.wrapping_add(1);
         }
         if foreground_changed {
@@ -820,8 +881,7 @@ impl WorkerState {
         let timer = create_thread_timer(events::REFRESH_DELAY_MS);
         if timer == 0 {
             if self.debounce_timer.is_none() {
-                events::clear_refresh_notification();
-                self.refresh();
+                self.refresh_pending();
             }
             return;
         }

@@ -71,7 +71,7 @@ unsafe extern "system" fn visit_window(hwnd: HWND, state: LPARAM) -> BOOL {
     }
     BOOL(1)
 }
-fn window_info(
+pub(super) fn window_info(
     hwnd: HWND,
     own_process_id: u32,
     process_cache: &mut ProcessMetadataCache,

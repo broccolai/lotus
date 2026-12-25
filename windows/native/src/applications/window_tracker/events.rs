@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use lotus_core::window::WindowId;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -31,7 +31,9 @@ const TRACKED_EVENTS: [u32; 6] = [
 ];
 
 static CALLBACK_THREAD: AtomicU32 = AtomicU32::new(0);
-static REFRESH_QUEUED: AtomicBool = AtomicBool::new(false);
+// A second HWND or any structural request promotes the whole debounce batch.
+const FULL_REFRESH: u64 = u64::MAX;
+static PENDING_REFRESH: AtomicU64 = AtomicU64::new(0);
 static CALLBACKS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn claim_callback_thread(thread_id: u32) -> bool {
@@ -55,13 +57,16 @@ pub(super) fn release_callback_thread(thread_id: u32) {
     // Keep the claim until shared callback state is retired. A replacement
     // must not have its freshly initialized state cleared by this owner.
     CALLBACKS_ACTIVE.store(false, Ordering::Release);
-    REFRESH_QUEUED.store(false, Ordering::Release);
+    PENDING_REFRESH.store(0, Ordering::Release);
     let _ =
         CALLBACK_THREAD.compare_exchange(thread_id, 0, Ordering::AcqRel, Ordering::Acquire);
 }
 
-pub(super) fn clear_refresh_notification() {
-    REFRESH_QUEUED.store(false, Ordering::Release);
+pub(super) fn take_refresh_target() -> Option<WindowId> {
+    match PENDING_REFRESH.swap(0, Ordering::AcqRel) {
+        0 | FULL_REFRESH => None,
+        address => Some(WindowId::new(address)),
+    }
 }
 
 pub(super) fn request_immediate_reconcile() {
@@ -130,14 +135,31 @@ unsafe extern "system" fn win_event_callback(
         record_retirement(hwnd, event_time);
     }
 
-    request_refresh();
+    if child_id == 0
+        && matches!(event, EVENT_OBJECT_LOCATIONCHANGE | EVENT_OBJECT_NAMECHANGE)
+    {
+        queue_refresh(u64::try_from(hwnd.0.addr()).unwrap_or(FULL_REFRESH));
+    } else {
+        request_refresh();
+    }
 }
 
 pub(crate) fn request_refresh() {
+    queue_refresh(FULL_REFRESH);
+}
+
+fn queue_refresh(target: u64) {
     if !CALLBACKS_ACTIVE.load(Ordering::Acquire) {
         return;
     }
-    if REFRESH_QUEUED.swap(true, Ordering::AcqRel) {
+    let previous = PENDING_REFRESH.update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+        if pending == 0 || pending == target {
+            target
+        } else {
+            FULL_REFRESH
+        }
+    });
+    if previous != 0 {
         METRICS.record_tracker_refresh_request(true);
         return;
     }
@@ -148,7 +170,7 @@ pub(crate) fn request_refresh() {
         || unsafe { PostThreadMessageW(thread_id, REFRESH_MESSAGE, WPARAM(0), LPARAM(0)) }
             .is_err()
     {
-        REFRESH_QUEUED.store(false, Ordering::Release);
+        PENDING_REFRESH.store(0, Ordering::Release);
     }
 }
 
