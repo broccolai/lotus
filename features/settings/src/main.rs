@@ -407,6 +407,9 @@ impl Settings {
                 if updates == UpdateState::Enabled {
                     return self.update(Message::Update(UpdateAction::Check));
                 }
+                // Opening during installation must retain Pending::Update.
+                // A following OpenApp will wait for the terminal update reply.
+                return self.search_apps();
             }
             Some(Reply::Applied(settings)) => {
                 self.refresh_update_channel(&settings);

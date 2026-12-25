@@ -1,5 +1,6 @@
 //! Owns the Iced Settings process and its private inherited pipes.
 
+use std::collections::VecDeque;
 use std::io::{self, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -29,8 +30,24 @@ pub(crate) type SettingsReplies = SyncSender<Reply>;
 // activation unusable, even if the process and the other pipe are still alive.
 #[derive(Default)]
 struct Inbox {
-    pending: Option<Request>,
+    pending: VecDeque<Request>,
     disconnected: bool,
+}
+
+impl Inbox {
+    fn enqueue(&mut self, request: Request) -> bool {
+        // One background Check can overlap one foreground command, including
+        // Focus on launch. Reject excess traffic without losing accepted work.
+        if self.disconnected || self.pending.len() >= 2 {
+            return false;
+        }
+        self.pending.push_back(request);
+        true
+    }
+
+    fn drained(&self) -> bool {
+        self.disconnected && self.pending.is_empty()
+    }
 }
 
 fn disconnect(inbox: &Mutex<Inbox>, wake: UiThreadWake) {
@@ -111,12 +128,8 @@ impl SettingsWindow {
 
     pub(super) fn pending(&self) -> bool {
         self.session.as_ref().is_some_and(|session| {
-            session
-                .inbox
-                .lock()
-                .expect("Settings inbox poisoned")
-                .pending
-                .is_some()
+            let inbox = session.inbox.lock().expect("Settings inbox poisoned");
+            !inbox.pending.is_empty()
         })
     }
 
@@ -124,7 +137,7 @@ impl SettingsWindow {
         self.session.as_ref().is_some_and(|session| {
             let inbox = session.inbox.lock().expect("Settings inbox poisoned");
             // An accepted request can race the event loop's earlier pending check.
-            inbox.disconnected && inbox.pending.is_none()
+            inbox.drained()
         })
     }
 
@@ -141,7 +154,7 @@ impl SettingsWindow {
             .lock()
             .expect("Settings inbox poisoned")
             .pending
-            .take()?;
+            .pop_front()?;
         Some((self.generation, request, session.replies.clone()))
     }
 
@@ -330,10 +343,9 @@ impl Session {
                 let mut reader = BufReader::new(reader);
                 while let Ok(Some(request)) = protocol::read(&mut reader) {
                     let mut state = inbox.lock().expect("Settings inbox poisoned");
-                    if state.disconnected || state.pending.is_some() {
+                    if !state.enqueue(request) {
                         break;
                     }
-                    state.pending = Some(request);
                     drop(state);
                     let _ = wake.wake();
                 }

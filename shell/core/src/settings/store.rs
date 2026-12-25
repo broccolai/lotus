@@ -44,7 +44,7 @@ pub enum SettingsStoreError {
     ExportAliasesLiveSettings { path: PathBuf },
     #[error("could not resolve settings path `{path}`")]
     InvalidPath { path: PathBuf },
-    #[error("the system clock could not create a reset backup timestamp: {0}")]
+    #[error("the system clock could not create a settings backup timestamp: {0}")]
     Clock(String),
 }
 
@@ -159,8 +159,7 @@ impl SettingsStore {
         let settings_path = self.settings_path();
         let source = fs::read(&settings_path)
             .map_err(|error| store_io("read settings from", &settings_path, error))?;
-        let backup_path = self.reset_backup_path()?;
-        write_atomic_bytes(&backup_path, &source, "reset backup")?;
+        let backup_path = self.backup("reset", &source)?;
 
         let settings = DockSettings::default().normalized();
         Self::write_settings(&settings_path, &settings, "reset settings")?;
@@ -190,8 +189,10 @@ impl SettingsStore {
         let migrated = apply_settings_migrations(&mut decoded);
         if migrated {
             let to_version = decoded.settings.schema_version;
-            let backup_path = self.pre_migration_backup_path(from_version, to_version);
-            write_atomic_bytes(&backup_path, source, "pre-migration backup")?;
+            let backup_path = self.backup(
+                &format!("pre-migration-v{from_version}-to-v{to_version}"),
+                source,
+            )?;
             Self::write_settings(&self.settings_path(), &decoded.settings, "settings")?;
 
             return Ok(SettingsLoad {
@@ -215,8 +216,7 @@ impl SettingsStore {
         source: &[u8],
         error: SettingsDecodeError,
     ) -> Result<SettingsLoad, SettingsStoreError> {
-        let backup_path = self.unique_backup_path("invalid")?;
-        write_atomic_bytes(&backup_path, source, "back up invalid settings to")?;
+        let backup_path = self.backup("invalid", source)?;
 
         let settings = DockSettings::default().normalized();
         Self::write_settings(&self.settings_path(), &settings, "settings")?;
@@ -233,12 +233,6 @@ impl SettingsStore {
         })
     }
 
-    fn pre_migration_backup_path(&self, from_version: u32, to_version: u32) -> PathBuf {
-        self.directory.join(format!(
-            "settings.json.pre-migration-v{from_version}-to-v{to_version}.bak"
-        ))
-    }
-
     fn write_settings(
         path: &Path,
         settings: &DockSettings,
@@ -252,11 +246,7 @@ impl SettingsStore {
             })
     }
 
-    fn reset_backup_path(&self) -> Result<PathBuf, SettingsStoreError> {
-        self.unique_backup_path("reset")
-    }
-
-    fn unique_backup_path(&self, kind: &str) -> Result<PathBuf, SettingsStoreError> {
+    fn backup(&self, kind: &str, source: &[u8]) -> Result<PathBuf, SettingsStoreError> {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|error| SettingsStoreError::Clock(error.to_string()))?;
@@ -266,12 +256,21 @@ impl SettingsStore {
             timestamp.subsec_nanos()
         );
         let mut candidate = self.directory.join(&stem);
-        let mut suffix = 1_u32;
-        while candidate.exists() {
-            candidate = self.directory.join(format!("{stem}.{suffix}"));
-            suffix = suffix.saturating_add(1);
+        let mut suffix = 1_u64;
+        loop {
+            match write_atomic(&candidate, WriteMode::CreateNew, |file| {
+                file.write_all(source)
+            }) {
+                Ok(()) => return Ok(candidate),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    candidate = self.directory.join(format!("{stem}.{suffix}"));
+                    suffix += 1;
+                }
+                Err(error) => {
+                    return Err(store_io("back up settings to", &candidate, error));
+                }
+            }
         }
-        Ok(candidate)
     }
 }
 
@@ -309,15 +308,6 @@ fn canonical_path(path: &Path) -> Result<PathBuf, SettingsStoreError> {
     Ok(parent.join(file_name))
 }
 
-fn write_atomic_bytes(
-    path: &Path,
-    bytes: &[u8],
-    description: &'static str,
-) -> Result<(), SettingsStoreError> {
-    write_atomic(path, WriteMode::Replace, |file| file.write_all(bytes))
-        .map_err(|error| store_io(description, path, error))
-}
-
 fn store_io(operation: &'static str, path: &Path, source: io::Error) -> SettingsStoreError {
     SettingsStoreError::Io {
         operation,
@@ -348,11 +338,23 @@ mod tests {
         let SettingsLoadSource::Migrated { backup_path, .. } = migrated.source else {
             panic!("expected legacy migration");
         };
-        assert_eq!(fs::read(backup_path).unwrap(), legacy);
+        assert_eq!(fs::read(&backup_path).unwrap(), legacy);
         assert_eq!(migrated.settings.extra_fields["myExtension"], true);
         let loaded = store.load().unwrap();
         assert_eq!(loaded.source, SettingsLoadSource::Existing);
         assert_eq!(loaded.settings, migrated.settings);
+
+        let second = br#"{ "IconSize": 24, "myExtension": false, }"#;
+        fs::write(store.settings_path(), second).unwrap();
+        let SettingsLoadSource::Migrated {
+            backup_path: other, ..
+        } = store.load().unwrap().source
+        else {
+            panic!("expected second legacy migration");
+        };
+        assert_ne!(backup_path, other);
+        assert_eq!(fs::read(backup_path).unwrap(), legacy);
+        assert_eq!(fs::read(other).unwrap(), second);
 
         let invalid = [0xff, 0xfe, 0x00];
         fs::write(store.settings_path(), invalid).unwrap();
