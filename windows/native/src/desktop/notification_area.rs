@@ -358,15 +358,6 @@ unsafe extern "system" fn receive(
         }
         message if minimize::Targets::membership(message, w) => {
             taskbar::membership(receiver(), hwnd, w, l);
-            return LRESULT(0);
-        }
-        message if minimize::Targets::lifecycle(message, w) => {
-            if let Some((parent, id)) =
-                receiver().and_then(|state| state.view_events.as_ref())
-            {
-                parent.forward_view_event(*id, w.0, l.0);
-            }
-            return LRESULT(0);
         }
         message if minimize::Targets::requested(message, w) => {
             let answered =
@@ -399,6 +390,15 @@ unsafe extern "system" fn receive(
                 tasks.receive(hwnd, message, w, l);
             }
         }
+    }
+    // Like Taskband, finish local membership and attention handling before
+    // forwarding the original hook once, even if the button state was busy.
+    if minimize::Targets::lifecycle(message, w) {
+        if let Some((parent, id)) = receiver().and_then(|state| state.view_events.as_ref())
+        {
+            parent.forward_view_event(*id, w.0, l.0);
+        }
+        return LRESULT(0);
     }
     unsafe { DefWindowProcW(hwnd, message, w, l) }
 }

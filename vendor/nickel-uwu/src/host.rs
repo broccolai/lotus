@@ -978,8 +978,15 @@ fn switch_settings_view_in_host() -> windows::core::Result<()> {
 
 /// Scalar shell hooks accepted at both ends of the dock-to-controller route.
 pub const fn is_view_event(code: usize) -> bool {
-    // The last two carry the client HWND that finished unfreezing or layout.
-    matches!(code, 0x11..=0x18 | 0x23 | 0x24 | 0x26)
+    // Only scalar window notifications. Keep the original code, including
+    // high-bit variants and owner transitions. Never relay GETMINRECT's pointer.
+    matches!(
+        code,
+        1 | 2 | 4 | 6 | 0x8004 | 0x8006 // membership, activation and redraw
+        | 0x0d | 0x0e // replacement
+        | 0x10..=0x1e // monitor, view lifecycle and owner changes
+        | 0x20..=0x24 | 0x26 | 0x28 // IAM window and readiness notifications
+    )
 }
 
 // Progman can own the desktop while this STA owns the controller. Publish only
