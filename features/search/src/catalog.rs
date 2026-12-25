@@ -193,11 +193,18 @@ fn score_token(candidate: &[char], token: &[char]) -> Option<MatchScore> {
 
     // A later word prefix outranks an earlier substring. Remember the first
     // substring while looking for a word boundary instead of scanning twice.
+    // Even a fuzzy match needs room for the entire token after its first letter.
+    let (&first, rest) = token.split_first()?;
+    let last_start = candidate.len().checked_sub(token.len())?;
+    let start = candidate[..=last_start]
+        .iter()
+        .position(|&ch| ch == first)?;
     let mut substring = None;
-    for (index, window) in candidate.windows(token.len()).enumerate() {
-        if window != token {
+    for (offset, window) in candidate[start..].windows(token.len()).enumerate() {
+        if window[0] != first || window != token {
             continue;
         }
+        let index = start + offset;
         if index > 0 && candidate[index - 1] == ' ' {
             return Some(MatchScore {
                 fuzzy: false,
@@ -215,9 +222,9 @@ fn score_token(candidate: &[char], token: &[char]) -> Option<MatchScore> {
         });
     }
 
-    let mut candidate_index = 0;
-    let mut gap_penalty = 0;
-    for character in token {
+    let mut candidate_index = start + 1;
+    let mut gap_penalty = start;
+    for character in rest {
         let relative_match = candidate[candidate_index..]
             .iter()
             .position(|candidate_character| candidate_character == character)?;
@@ -262,9 +269,10 @@ pub(crate) fn application_identity(entry: &ApplicationEntry) -> String {
             || format!("target:{}", normalize_target(&entry.launch_target)),
             |launch| format!("launch:{}", launch.signature()),
         );
-    identity
-        .reliable_registered_id()
-        .map_or(launch.clone(), |id| format!("registered:{id}:{launch}"))
+    match identity.reliable_registered_id() {
+        Some(id) => format!("registered:{id}:{launch}"),
+        None => launch,
+    }
 }
 
 pub(crate) fn normalize_target(value: &str) -> String {

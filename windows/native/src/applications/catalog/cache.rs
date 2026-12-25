@@ -14,10 +14,10 @@ use windows::Win32::Storage::Packaging::Appx::VerifyApplicationUserModelId;
 use windows::core::HSTRING;
 
 use super::shortcuts::{missing_local_file, stale_shortcut};
-use super::sources::{MenuEntries, discover_start_menu_entries, program_folders};
-use crate::applications::launch::{
-    command_line_parameters, resolve_executable, shortcut_arguments,
+use super::sources::{
+    MenuEntries, ResolvedEntry, discover_start_menu_entries, program_folders,
 };
+use crate::applications::launch::command_line_parameters;
 use crate::diagnostics::responsiveness::METRICS;
 use crate::window::interaction::{WorkerSignal, WorkerWake};
 
@@ -90,7 +90,6 @@ struct CacheState {
     refreshed_at: Option<Instant>,
     active_refresh: Option<u64>,
     next_refresh: u64,
-    next_generation: u64,
 }
 
 impl Default for CacheState {
@@ -101,7 +100,6 @@ impl Default for CacheState {
             refreshed_at: None,
             active_refresh: None,
             next_refresh: 0,
-            next_generation: 0,
         }
     }
 }
@@ -122,7 +120,7 @@ impl SearchCatalogCache {
     }
 
     pub fn refresh_if_stale(&self, maximum_age: Duration) -> io::Result<RefreshStatus> {
-        let (refresh, generation) = {
+        let (refresh, previous) = {
             let mut state = lock(&self.state);
             if state.active_refresh.is_some() {
                 return Ok(RefreshStatus::InProgress);
@@ -136,10 +134,8 @@ impl SearchCatalogCache {
             }
             state.next_refresh = state.next_refresh.wrapping_add(1).max(1);
             let refresh = state.next_refresh;
-            state.next_generation = state.next_generation.wrapping_add(1).max(1);
-            let generation = state.next_generation;
             state.active_refresh = Some(refresh);
-            (refresh, generation)
+            (refresh, Arc::clone(&state.snapshot))
         };
 
         let state = Arc::clone(&self.state);
@@ -158,12 +154,11 @@ impl SearchCatalogCache {
                     .filter_map(|path| MenuWatch::open(&path))
                     .collect();
                 let catalog = build_registered_catalog(discovery());
-                let entry_count = catalog.applications.len();
-                let snapshot = Arc::new(ApplicationCatalogSnapshot::with_launchers(
-                    generation,
-                    catalog.applications,
-                    catalog.launchers,
-                ));
+                let duplicate_merges = catalog.duplicate_merges;
+                let ambiguous_aliases = catalog.ambiguous_aliases;
+                let snapshot = refreshed_snapshot(previous, catalog);
+                let generation = snapshot.generation;
+                let entry_count = snapshot.applications.len();
                 let lock_wait_started = Instant::now();
                 let (replaced, lock_wait, lock_hold) = {
                     let mut state = lock(&state);
@@ -182,8 +177,8 @@ impl SearchCatalogCache {
                 METRICS.record_application_catalog(
                     generation,
                     entry_count,
-                    catalog.duplicate_merges,
-                    catalog.ambiguous_aliases,
+                    duplicate_merges,
+                    ambiguous_aliases,
                     build_started.elapsed(),
                 );
                 drop(completion);
@@ -209,13 +204,30 @@ impl SearchCatalogCache {
     }
 }
 
+fn refreshed_snapshot(
+    previous: Arc<ApplicationCatalogSnapshot>,
+    catalog: InstalledCatalog,
+) -> Arc<ApplicationCatalogSnapshot> {
+    // Generation zero means discovery has not completed. After that, compare
+    // every ordered index input off the lock, including launcher-only changes.
+    if previous.generation != 0
+        && previous.applications.as_ref() == catalog.applications.as_slice()
+        && previous.launchers.as_ref() == catalog.launchers.as_slice()
+    {
+        return previous;
+    }
+    Arc::new(ApplicationCatalogSnapshot::with_launchers(
+        previous.generation.wrapping_add(1).max(1),
+        catalog.applications,
+        catalog.launchers,
+    ))
+}
+
 fn build_registered_catalog(menu: MenuEntries) -> InstalledCatalog {
     let mut candidates = menu
         .programs
         .into_iter()
-        .filter_map(|program| {
-            materialize_resolved(program.entry, program.resolved_target.as_deref())
-        })
+        .filter_map(materialize_resolved)
         .collect::<Vec<_>>();
     let links = candidates
         .iter()
@@ -225,7 +237,7 @@ fn build_registered_catalog(menu: MenuEntries) -> InstalledCatalog {
         })
         .collect::<HashMap<_, _>>();
     for (entry, shortcut) in menu.apps {
-        let Some(shell) = materialize_registered_application(entry) else {
+        let Some(shell) = materialize_resolved(ResolvedEntry::resolve(entry)) else {
             continue;
         };
         if let Some(path) = shortcut.and_then(|path| path.to_str().map(str::to_lowercase))
@@ -236,11 +248,7 @@ fn build_registered_catalog(menu: MenuEntries) -> InstalledCatalog {
         }
         candidates.push(shell);
     }
-    candidates.extend(
-        menu.extra
-            .into_iter()
-            .filter_map(materialize_registered_application),
-    );
+    candidates.extend(menu.extra.into_iter().filter_map(materialize_resolved));
     reconcile_self_launchers(&mut candidates);
     InstalledCatalog::new(&candidates)
 }
@@ -339,19 +347,15 @@ fn apps_folder_preference(entry: &ApplicationEntry, unresolved: bool) -> Option<
     (unresolved && missing_local_file(Path::new(&entry.launch_target))).then_some(3)
 }
 
-fn materialize_registered_application(
-    entry: ApplicationEntry,
-) -> Option<InstalledCatalogCandidate> {
-    let resolved_target = resolve_executable(&entry.launch_target);
-    materialize_resolved(entry, resolved_target.as_deref())
-}
-
-fn materialize_resolved(
-    mut entry: ApplicationEntry,
-    resolved_target: Option<&Path>,
-) -> Option<InstalledCatalogCandidate> {
+fn materialize_resolved(item: ResolvedEntry) -> Option<InstalledCatalogCandidate> {
+    let ResolvedEntry {
+        mut entry,
+        resolved_target,
+        embedded_arguments,
+        parsed_arguments,
+    } = item;
+    let resolved_target = resolved_target.as_deref();
     let path = Path::new(&entry.launch_target);
-    let embedded_arguments = shortcut_arguments(path);
     // Keep the resolved executable as identity evidence. A shortcut carrying
     // its own arguments must still be invoked through the original link.
     let shell_preference = embedded_arguments
@@ -363,18 +367,15 @@ fn materialize_resolved(
     } else if resolved_target.is_none() && stale_shortcut(path) {
         return None;
     }
-    let arguments = embedded_arguments
-        .clone()
-        .or_else(|| entry.arguments.clone());
+    if let Some(arguments) = embedded_arguments.as_deref() {
+        entry = entry.with_embedded_arguments(Some(arguments));
+    }
     let preference = shell_preference
-        .unwrap_or_else(|| catalog_preference(arguments.as_deref(), resolved_target));
-    let invocation_arguments = embedded_arguments
-        .is_none()
-        .then(|| entry.invocation_arguments())
-        .flatten();
-    let launch = LaunchSpec::new(&entry.launch_target, invocation_arguments)?;
-    let canonical_launch = resolved_target
-        .and_then(|target| LaunchSpec::new(target.to_string_lossy(), arguments.as_deref()));
+        .unwrap_or_else(|| catalog_preference(&parsed_arguments, resolved_target));
+    let launch = LaunchSpec::new(&entry.launch_target, entry.invocation_arguments())?;
+    let canonical_launch = resolved_target.and_then(|target| {
+        LaunchSpec::new(target.to_string_lossy(), entry.arguments.as_deref())
+    });
     let executable =
         resolved_target.and_then(|target| normalized_path(&target.to_string_lossy()));
     let mut aliases = executable
@@ -382,10 +383,6 @@ fn materialize_resolved(
         .and_then(normalized_executable_name)
         .into_iter()
         .collect::<Vec<_>>();
-    let parsed_arguments = arguments
-        .as_deref()
-        .map(command_line_parameters)
-        .unwrap_or_default();
     let provider_keys = application_provider_keys(
         entry.app_user_model_id.as_deref(),
         executable.as_deref(),
@@ -443,14 +440,9 @@ fn materialize_resolved(
         provider_keys,
         is_host_app,
     };
-    let search_entry = if embedded_arguments.is_some() {
-        entry.with_embedded_arguments(arguments.as_deref())
-    } else {
-        entry.with_arguments(arguments.as_deref())
-    };
     Some(InstalledCatalogCandidate {
         application,
-        search_entry,
+        search_entry: entry,
         preference: preference + 1,
         effective_launch,
     })
@@ -463,13 +455,11 @@ fn is_host_application(executable: &str) -> bool {
         .is_ok()
 }
 
-fn catalog_preference(arguments: Option<&str>, resolved_target: Option<&Path>) -> u8 {
-    if arguments.is_some_and(|arguments| {
-        command_line_parameters(arguments)
-            .iter()
-            .map(String::as_str)
-            .any(|argument| argument.eq_ignore_ascii_case("--processStart"))
-    }) {
+fn catalog_preference(arguments: &[String], resolved_target: Option<&Path>) -> u8 {
+    if arguments
+        .iter()
+        .any(|argument| argument.eq_ignore_ascii_case("--processStart"))
+    {
         return 0;
     }
     if resolved_target

@@ -15,8 +15,11 @@ use windows::Win32::UI::Shell::{
 use windows::core::{BSTR, GUID, Interface};
 
 use super::super::identity::APP_USER_MODEL_ID;
-use super::super::launch::resolve_executable;
-use super::shortcuts::{ShortcutIdentity, is_chromium_web_app_shortcut, shortcut_entry};
+use super::super::launch::{
+    command_line_parameters, decode_internet_shortcut, resolve_executable,
+    shortcut_arguments,
+};
+use super::shortcuts::{chromium_web_app_identity, is_shortcut, shortcut_entry};
 use crate::com::{ComApartment, take_task_string};
 use crate::system::folders::known_folder;
 
@@ -42,15 +45,40 @@ pub(super) fn program_folders() -> impl Iterator<Item = PathBuf> {
     .flatten()
 }
 
-pub(super) struct ProgramEntry {
+// Keep filtering and materialization on the same snapshot of each shortcut.
+pub(super) struct ResolvedEntry {
     pub entry: ApplicationEntry,
     pub resolved_target: Option<PathBuf>,
+    pub embedded_arguments: Option<String>,
+    pub parsed_arguments: Vec<String>,
+}
+
+impl ResolvedEntry {
+    pub(super) fn resolve(entry: ApplicationEntry) -> Self {
+        let resolved_target = resolve_executable(&entry.launch_target);
+        Self::with_target(entry, resolved_target)
+    }
+
+    fn with_target(entry: ApplicationEntry, resolved_target: Option<PathBuf>) -> Self {
+        let embedded_arguments = shortcut_arguments(Path::new(&entry.launch_target));
+        let parsed_arguments = embedded_arguments
+            .as_deref()
+            .or(entry.arguments.as_deref())
+            .map(command_line_parameters)
+            .unwrap_or_default();
+        Self {
+            entry,
+            resolved_target,
+            embedded_arguments,
+            parsed_arguments,
+        }
+    }
 }
 
 pub(super) struct MenuEntries {
-    pub programs: Vec<ProgramEntry>,
+    pub programs: Vec<ResolvedEntry>,
     pub apps: Vec<(ApplicationEntry, Option<PathBuf>)>,
-    pub extra: Vec<ApplicationEntry>,
+    pub extra: Vec<ResolvedEntry>,
 }
 
 pub(super) fn discover_start_menu_entries() -> MenuEntries {
@@ -64,10 +92,10 @@ pub(super) fn discover_start_menu_entries() -> MenuEntries {
             .iter()
             .map(|program| &program.entry)
             .chain(apps.iter().map(|(app, _)| app))
-            .chain(&extra)
+            .chain(extra.iter().map(|item| &item.entry))
             .any(|existing| existing.name.eq_ignore_ascii_case(&entry.name))
         {
-            extra.push(entry);
+            extra.push(ResolvedEntry::resolve(entry));
         }
     }
     MenuEntries {
@@ -77,22 +105,29 @@ pub(super) fn discover_start_menu_entries() -> MenuEntries {
     }
 }
 
-fn discover_desktop_web_apps() -> Vec<ApplicationEntry> {
+fn discover_desktop_web_apps() -> Vec<ResolvedEntry> {
     let mut candidates = desktop_roots()
         .into_iter()
         .enumerate()
         .flat_map(|(root_index, root)| {
             supported_files(&root)
                 .into_iter()
-                .filter(|path| is_chromium_web_app_shortcut(path))
+                .filter(|path| is_shortcut(path))
                 .filter_map(move |path| {
                     let name = display_name(&path)?;
-                    (!should_exclude(&name)).then_some((
-                        name.to_lowercase(),
-                        root_index,
+                    if should_exclude(&name) {
+                        return None;
+                    }
+                    let item = ResolvedEntry::resolve(ApplicationEntry::new(
                         name,
-                        path,
-                    ))
+                        path.to_string_lossy(),
+                        None,
+                    ));
+                    chromium_web_app_identity(
+                        &item.parsed_arguments,
+                        item.resolved_target.as_deref(),
+                    )
+                    .then(|| (item.entry.name.to_lowercase(), root_index, item, path))
                 })
         })
         .collect::<Vec<_>>();
@@ -101,13 +136,7 @@ fn discover_desktop_web_apps() -> Vec<ApplicationEntry> {
             .cmp(&(&right.0, right.1))
             .then_with(|| compare_paths(&left.3, &right.3))
     });
-    candidates
-        .into_iter()
-        .map(|(_, _, name, path)| {
-            let target = path.to_string_lossy().into_owned();
-            ApplicationEntry::new(name, target.clone(), Some(target))
-        })
-        .collect()
+    candidates.into_iter().map(|(_, _, item, _)| item).collect()
 }
 
 fn desktop_roots() -> Vec<PathBuf> {
@@ -280,7 +309,7 @@ fn shell_item_text(
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-fn discover_entries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<ProgramEntry> {
+fn discover_entries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<ResolvedEntry> {
     let mut candidates = Vec::new();
     // Startup links often carry background-only arguments. They belong to
     // sign-in dispatch and can otherwise outrank the interactive shortcut.
@@ -324,11 +353,10 @@ fn discover_entries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<ProgramEntr
             if !is_launchable_entry(&path, resolved_target.as_deref()) {
                 return None;
             }
-            let identity = ShortcutIdentity::from_path(&path);
-            Some(ProgramEntry {
-                entry: shortcut_entry(name, &path, identity.as_ref()),
+            Some(ResolvedEntry::with_target(
+                shortcut_entry(name, &path),
                 resolved_target,
-            })
+            ))
         })
         .collect()
 }
@@ -431,7 +459,10 @@ fn is_launchable_entry(path: &Path, resolved_target: Option<&Path>) -> bool {
         }
         return true;
     }
-    let Ok(contents) = fs::read_to_string(path) else {
+    let Some(contents) = fs::read(path)
+        .ok()
+        .and_then(|bytes| decode_internet_shortcut(&bytes))
+    else {
         return false;
     };
     contents
