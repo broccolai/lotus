@@ -7,16 +7,16 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOTOWNER, GW_OWNER, GetAncestor, GetForegroundWindow, GetLastActivePopup,
-    GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
-    ShowWindowAsync,
+    GA_ROOTOWNER, GW_ENABLEDPOPUP, GW_OWNER, GetAncestor, GetForegroundWindow,
+    GetLastActivePopup, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    SW_RESTORE, ShowWindowAsync,
 };
 use windows::core::{BOOL, s, w};
 
 use super::{ActivationCompletion, ActivationError, ensure_current, existing_window};
 use crate::diagnostics::record_diagnostic;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Target {
     Application,
     Exact,
@@ -26,15 +26,28 @@ pub(super) enum Target {
 struct Popup {
     hwnd: HWND,
     thread: u32,
+    target: Target,
 }
 
 impl Popup {
-    fn resolve(owner: HWND, pid: u32) -> Option<Self> {
-        let root = unsafe { GetAncestor(owner, GA_ROOTOWNER) };
-        if root.0.is_null() {
-            return None;
-        }
-        let hwnd = unsafe { GetLastActivePopup(root) };
+    fn resolve(owner: HWND, pid: u32, target: Target) -> Option<Self> {
+        let hwnd = match target {
+            Target::Application => {
+                let root = unsafe { GetAncestor(owner, GA_ROOTOWNER) };
+                if root.0.is_null() {
+                    return None;
+                }
+                unsafe { GetLastActivePopup(root) }
+            }
+            Target::Exact => {
+                // A remembered popup on the root may belong to another document.
+                // Only follow the selected disabled window's own enabled popup.
+                if unsafe { IsWindowEnabled(owner) }.as_bool() {
+                    return None;
+                }
+                unsafe { GetWindow(owner, GW_ENABLEDPOPUP) }.ok()?
+            }
+        };
         if hwnd == owner
             || hwnd.0.is_null()
             || !unsafe {
@@ -60,7 +73,14 @@ impl Popup {
         for _ in 0..32 {
             current = unsafe { GetWindow(current, GW_OWNER) }.ok()?;
             if current == owner {
-                return Some(Self { hwnd, thread });
+                return Some(Self {
+                    hwnd,
+                    thread,
+                    target,
+                });
+            }
+            if target == Target::Exact {
+                return None;
             }
         }
         None
@@ -118,11 +138,6 @@ pub(super) fn switch(
         window,
         operation: "restore",
     };
-    if !unsafe { IsWindowEnabled(destination) }.as_bool() {
-        ensure_current(window)?;
-        return Err(denied);
-    }
-    ensure_current(window)?;
     if let Some(switch) = switch {
         // CTaskBand::_SwitchToWindow uses TRUE for the classic task switch.
         // Do not race it with a second activation or restore of the same HWND.
@@ -131,7 +146,7 @@ pub(super) fn switch(
         // restores that owner only on the owned-popup path.
         if popup.is_some()
             && unsafe { IsIconic(owner) }.as_bool()
-            && Popup::resolve(owner, window.process_id) == popup
+            && Popup::resolve(owner, window.process_id, target) == popup
         {
             ensure_current(window)?;
             if !unsafe { ShowWindowAsync(owner, SW_RESTORE) }.as_bool() {
@@ -175,12 +190,16 @@ fn destination(
     target: Target,
 ) -> Result<(HWND, Option<Popup>), ActivationError> {
     let owner = existing_window(window)?.hwnd;
-    let popup = match target {
-        Target::Application => Popup::resolve(owner, window.process_id),
-        Target::Exact => None,
-    };
+    let popup = Popup::resolve(owner, window.process_id, target);
+    let popup =
+        popup.filter(|p| Popup::resolve(owner, window.process_id, target) == Some(*p));
     ensure_current(window)?;
-    let popup = popup.filter(|p| Popup::resolve(owner, window.process_id) == Some(*p));
+    if popup.is_none() && !unsafe { IsWindowEnabled(owner) }.as_bool() {
+        return Err(ActivationError::PresentationDenied {
+            window,
+            operation: "activate",
+        });
+    }
     Ok((owner, popup))
 }
 
@@ -219,7 +238,7 @@ pub fn poll_restore() {
     let foreground = active == owner
         || popup.is_some_and(|p| {
             active == p.hwnd
-                && Popup::resolve(owner, window.process_id) == Some(p)
+                && Popup::resolve(owner, window.process_id, p.target) == Some(p)
                 && !unsafe { IsIconic(active) }.as_bool()
         });
     let observed = if minimizing {

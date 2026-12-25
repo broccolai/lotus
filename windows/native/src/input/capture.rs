@@ -288,50 +288,59 @@ unsafe fn keyboard_hook_inner(message: WPARAM, data: LPARAM) -> HookOutcome {
             return HookOutcome::Pass;
         }
 
-        let readiness =
-            InputReadiness::from_bits(state.shared.readiness.load(Ordering::Acquire));
-        let pressed = state.sequence.pressed_keys();
-        let shift = state.standalone && pressed.windows_chord(event, true);
-        let shortcut = state.standalone && (shift || pressed.windows_chord(event, false));
-        let decision = state.sequence.transition(event, readiness.switcher);
-        if release_tab {
-            return HookOutcome::Pass;
-        }
-        if shortcut
-            && matches!(decision, HookDecision::Pass)
-            && crate::desktop::post_shortcut(state.ui_thread, key, shift)
-        {
-            return HookOutcome::Suppress;
-        }
-        match decision {
-            HookDecision::Pass => HookOutcome::Pass,
-            HookDecision::Suppress => HookOutcome::Suppress,
-            HookDecision::Effect(effect) => {
-                // Let Windows deliver only the initial chord to the shell. Further
-                // Tab presses, Escape and Alt release stay in the same sequence.
-                let native = match effect {
-                    SequenceEffect::Action(InputAction::AltTabBegin {
-                        sequence, ..
-                    }) => state.shared.handoff.request(sequence),
-                    _ => false,
-                };
-                state.native_tab_down |= native;
-                let accepted = accept_effect(state, effect);
-                if native && !accepted {
+        route_key(state, event, release_tab)
+    })
+}
+
+fn route_key(state: &mut HookState, event: KeyEvent, release_tab: bool) -> HookOutcome {
+    let key = event.key;
+    let readiness =
+        InputReadiness::from_bits(state.shared.readiness.load(Ordering::Acquire));
+    let pressed = state.sequence.pressed_keys();
+    let shift = state.standalone && pressed.windows_chord(event, true);
+    let shortcut = state.standalone && (shift || pressed.windows_chord(event, false));
+    let decision = state.sequence.transition(event, readiness.switcher);
+    if release_tab {
+        return HookOutcome::Pass;
+    }
+    if shortcut
+        && matches!(decision, HookDecision::Pass)
+        && crate::desktop::post_shortcut(state.ui_thread, key, shift)
+    {
+        state.sequence.claim_key(key);
+        return HookOutcome::Suppress;
+    }
+    match decision {
+        HookDecision::Pass => HookOutcome::Pass,
+        HookDecision::Suppress => HookOutcome::Suppress,
+        HookDecision::Effect(effect) => {
+            // Let Windows deliver only the initial chord to the shell. Further
+            // Tab presses, Escape and Alt release stay in the same sequence.
+            let native = match effect {
+                SequenceEffect::Action(InputAction::AltTabBegin { sequence, .. }) => {
+                    state.shared.handoff.request(sequence)
+                }
+                _ => false,
+            };
+            if !accept_effect(state, effect) {
+                if native {
                     state.shared.handoff.clear();
                 }
-                if accepted && !native {
-                    HookOutcome::Suppress
-                } else {
-                    HookOutcome::Pass
-                }
+                return HookOutcome::Pass;
             }
-            HookDecision::EffectAndPass(effect) => {
-                let _ = accept_effect(state, effect);
+            state.sequence.claim_key(key);
+            if native {
+                state.native_tab_down = true;
                 HookOutcome::Pass
+            } else {
+                HookOutcome::Suppress
             }
         }
-    })
+        HookDecision::EffectAndPass(effect) => {
+            let _ = accept_effect(state, effect);
+            HookOutcome::Pass
+        }
+    }
 }
 
 fn accept_effect(state: &mut HookState, effect: SequenceEffect) -> bool {

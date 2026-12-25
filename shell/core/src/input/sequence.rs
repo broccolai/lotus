@@ -124,7 +124,7 @@ pub struct InputSequence {
     pressed: PressedKeys,
     alt_active: bool,
     last_alt: AltKey,
-    captured: Option<u16>,
+    captured: PressedKeys,
     sequence: u64,
     next_sequence: u64,
     pending_alt_tab_replay: Option<(u64, AltTabIntent)>,
@@ -137,7 +137,7 @@ impl InputSequence {
             pressed,
             alt_active: false,
             last_alt: AltKey::Left,
-            captured: None,
+            captured: PressedKeys::default(),
             sequence: 0,
             next_sequence: 1,
             pending_alt_tab_replay: None,
@@ -155,11 +155,17 @@ impl InputSequence {
 
     pub fn resync_pressed_keys(&mut self, pressed: PressedKeys) {
         self.pressed = pressed;
-        self.captured = None;
+        self.captured = PressedKeys::default();
     }
 
     pub fn has_active_cleanup_state(&self) -> bool {
-        self.captured.is_some() || self.alt_active || self.pending_alt_tab_replay.is_some()
+        self.alt_active || self.pending_alt_tab_replay.is_some()
+    }
+
+    /// Claim only after delivery succeeds. Modifiers may come up first,
+    /// and Escape can overlap a held Tab.
+    pub fn claim_key(&mut self, key: u16) {
+        self.captured.set(key, true);
     }
 
     pub fn transition(&mut self, event: KeyEvent, switcher_ready: bool) -> HookDecision {
@@ -167,25 +173,17 @@ impl InputSequence {
             return HookDecision::Pass;
         }
         let change = self.pressed.apply(event);
-        let repeated_alt_tab = self.config.custom_alt_tab
-            && switcher_ready
-            && !self.pressed.control_down()
-            && event.key == key::TAB
-            && change.was_down
-            && change.is_down;
-        if repeated_alt_tab {
-            if self.alt_active {
-                let direction = if self.pressed.shift_down() {
-                    Direction::Reverse
-                } else {
-                    Direction::Forward
-                };
-                self.record_alt_tab_cycle(direction);
-                return HookDecision::Effect(SequenceEffect::Cycle(direction));
+        if self.captured.is_down(event.key) {
+            if !change.is_down {
+                self.captured.set(event.key, false);
+            } else if event.key == key::TAB
+                && self.alt_active
+                && switcher_ready
+                && !self.pressed.control_down()
+            {
+                return self.cycle();
             }
-            if self.pressed.alt_down() || self.captured == Some(key::TAB) {
-                return HookDecision::Suppress;
-            }
+            return HookDecision::Suppress;
         }
         if change.was_down == change.is_down {
             return HookDecision::Pass;
@@ -220,7 +218,7 @@ impl InputSequence {
         });
 
         self.alt_active = false;
-        self.captured = None;
+        self.captured = PressedKeys::default();
         self.pending_alt_tab_replay = None;
         (sequence, alt_fallback)
     }
@@ -252,7 +250,7 @@ impl InputSequence {
 
     pub fn invalidate(&mut self) -> u64 {
         self.alt_active = false;
-        self.captured = None;
+        self.captured = PressedKeys::default();
         self.sequence
     }
 
@@ -272,7 +270,6 @@ impl InputSequence {
                 && !self.pressed.alt_down()
             {
                 self.alt_active = false;
-                self.captured = None;
                 return Some(HookDecision::EffectAndPass(SequenceEffect::Action(
                     InputAction::AltTabCommit {
                         sequence: self.sequence,
@@ -285,33 +282,17 @@ impl InputSequence {
         if matches!(event.key, key::LEFT_SHIFT | key::RIGHT_SHIFT) {
             return self.alt_active.then_some(HookDecision::Pass);
         }
-        if event.key == key::TAB
-            && (self.pressed.alt_down()
-                || self.alt_active
-                || self.captured == Some(key::TAB))
-        {
-            if event.transition == Transition::Up {
-                let captured = self.captured == Some(key::TAB);
-                self.captured = None;
-                return Some(if captured {
-                    HookDecision::Suppress
-                } else {
-                    HookDecision::Pass
-                });
-            }
+        if event.transition == Transition::Up {
+            return None;
+        }
+        if event.key == key::TAB && self.pressed.alt_down() {
             if self.pressed.control_down() {
                 return Some(HookDecision::Pass);
             }
-            self.captured = Some(key::TAB);
-            let direction = if self.pressed.shift_down() {
-                Direction::Reverse
-            } else {
-                Direction::Forward
-            };
             if self.alt_active {
-                self.record_alt_tab_cycle(direction);
-                return Some(HookDecision::Effect(SequenceEffect::Cycle(direction)));
+                return Some(self.cycle());
             }
+            let direction = self.direction();
             self.alt_active = true;
             self.sequence = self.next_sequence;
             self.next_sequence += 1;
@@ -327,27 +308,15 @@ impl InputSequence {
                 },
             )));
         }
-        if event.key == key::ESCAPE
-            && (self.alt_active || self.captured == Some(key::ESCAPE))
-        {
-            if event.transition == Transition::Up {
-                let captured = self.captured == Some(key::ESCAPE);
-                self.captured = None;
-                return Some(if captured {
-                    HookDecision::Suppress
-                } else {
-                    HookDecision::Pass
-                });
-            }
+        if self.alt_active && event.key == key::ESCAPE {
             self.cancel_alt_tab();
-            self.captured = Some(key::ESCAPE);
             return Some(HookDecision::Effect(SequenceEffect::Action(
                 InputAction::AltTabCancel {
                     sequence: self.sequence,
                 },
             )));
         }
-        if self.alt_active && event.transition == Transition::Down {
+        if self.alt_active {
             self.cancel_alt_tab();
             return Some(HookDecision::EffectAndPass(SequenceEffect::Action(
                 InputAction::AltTabCancel {
@@ -369,11 +338,21 @@ impl InputSequence {
         }
     }
 
-    fn record_alt_tab_cycle(&mut self, direction: Direction) {
+    fn direction(&self) -> Direction {
+        if self.pressed.shift_down() {
+            Direction::Reverse
+        } else {
+            Direction::Forward
+        }
+    }
+
+    fn cycle(&mut self) -> HookDecision {
+        let direction = self.direction();
         if let Some((_, AltTabIntent::Switch(steps))) = self.pending_alt_tab_replay.as_mut()
         {
             *steps = steps.saturating_add(direction_delta(direction));
         }
+        HookDecision::Effect(SequenceEffect::Cycle(direction))
     }
 
     fn track_alt(&mut self, event: KeyEvent) {

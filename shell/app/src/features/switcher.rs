@@ -80,14 +80,17 @@ impl SwitcherRuntime {
             })
             .cloned()
             .collect::<Vec<_>>();
-        self.record_foreground(foreground.and_then(|id| {
+        let eligible_foreground = foreground.and_then(|id| {
             windows
                 .iter()
                 .find(|window| window.id == id)
                 .map(WindowInfo::key)
-        }));
+        });
+        self.record_foreground(eligible_foreground);
         let windows = self.recent_windows.arrange(windows, WindowInfo::key);
-        let Some(session) = SwitcherSession::begin(windows, direction) else {
+        let Some(session) =
+            SwitcherSession::begin(windows, direction, eligible_foreground.is_some())
+        else {
             // An empty filtered list consumes the shortcut without activating a
             // window left over from an earlier sequence.
             self.hide();

@@ -52,12 +52,17 @@ pub struct SwitcherSession<T> {
 }
 
 impl<T> SwitcherSession<T> {
-    pub fn begin(items: Vec<T>, direction: Direction) -> Option<Self> {
+    /// An eligible foreground has just been promoted to the head of the list.
+    pub fn begin(
+        items: Vec<T>,
+        direction: Direction,
+        foreground_first: bool,
+    ) -> Option<Self> {
         if items.is_empty() {
             return None;
         }
         let selected = match direction {
-            Direction::Forward if items.len() > 1 => 1,
+            Direction::Forward if foreground_first && items.len() > 1 => 1,
             Direction::Forward => 0,
             Direction::Reverse => items.len() - 1,
         };
