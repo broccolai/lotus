@@ -36,16 +36,14 @@ jobs:
       - name: verify version
         shell: pwsh
         run: |
-          $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }
           $version = ($metadata.packages | Where-Object name -eq "lotus-app").version
           if ($env:GITHUB_REF_NAME -ne "v$version") {
             throw "tag $env:GITHUB_REF_NAME does not match lotus-app version $version"
           }
           "LOTUS_VERSION=$version" >> $env:GITHUB_ENV
-      - name: build
-        shell: cmd
-        run: cargo build --release --locked -p lotus-app -p lotus-settings-window
-      - name: package Windows builds
+      - name: build and package Windows releases
         shell: pwsh
         run: |
           $candidates = @(

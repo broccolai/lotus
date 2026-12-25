@@ -22,7 +22,7 @@ Push-Location $repoRoot
 try {
     & "$PSScriptRoot\check-architecture.ps1"
     Invoke-CargoStep 'format' @('fmt', '--all', '--', '--check')
-    Invoke-CargoStep 'clippy' @('clippy', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings')
+    Invoke-CargoStep 'clippy' @('clippy', '--locked', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings')
     Invoke-CargoStep 'test' @('test', '--workspace', '--all-features', '--locked')
     Invoke-CargoStep 'build' @('build', '--locked', '-p', 'lotus-app', '-p', 'lotus-settings-window')
 }
