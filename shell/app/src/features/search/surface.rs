@@ -143,7 +143,9 @@ impl LauncherSurface {
         let Some(size) = SurfaceSize::new(width, height) else {
             return Ok(false);
         };
-        if self.last_applied_size == Some(size) {
+        // A queued resize from the previous opening must not regrow a
+        // trimmed hidden surface. Opening always prepares its current size.
+        if !self.visible || self.last_applied_size == Some(size) {
             return Ok(false);
         }
         let Some(surface) = &mut self.surface else {
