@@ -4,12 +4,13 @@ mod recent;
 mod surface;
 
 use lotus_core::settings::{DockSettings, WindowPickerStyle};
+use lotus_dock::popup::TrayGesture;
 use lotus_ui::frame::FramePass;
 use lotus_ui::theme::Theme;
 use lotus_windows::graphics::{DeviceRecovery, DeviceState};
 use lotus_windows::window::{
-    ContextMenuEvent, ContextMenuWindow, DismissReason, PopupAlignment, SelectionDirection,
-    SignedPoint,
+    ContextMenuEvent, ContextMenuWindow, DismissReason, DockContextRequest, PopupAlignment,
+    SelectionDirection, SignedPoint,
 };
 
 use self::surface::ContextMenuSurface;
@@ -26,6 +27,12 @@ pub(crate) struct ContextMenuRuntime {
     session: Option<PopupSession>,
     recent: Option<recent::Recent>,
     generation: u64,
+    tray_press: Option<TrayPress>,
+}
+
+struct TrayPress {
+    token: u64,
+    secondary: bool,
 }
 
 struct PopupSession {
@@ -87,6 +94,7 @@ impl ContextMenuRuntime {
             session: None,
             recent: None,
             generation: 0,
+            tray_press: None,
         })
     }
 
@@ -313,6 +321,7 @@ impl ContextMenuRuntime {
         )?;
         self.scene = scene;
         self.generation = self.generation.wrapping_add(1);
+        self.tray_press = None;
         self.session = Some(session);
         self.invalidate();
         self.surface.show();
@@ -321,6 +330,7 @@ impl ContextMenuRuntime {
 
     pub(crate) fn hide(&mut self) -> Option<PopupOwner> {
         let session = self.session.take()?;
+        self.tray_press = None;
         self.surface.hide();
         self.recent = None;
         if self.scene.clear_recent() {
@@ -362,6 +372,48 @@ impl ContextMenuRuntime {
         self.surface.drain_events_up_to(limit)
     }
 
+    fn release_action(
+        &mut self,
+        client: SignedPoint,
+        screen: Option<SignedPoint>,
+        secondary: bool,
+    ) -> Option<PopupAction> {
+        let press = self.tray_press.take();
+        if !secondary && self.scene.pointer_scroll(client.x, client.y) {
+            self.invalidate();
+            return None;
+        }
+        let mut action = self.scene.pointer_action(client.x, client.y)?;
+        if let PopupAction::Tray { token, gesture, .. } = &mut action {
+            let pressed = press?;
+            if pressed.token != *token || pressed.secondary != secondary {
+                return None;
+            }
+            let SignedPoint {
+                x: screen_x,
+                y: screen_y,
+            } = screen?;
+            *gesture = if secondary {
+                TrayGesture::RightClick { screen_x, screen_y }
+            } else {
+                TrayGesture::Click { screen_x, screen_y }
+            };
+        } else if secondary {
+            return None;
+        }
+        Some(action)
+    }
+
+    fn keyboard_shortcut_menu(&mut self) -> Option<PopupAction> {
+        self.tray_press = None;
+        let mut action = self.scene.selected_action()?;
+        let PopupAction::Tray { gesture, .. } = &mut action else {
+            return None;
+        };
+        *gesture = TrayGesture::ShortcutMenu;
+        Some(action)
+    }
+
     pub(crate) fn handle_event(
         &mut self,
         event: ContextMenuEvent,
@@ -370,6 +422,13 @@ impl ContextMenuRuntime {
             return Ok(ContextMenuEventOutcome::None);
         }
         let action = match event {
+            ContextMenuEvent::PointerPressed { x, y, secondary } => {
+                self.tray_press = self
+                    .scene
+                    .tray_token_at(x, y)
+                    .map(|token| TrayPress { token, secondary });
+                None
+            }
             ContextMenuEvent::PointerMoved { x, y } => {
                 if self.scene.pointer_move(x, y) {
                     self.invalidate();
@@ -377,31 +436,26 @@ impl ContextMenuRuntime {
                 None
             }
             ContextMenuEvent::PointerLeft => {
+                self.tray_press = None;
                 if self.scene.pointer_left() {
                     self.invalidate();
                 }
                 None
             }
-            ContextMenuEvent::PointerReleased { x, y } => {
-                if self.scene.pointer_scroll(x, y) {
-                    self.invalidate();
-                    None
-                } else {
-                    self.scene.pointer_action(x, y)
-                }
+            ContextMenuEvent::PointerReleased { x, y, screen } => {
+                self.release_action(SignedPoint { x, y }, screen, false)
             }
-            ContextMenuEvent::ContextRequested(request) => {
-                use lotus_windows::window::DockContextRequest;
-                let target = match request {
-                    DockContextRequest::Pointer { client, .. } => {
-                        self.scene.pointer_action(client.x, client.y)
-                    }
-                    DockContextRequest::Keyboard { .. } => self.scene.selected_action(),
-                };
-                target.filter(|action| matches!(action, PopupAction::Tray { .. }))
+            ContextMenuEvent::ContextRequested(DockContextRequest::Pointer {
+                client,
+                screen,
+                ..
+            }) => self.release_action(client, Some(screen), true),
+            ContextMenuEvent::ContextRequested(DockContextRequest::Keyboard { .. }) => {
+                self.keyboard_shortcut_menu()
             }
             ContextMenuEvent::SelectionRequested => self.scene.selected_action(),
             ContextMenuEvent::MoveSelection(direction) => {
+                self.tray_press = None;
                 if self
                     .scene
                     .move_selection(direction == SelectionDirection::Next)
@@ -411,6 +465,7 @@ impl ContextMenuRuntime {
                 None
             }
             ContextMenuEvent::Scroll(direction) => {
+                self.tray_press = None;
                 if self.scene.scroll(direction == SelectionDirection::Next) {
                     self.invalidate();
                 }
@@ -439,6 +494,7 @@ impl ContextMenuRuntime {
                 None
             }
             ContextMenuEvent::DpiChanged { dpi } => {
+                self.tray_press = None;
                 if self.scene.set_dpi(dpi) {
                     let desired = self.scene.desired_size();
                     self.surface.resize_to_scene(desired)?;
@@ -451,21 +507,13 @@ impl ContextMenuRuntime {
                 None
             }
         };
-        let Some(mut action) = action else {
+        let Some(action) = action else {
             return Ok(ContextMenuEventOutcome::None);
         };
-        if let PopupAction::Tray { gesture, .. } = &mut action {
-            use lotus_dock::popup::TrayGesture;
-            use lotus_windows::window::DockContextRequest;
-            *gesture = match event {
-                ContextMenuEvent::SelectionRequested => TrayGesture::Select,
-                ContextMenuEvent::ContextRequested(DockContextRequest::Keyboard {
-                    ..
-                }) => TrayGesture::ShortcutMenu,
-                ContextMenuEvent::ContextRequested(_) => TrayGesture::RightClick,
-                _ => TrayGesture::Click,
-            };
-        }
+        Ok(self.invoke_action(action))
+    }
+
+    fn invoke_action(&mut self, action: PopupAction) -> ContextMenuEventOutcome {
         // Power reuses the anchor. Tray callbacks need foreground permission
         // from the still-active popup before the action closes it. Recent
         // checks the current session before taking its single-use channel.
@@ -482,9 +530,9 @@ impl ContextMenuRuntime {
         } else {
             self.hide()
         };
-        Ok(ContextMenuEventOutcome::Invoked {
+        ContextMenuEventOutcome::Invoked {
             closed_owner,
             action,
-        })
+        }
     }
 }

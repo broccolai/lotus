@@ -74,7 +74,7 @@ impl<Asset: Clone> DockPopup<Asset> {
                             icon_size,
                             icon_size,
                         ),
-                        gesture: TrayGesture::Click,
+                        gesture: TrayGesture::Select,
                     },
                     label: item.title.clone(),
                     icon: PopupIcon::Artwork(item.icon.clone()),

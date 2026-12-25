@@ -142,7 +142,7 @@ impl WindowState {
     ) -> std::collections::VecDeque<E> {
         self.pending.drain_up_to(limit)
     }
-    pub(super) fn push_pointer(&self, event: PointerEvent) {
+    pub(super) fn push_pointer(&self, hwnd: HWND, event: PointerEvent) {
         match self.kind() {
             WindowKind::Dock | WindowKind::DockReplica => {
                 self.push_event(DockEvent::Pointer(event));
@@ -155,12 +155,27 @@ impl WindowState {
                 }
                 PointerEvent::Left => self.push_event(ContextMenuEvent::PointerLeft),
                 PointerEvent::LeftButtonReleased { x, y, .. } => {
-                    self.push_event(ContextMenuEvent::PointerReleased { x, y });
+                    use windows::Win32::Foundation::POINT;
+                    use windows::Win32::Graphics::Gdi::ClientToScreen;
+                    let mut point = POINT { x, y };
+                    let screen = unsafe { ClientToScreen(hwnd, &raw mut point) }
+                        .as_bool()
+                        .then_some(SignedPoint {
+                            x: point.x,
+                            y: point.y,
+                        });
+                    self.push_event(ContextMenuEvent::PointerReleased { x, y, screen });
                 }
                 PointerEvent::Cancelled => {
                     self.dismiss(DismissReason::Cancelled);
                 }
-                PointerEvent::LeftButtonPressed { .. } => {}
+                PointerEvent::LeftButtonPressed { x, y } => {
+                    self.push_event(ContextMenuEvent::PointerPressed {
+                        x,
+                        y,
+                        secondary: false,
+                    });
+                }
             },
             WindowKind::Switcher => match event {
                 PointerEvent::Moved { x, y } => {
@@ -371,7 +386,7 @@ pub(super) fn with_window_state(hwnd: HWND, action: impl FnOnce(&WindowState)) {
     }
 }
 pub(super) fn push_pointer_event(hwnd: HWND, event: PointerEvent) {
-    with_window_state(hwnd, |state| state.push_pointer(event));
+    with_window_state(hwnd, |state| state.push_pointer(hwnd, event));
 }
 pub(super) fn push_resize_event(hwnd: HWND, width: u32, height: u32) {
     with_window_state(hwnd, |state| match state.kind() {

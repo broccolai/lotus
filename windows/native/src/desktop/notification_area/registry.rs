@@ -10,8 +10,8 @@ use windows::Win32::UI::Shell::{
     NOTIFYICON_VERSION, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetCursorPos, GetWindowThreadProcessId, PostMessageW,
-    WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER,
+    AllowSetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_CONTEXTMENU,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER,
 };
 
 use super::wire::{GeometryQuery, Request};
@@ -151,15 +151,13 @@ impl Registry {
         let anchor = Anchor::from_popup(token, popup.raw(), bounds);
         self.anchor.set(anchor);
         let point = match gesture {
-            TrayGesture::Click | TrayGesture::RightClick => {
-                let mut cursor = POINT::default();
-                unsafe { GetCursorPos(&raw mut cursor) }
-                    .ok()
-                    .map(|()| cursor)
-            }
+            TrayGesture::Click { screen_x, screen_y }
+            | TrayGesture::RightClick { screen_x, screen_y } => Some(POINT {
+                x: screen_x,
+                y: screen_y,
+            }),
             TrayGesture::Select | TrayGesture::ShortcutMenu => anchor.map(Anchor::center),
-        }
-        .or_else(|| anchor.map(|icon| icon.origin));
+        };
         // A failed conversion must never pass client coordinates as screen pixels.
         if point.is_none() && entry.version == NOTIFYICON_VERSION_4 {
             return Err(windows::core::Error::new(
@@ -228,7 +226,9 @@ impl Registry {
                     title: String::new(),
                     icon: None,
                 };
-                item.update(request);
+                if !item.update(request) {
+                    return false;
+                }
                 // The HWND can disappear or be reused during desktop enumeration.
                 if !item.live() {
                     return false;
@@ -243,7 +243,9 @@ impl Registry {
                 match operation {
                     NIM_MODIFY => {
                         let previous = (item.hidden, item.message);
-                        item.update(request);
+                        if !item.update(request) {
+                            return false;
+                        }
                         // Never route a row from an open snapshot to a replacement
                         // callback or resurrect it after a hide/show cycle.
                         if previous != (item.hidden, item.message) {
@@ -294,11 +296,15 @@ impl Registration {
         self.thread == thread && self.process == process
     }
 
-    fn update(&mut self, request: Request) {
+    fn update(&mut self, request: Request) -> bool {
+        // Copy before committing any fields. A null handle explicitly clears artwork.
         if let Some(icon) = request.icon {
             if icon.0.is_null() {
                 self.icon = None;
-            } else if let Some(copy) = copy_icon(icon) {
+            } else {
+                let Some(copy) = copy_icon(icon) else {
+                    return false;
+                };
                 self.icon = Some(copy);
             }
         }
@@ -311,6 +317,7 @@ impl Registration {
         if let Some(message) = request.message {
             self.message = message;
         }
+        true
     }
 
     fn invoke(&self, gesture: TrayGesture, point: POINT) -> Result<(), crate::NativeError> {
@@ -324,16 +331,18 @@ impl Registration {
         let events: &[u32] = match (gesture, self.version >= NOTIFYICON_VERSION) {
             (TrayGesture::Select, true) => &[NIN_KEYSELECT],
             (TrayGesture::ShortcutMenu, true) => &[WM_CONTEXTMENU],
-            (TrayGesture::Click, true) => &[WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT],
-            (TrayGesture::RightClick, true) => {
+            (TrayGesture::Click { .. }, true) => {
+                &[WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]
+            }
+            (TrayGesture::RightClick { .. }, true) => {
                 &[WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]
             }
             // Windows 11 routes primary and secondary invocations separately
             // even when the client never negotiated a notification version.
-            (TrayGesture::Click | TrayGesture::Select, false) => {
+            (TrayGesture::Click { .. } | TrayGesture::Select, false) => {
                 &[WM_LBUTTONDOWN, WM_LBUTTONUP]
             }
-            (TrayGesture::RightClick | TrayGesture::ShortcutMenu, false) => {
+            (TrayGesture::RightClick { .. } | TrayGesture::ShortcutMenu, false) => {
                 &[WM_RBUTTONDOWN, WM_RBUTTONUP]
             }
         };

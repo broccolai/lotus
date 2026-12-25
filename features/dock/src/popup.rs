@@ -181,8 +181,8 @@ impl PopupSelection {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TrayGesture {
-    Click,
-    RightClick,
+    Click { screen_x: i32, screen_y: i32 },
+    RightClick { screen_x: i32, screen_y: i32 },
     Select,
     ShortcutMenu,
 }
@@ -496,6 +496,16 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub fn pointer_left(&mut self) -> bool {
         self.hovered.take().is_some()
+    }
+
+    pub fn tray_token_at(&self, x: i32, y: i32) -> Option<u64> {
+        if !matches!(self.kind, PopupKind::Tray(_)) {
+            return None;
+        }
+        match self.pointer_action(x, y)? {
+            PopupAction::Tray { token, .. } => Some(token),
+            _ => None,
+        }
     }
 
     pub fn pointer_action(&self, x: i32, y: i32) -> Option<PopupAction> {

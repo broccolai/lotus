@@ -77,16 +77,33 @@ pub enum SearchEvent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContextMenuEvent {
     ContextRequested(DockContextRequest),
-    PointerMoved { x: i32, y: i32 },
+    PointerPressed {
+        x: i32,
+        y: i32,
+        secondary: bool,
+    },
+    PointerMoved {
+        x: i32,
+        y: i32,
+    },
     PointerLeft,
-    PointerReleased { x: i32, y: i32 },
+    PointerReleased {
+        x: i32,
+        y: i32,
+        screen: Option<SignedPoint>,
+    },
     MoveSelection(SelectionDirection),
     Scroll(SelectionDirection),
     SelectionRequested,
     ShiftChanged(bool),
     DismissRequested(DismissRequest),
-    Resized { width: u32, height: u32 },
-    DpiChanged { dpi: u32 },
+    Resized {
+        width: u32,
+        height: u32,
+    },
+    DpiChanged {
+        dpi: u32,
+    },
     RenderRequested,
 }
 

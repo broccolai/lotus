@@ -2,9 +2,13 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_RBUTTONDOWN,
 };
 
-use super::{PointerEvent, push_pointer_event, with_window_state};
+use super::{
+    ContextMenuEvent, PointerEvent, is_context_menu_window, push_event, push_pointer_event,
+    with_window_state,
+};
 use crate::window::interaction::{capture_pointer, release_pointer, track_pointer_leave};
 
 pub(super) fn dispatch(
@@ -24,6 +28,19 @@ pub(super) fn dispatch(
         WM_MOUSELEAVE => {
             with_window_state(hwnd, |state| state.tracking_mouse_leave.set(false));
             PointerEvent::Left
+        }
+        WM_RBUTTONDOWN if is_context_menu_window(hwnd) => {
+            let (x, y) = client_point_from_lparam(lparam);
+            push_event(
+                hwnd,
+                ContextMenuEvent::PointerPressed {
+                    x,
+                    y,
+                    secondary: true,
+                },
+            );
+            // Let Windows generate WM_CONTEXTMENU on release.
+            return None;
         }
         WM_LBUTTONDOWN => {
             with_window_state(hwnd, |state| state.left_press_shift.set(Some(shift)));
