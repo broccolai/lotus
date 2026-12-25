@@ -2,27 +2,21 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufReader};
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use lotus_core::application::ApplicationCatalogSnapshot;
-use lotus_core::dock::DockItem;
 use lotus_core::settings::DockSettings;
 use lotus_settings_protocol::{
-    self as protocol, AppPage, AppRequest, MascotPick, Reply, Request, SettingsSnapshot,
-    SetupOptions,
+    self as protocol, Reply, Request, SettingsSnapshot, SetupOptions,
 };
 use lotus_windows::applications::activation::foreground_owner;
-use lotus_windows::assets::icon_hydrator::{
-    HydratedSettingsIcon, SettingsIconRequest, SettingsIconTarget,
-};
+use lotus_windows::assets::icon_hydrator::{HydratedSettingsIcon, SettingsIconTarget};
 use lotus_windows::window::interaction::UiThreadWake;
 
 use super::applications::SettingsApplicationRecord;
-use super::apps::AppDraft;
+use super::pickers::ImageDraft;
 
 pub(crate) type SettingsReplies = SyncSender<Reply>;
 
@@ -162,54 +156,12 @@ impl SettingsWindow {
         Some((self.generation, &self.session.as_ref()?.replies))
     }
 
-    pub(super) fn pick_mascot(&mut self, directory: &Path) -> MascotPick {
-        let Some(session) = &mut self.session else {
-            return MascotPick::Unavailable;
-        };
-        let Some(owner) = foreground_owner(session.child.id()) else {
-            return MascotPick::Unavailable;
-        };
-        match super::pickers::pick_mascot_image(owner, directory) {
-            Ok(Some(path)) => {
-                let selection = protocol::MascotSelection::custom(&path);
-                session.imported_mascot = Some(path);
-                MascotPick::Selected(selection)
-            }
-            Ok(None) => MascotPick::Canceled,
-            Err(error) => {
-                lotus_windows::diagnostics::record_message("settings.mascot", &error);
-                MascotPick::Failed
-            }
-        }
+    pub(super) fn images(&mut self) -> Option<&mut ImageDraft> {
+        Some(&mut self.session.as_mut()?.images)
     }
 
     pub(super) fn imported_mascot(&self) -> Option<&str> {
-        self.session.as_ref()?.imported_mascot.as_deref()
-    }
-
-    pub(super) fn app_request(
-        &mut self,
-        request: AppRequest,
-        settings: &DockSettings,
-        catalog: &ApplicationCatalogSnapshot,
-        items: &[DockItem],
-        directory: &Path,
-    ) -> (AppPage, Vec<SettingsIconRequest>) {
-        let Some(session) = &mut self.session else {
-            return (AppPage::default(), Vec::new());
-        };
-        let issue = session.apps.request(
-            request,
-            settings,
-            catalog,
-            items,
-            directory,
-            session.child.id(),
-        );
-        let requests = session
-            .apps
-            .request_thumbnails(self.generation, catalog, items);
-        (session.apps.page(issue), requests)
+        self.session.as_ref()?.images.imported_mascot.as_deref()
     }
 
     pub(super) fn thumbnail(&mut self, result: HydratedSettingsIcon) {
@@ -217,13 +169,13 @@ impl SettingsWindow {
         if self.generation == session
             && let Some(session) = &mut self.session
         {
-            session.apps.thumbnail(row, result);
+            session.images.apps.thumbnail(row, result);
         }
     }
 
     pub(super) fn flush_thumbnails(&mut self) {
         if let Some(session) = &mut self.session
-            && let Some(thumbnails) = session.apps.drain_thumbnails()
+            && let Some(thumbnails) = session.images.apps.drain_thumbnails()
         {
             let _ = session.replies.try_send(Reply::AppThumbnails(thumbnails));
         }
@@ -232,24 +184,29 @@ impl SettingsWindow {
     pub(super) fn icons_dirty(&self) -> bool {
         self.session
             .as_ref()
-            .is_some_and(|session| session.apps.dirty())
+            .is_some_and(|session| session.images.apps.dirty())
     }
 
     pub(super) fn merge_app_icons(&self, candidate: &mut DockSettings) {
         if let Some(session) = &self.session
-            && session.apps.dirty()
+            && session.images.apps.dirty()
         {
-            candidate.application_icon_overrides =
-                session.apps.merged(&candidate.application_icon_overrides);
+            candidate.application_icon_overrides = session
+                .images
+                .apps
+                .merged(&candidate.application_icon_overrides);
         }
     }
 
     pub(super) fn app_icons_saved(&mut self, generation: u64, applied: &DockSettings) {
         if generation == self.generation
             && let Some(session) = &mut self.session
-            && session.apps.dirty()
+            && session.images.apps.dirty()
         {
-            session.apps.saved(&applied.application_icon_overrides);
+            session
+                .images
+                .apps
+                .saved(&applied.application_icon_overrides);
         }
     }
 }
@@ -258,15 +215,14 @@ struct Session {
     child: Child,
     inbox: Arc<Mutex<Inbox>>,
     replies: SettingsReplies,
-    imported_mascot: Option<String>,
-    apps: AppDraft,
+    images: ImageDraft,
     first_run: bool,
 }
 
 impl Session {
     fn activate(&mut self, focus: Option<&SettingsApplicationRecord>) -> bool {
         match focus.filter(|_| !self.first_run) {
-            Some(record) => self.apps.reveal(record, &self.replies),
+            Some(record) => self.images.apps.reveal(record, &self.replies),
             None => !matches!(
                 self.replies.try_send(Reply::Activate),
                 Err(TrySendError::Disconnected(_))
@@ -300,8 +256,7 @@ impl Session {
             child,
             inbox: Arc::default(),
             replies,
-            imported_mascot: None,
-            apps: AppDraft::default(),
+            images: ImageDraft::default(),
             first_run: setup.is_some(),
         };
         let reader = session

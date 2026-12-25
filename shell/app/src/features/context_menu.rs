@@ -417,6 +417,7 @@ impl ContextMenuRuntime {
     pub(crate) fn handle_event(
         &mut self,
         event: ContextMenuEvent,
+        graphics: &mut DeviceState,
     ) -> Result<ContextMenuEventOutcome, AppError> {
         if !self.is_visible() {
             return Ok(ContextMenuEventOutcome::None);
@@ -495,9 +496,16 @@ impl ContextMenuRuntime {
             }
             ContextMenuEvent::DpiChanged { dpi } => {
                 self.tray_press = None;
-                if self.scene.set_dpi(dpi) {
-                    let desired = self.scene.desired_size();
-                    self.surface.resize_to_scene(desired)?;
+                if self.scene.dpi() != dpi
+                    && let Some(session) = &self.session
+                {
+                    self.surface.prepare(
+                        session.anchor,
+                        session.alignment,
+                        &mut self.scene,
+                        graphics,
+                        false,
+                    )?;
                 }
                 self.invalidate();
                 None

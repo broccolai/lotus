@@ -29,6 +29,7 @@ struct Import {
     result: Receiver<Result<String, ()>>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Response {
     Mascot(MascotPick),
     Apps(Option<AppIssue>),

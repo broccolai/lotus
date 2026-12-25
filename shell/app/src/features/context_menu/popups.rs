@@ -24,7 +24,7 @@ impl ShellRuntime {
         let events = self.context_menu.drain_events_up_to(limit);
         let drained = events.drained_count();
         for event in events {
-            let result = match self.context_menu.handle_event(event) {
+            let result = match self.context_menu.handle_event(event, graphics) {
                 Ok(ContextMenuEventOutcome::Dismissed {
                     owner: PopupOwner::Search,
                     reason,

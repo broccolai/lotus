@@ -205,6 +205,10 @@ impl IntegrationRecovery {
         context: &IntegrationRecoveryContext<'_>,
         mut degraded: bool,
     ) {
+        degraded |= matches!(
+            context.shell.monitor_integration_health(),
+            crate::presentation::monitors::MonitorIntegrationHealth::Degraded
+        );
         let lifecycle_health = match self.lifecycle.health() {
             SystemLifecycleHealth::Healthy => "healthy",
             SystemLifecycleHealth::Degraded => {

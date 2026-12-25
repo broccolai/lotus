@@ -50,6 +50,9 @@ fn run() -> Result<()> {
         Some("--repair-welcome") => return host::setup::apply_repair(&executable),
         Some("--select-lotus") => return host::setup::apply(&executable, true),
         Some("--restore-windows") => return host::setup::apply(&executable, false),
+        Some("--check-installed-update") => {
+            return Ok(lotus_windows::update::check_installed_update()?);
+        }
         Some("--stage-installed-update") => {
             host::setup::verify_desktop()?;
             return Ok(lotus_windows::update::stage_installed_update()?);

@@ -459,18 +459,6 @@ impl<Asset: Clone> DockPopup<Asset> {
         true
     }
 
-    pub fn set_dpi(&mut self, dpi: u32) -> bool {
-        let Some(scale) = DpiScale::new(dpi) else {
-            return false;
-        };
-        if self.scale == scale {
-            return false;
-        }
-        self.scale = scale;
-        self.reflow();
-        true
-    }
-
     pub fn layout_for_display(
         &mut self,
         scale: DpiScale,

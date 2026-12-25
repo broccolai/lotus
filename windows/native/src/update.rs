@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 use delivery::rollback;
 pub use delivery::rollback::{StartupAttempt, failed_startup, recover_startup};
 pub use delivery::{
-    boot_payload, dock_payload, installed_root, installed_version, pending_sign_in,
-    settings_payload, stage_installed_update, start_install,
+    boot_payload, check_installed_update, dock_payload, installed_root, installed_version,
+    pending_sign_in, settings_payload, stage_installed_update, start_install,
 };
 pub use lotus_core::settings::UpdateChannel;
 use lotus_framework_storage::{JsonError, JsonFile, JsonFormat, WriteMode};
