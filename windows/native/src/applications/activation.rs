@@ -86,8 +86,6 @@ pub enum ActivationError {
     InvalidLaunchText,
     #[error("the launch target's environment variables could not be expanded")]
     EnvironmentExpansion,
-    #[error("the application location no longer exists: {0}")]
-    MissingApplicationLocation(String),
     #[error("Windows could not shell-launch {target}: {source}")]
     Launch {
         target: String,
@@ -417,11 +415,8 @@ fn shell_execute(
 }
 
 pub fn reveal_in_file_explorer(path: &Path) -> Result<LaunchTicket, ActivationError> {
-    if !path.is_file() {
-        return Err(ActivationError::MissingApplicationLocation(
-            path.to_string_lossy().into_owned(),
-        ));
-    }
+    // Search checked this path on its worker. Rechecking here could block
+    // dock input on a disconnected share.
     let arguments = format!(r#"/select,"{}""#, path.to_string_lossy());
     launch_target("explorer.exe", Some(&arguments))
 }

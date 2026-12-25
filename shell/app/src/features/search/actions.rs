@@ -2,10 +2,11 @@ use lotus_core::dock::DockItem;
 use lotus_search::command::CommandId;
 use lotus_search::controller::SearchSubmission;
 use lotus_windows::graphics::DeviceState;
-use lotus_windows::system::clipboard::{read_text, write_text};
+use lotus_windows::system::clipboard::write_text;
 use lotus_windows::system::dialog::show_error;
 use lotus_windows::window::DockWindow;
 
+use super::input_work::Operation;
 use crate::ShellRuntime;
 use crate::desktop::actions::{Confirmation, SystemAction, execute_system_action};
 use crate::error::AppError;
@@ -83,6 +84,31 @@ impl ShellRuntime {
                 return Err(error);
             }
         }
+        // Process edits and dismissals already queued by the window first.
+        if drained < limit
+            && !self.launcher.surface.has_pending_events()
+            && let Some(request) = self.launcher.input_work.take_ready()
+        {
+            if self.launcher.is_visible()
+                && let Some(value) = request.value(&self.launcher.controller)
+            {
+                let result = match &request.operation {
+                    Operation::Paste => self.launcher.paste(value, dock, graphics),
+                    Operation::Location { anchor, .. } => self
+                        .open_search_file_location_menu(
+                            *anchor,
+                            value.to_owned(),
+                            graphics,
+                        ),
+                };
+                if let Err(error) = result
+                    && !error.defer_for_graphics_recovery(graphics)
+                {
+                    return Err(error);
+                }
+            }
+            return Ok(drained + 1);
+        }
         Ok(drained)
     }
 
@@ -92,6 +118,7 @@ impl ShellRuntime {
         dock: &DockWindow,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        self.launcher.input_work.observe(event);
         let was_visible = self.launcher.is_visible();
         let outcome = self.launcher.handle_event(event, dock, graphics);
         if was_visible && !self.launcher.is_visible() {
@@ -100,15 +127,12 @@ impl ShellRuntime {
         match outcome? {
             LauncherEventOutcome::None => {}
             LauncherEventOutcome::PasteRequested => {
-                if let Ok(text) = read_text() {
-                    self.launcher.paste(&text, dock, graphics)?;
-                }
+                self.launcher
+                    .input_work
+                    .request(&self.launcher.controller, Operation::Paste);
             }
             LauncherEventOutcome::Submission(submission) => {
                 self.execute_search_submission(submission, dock, graphics)?;
-            }
-            LauncherEventOutcome::OpenFileLocation { anchor, path } => {
-                self.open_search_file_location_menu(anchor, path, graphics)?;
             }
         }
         Ok(())

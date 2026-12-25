@@ -1,14 +1,12 @@
 use std::time::Instant;
 
 use lotus_core::input::{QueryEdit, SelectionMove};
-use lotus_windows::applications::launch::application_file_location;
 use lotus_windows::diagnostics::responsiveness::{LayoutOperation, METRICS};
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::system::clock::local_time;
-use lotus_windows::window::{
-    DockContextRequest, DockWindow, PointerEvent, SearchEvent, SignedPoint,
-};
+use lotus_windows::window::{DockContextRequest, DockWindow, PointerEvent, SearchEvent};
 
+use super::input_work::Operation;
 use super::{LauncherEventOutcome, LauncherRuntime, SearchMode};
 use crate::error::AppError;
 
@@ -90,13 +88,8 @@ impl LauncherRuntime {
                 }
             },
             SearchEvent::ContextMenuRequested(request) => {
-                return Ok(self.file_location_context(request).map_or(
-                    LauncherEventOutcome::None,
-                    |(anchor, path)| LauncherEventOutcome::OpenFileLocation {
-                        anchor,
-                        path,
-                    },
-                ));
+                self.file_location_context(request);
+                false
             }
         };
 
@@ -156,26 +149,30 @@ impl LauncherRuntime {
             .is_some_and(|scene| scene.set_hovered(hovered))
     }
 
-    fn file_location_context(
-        &mut self,
-        request: DockContextRequest,
-    ) -> Option<(SignedPoint, String)> {
+    fn file_location_context(&mut self, request: DockContextRequest) {
         let DockContextRequest::Pointer { screen, client, .. } = request else {
-            return None;
+            return;
         };
         if self.controller.mode() != SearchMode::Applications {
-            return None;
+            return;
         }
-        let index = self.result_at(client.x, client.y)?;
-        let entry = self.controller.results().nth(index)?;
-        let path = application_file_location(&entry.launch_target, &entry.icon_source)?
-            .to_string_lossy()
-            .into_owned();
+        let Some(index) = self.result_at(client.x, client.y) else {
+            return;
+        };
+        let Some(entry) = self.controller.results().nth(index).cloned() else {
+            return;
+        };
 
         if self.controller.select_index(index) && self.sync_selection() {
             self.invalidate();
         }
-        Some((screen, path))
+        self.input_work.request(
+            &self.controller,
+            Operation::Location {
+                anchor: screen,
+                entry,
+            },
+        );
     }
 
     pub(crate) fn paste(

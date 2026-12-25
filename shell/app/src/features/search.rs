@@ -1,6 +1,7 @@
 mod actions;
 mod assets;
 mod events;
+mod input_work;
 mod surface;
 pub(crate) mod usage;
 
@@ -20,9 +21,7 @@ use lotus_ui::theme::Theme;
 use lotus_windows::assets::icon_hydrator::{HydratedLauncherIcon, LauncherIconClient};
 use lotus_windows::graphics::{DeviceRecovery, DeviceState};
 use lotus_windows::system::clock::local_time;
-use lotus_windows::window::{
-    DockWindow, SearchEvent, SearchPlacement, SearchWindow, SignedPoint,
-};
+use lotus_windows::window::{DockWindow, SearchEvent, SearchPlacement, SearchWindow};
 use surface::LauncherSurface;
 
 use crate::applications::LauncherCatalog;
@@ -37,6 +36,7 @@ type LauncherScene = lotus_search::scene::LauncherScene<EmbeddedIcon>;
 pub(crate) struct LauncherRuntime {
     surface: LauncherSurface,
     controller: SearchController,
+    input_work: input_work::InputWork,
     usage_store: UsageHistory,
     assets: LauncherAssets,
     scene: Option<LauncherScene>,
@@ -50,7 +50,6 @@ pub(crate) enum LauncherEventOutcome {
     None,
     PasteRequested,
     Submission(SearchSubmission),
-    OpenFileLocation { anchor: SignedPoint, path: String },
 }
 
 impl LauncherRuntime {
@@ -65,6 +64,7 @@ impl LauncherRuntime {
     ) -> Self {
         Self {
             surface: LauncherSurface::new(window),
+            input_work: input_work::InputWork::default(),
             controller: SearchController::new(
                 usize::try_from(settings.search_result_limit).unwrap_or(8),
                 usage,
@@ -98,6 +98,7 @@ impl LauncherRuntime {
             return Err(AppError::GraphicsUnavailable);
         }
 
+        self.input_work.cancel();
         self.controller
             .begin(catalog.revision(), || catalog.compose());
         self.presentation.begin();
@@ -121,6 +122,7 @@ impl LauncherRuntime {
             return Ok(());
         }
 
+        self.input_work.cancel();
         self.controller
             .begin(catalog.revision(), || catalog.compose());
         self.rebuild_scene(dpi)?;
@@ -173,6 +175,7 @@ impl LauncherRuntime {
     }
 
     pub(crate) fn hide(&mut self) {
+        self.input_work.cancel();
         if let Some(scene) = &mut self.scene {
             scene.press_result(None);
         }
@@ -350,7 +353,7 @@ impl LauncherRuntime {
     }
 
     pub(crate) fn has_pending_events(&self) -> bool {
-        self.surface.has_pending_events()
+        self.surface.has_pending_events() || self.input_work.ready()
     }
 
     pub(crate) fn apply_settings(

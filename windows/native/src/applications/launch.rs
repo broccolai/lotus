@@ -28,26 +28,39 @@ pub fn resolve_executable(target: &str) -> Option<PathBuf> {
         return std::path::absolute(expanded_path).ok();
     }
 
-    if is_path_like_or_absolute_uri(&expanded) {
+    search_executable_name(&expanded)
+}
+
+fn search_executable_name(expanded: &str) -> Option<PathBuf> {
+    if is_path_like_or_absolute_uri(expanded) {
         return None;
     }
 
-    search_path(&expanded)
+    search_path(expanded)
 }
 
 pub fn application_file_location(
     launch_target: &str,
     icon_source: &str,
 ) -> Option<PathBuf> {
-    existing_file(launch_target)
-        .or_else(|| existing_file(icon_source).filter(|path| has_extension(path, "exe")))
-        .or_else(|| resolve_executable(launch_target))
+    let target = prepare_target(launch_target).and_then(expand_environment_variables);
+    target
+        .as_deref()
+        .and_then(existing_file)
+        .or_else(|| {
+            let icon = expand_environment_variables(prepare_target(icon_source)?)?;
+            if Some(&icon) == target.as_ref() || !has_extension(Path::new(&icon), "exe") {
+                return None;
+            }
+            existing_file(&icon)
+        })
+        .or_else(|| {
+            search_executable_name(target.as_deref()?).filter(|path| path.is_file())
+        })
 }
 
 fn existing_file(value: &str) -> Option<PathBuf> {
-    let value = prepare_target(value)?;
-    let expanded = expand_environment_variables(value)?;
-    let path = Path::new(&expanded);
+    let path = Path::new(value);
     if path.is_file() {
         std::path::absolute(path).ok()
     } else {
