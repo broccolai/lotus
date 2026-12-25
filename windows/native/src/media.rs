@@ -9,7 +9,7 @@ use lotus_media::MediaMailbox;
 pub use lotus_media::{MediaEvent, MediaSessionId, MediaSessionSnapshot};
 use thiserror::Error;
 
-use self::worker::{WorkerCommand, current_thread_id, run_worker};
+use self::worker::{WorkerCommand, run_worker};
 use crate::system::background_worker::BackgroundWorker;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,7 +38,9 @@ pub struct MediaController {
 
 impl MediaController {
     pub fn start() -> Result<Self, MediaControllerError> {
-        let owner_thread = current_thread_id();
+        let signal = crate::window::interaction::WorkerSignal::new(
+            crate::window::interaction::WorkerWake::Media,
+        );
         let (command_sender, command_receiver) = mpsc::sync_channel(32);
         let mailbox = Arc::new(MediaMailbox::new(true));
         let worker_mailbox = Arc::clone(&mailbox);
@@ -47,7 +49,7 @@ impl MediaController {
             .name("lotus-media-controls".into())
             .spawn(move || {
                 run_worker(
-                    owner_thread,
+                    &signal,
                     &command_receiver,
                     &callback_sender,
                     &worker_mailbox,

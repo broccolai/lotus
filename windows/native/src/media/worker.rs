@@ -3,13 +3,10 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use std::time::Duration;
 
 use lotus_media::{MediaMailbox, MediaRefresh, MediaRefreshRequests, MediaWorkerState};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
 use super::session::MediaWorker;
 use super::{MediaCommand, MediaEvent, MediaSessionId};
-use crate::window::messages::MEDIA_WAKE as MEDIA_WAKE_MESSAGE;
+use crate::window::interaction::WorkerSignal;
 
 pub(super) enum WorkerCommand {
     Wake,
@@ -21,7 +18,7 @@ pub(super) enum WorkerCommand {
 }
 
 pub(super) fn run_worker(
-    owner_thread: u32,
+    signal: &WorkerSignal,
     commands: &Receiver<WorkerCommand>,
     callback_sender: &SyncSender<WorkerCommand>,
     mailbox: &Arc<MediaMailbox>,
@@ -53,7 +50,7 @@ pub(super) fn run_worker(
                         refresh_pending.request(MediaRefresh::Properties);
                     }
                     Err(error) => publish_event(
-                        owner_thread,
+                        signal,
                         mailbox,
                         state,
                         MediaEvent::Unavailable(error.to_string()),
@@ -69,7 +66,7 @@ pub(super) fn run_worker(
         if let Some(worker) = &mut media
             && let Some(refresh) = refresh_pending.take()
         {
-            worker.refresh(refresh, owner_thread, mailbox, state);
+            worker.refresh(refresh, signal, mailbox, state);
         }
         if mailbox.state() != state {
             continue;
@@ -114,10 +111,6 @@ impl Drop for WorkerCompletion {
     }
 }
 
-pub(super) fn current_thread_id() -> u32 {
-    unsafe { GetCurrentThreadId() }
-}
-
 #[derive(Clone)]
 pub(super) struct RefreshCallback {
     sender: SyncSender<WorkerCommand>,
@@ -152,7 +145,7 @@ impl RefreshCallback {
 }
 
 pub(super) fn publish_event(
-    owner_thread: u32,
+    signal: &WorkerSignal,
     mailbox: &MediaMailbox,
     state: MediaWorkerState,
     event: MediaEvent,
@@ -161,7 +154,5 @@ pub(super) fn publish_event(
         return;
     }
 
-    let _ = unsafe {
-        PostThreadMessageW(owner_thread, MEDIA_WAKE_MESSAGE, WPARAM(0), LPARAM(0))
-    };
+    signal.notify();
 }

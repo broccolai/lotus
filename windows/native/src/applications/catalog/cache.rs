@@ -10,10 +10,7 @@ use lotus_core::application::{
     application_provider_keys, is_reliable_registered_id, normalized_executable_name,
     normalized_path,
 };
-use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Storage::Packaging::Appx::VerifyApplicationUserModelId;
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 use windows::core::HSTRING;
 
 use super::shortcuts::{missing_local_file, stale_shortcut};
@@ -22,7 +19,7 @@ use crate::applications::launch::{
     command_line_parameters, resolve_executable, shortcut_arguments,
 };
 use crate::diagnostics::responsiveness::METRICS;
-use crate::window::messages::SEARCH_CATALOG_WAKE as SEARCH_CATALOG_WAKE_MESSAGE;
+use crate::window::interaction::{WorkerSignal, WorkerWake};
 
 type Discovery = dyn Fn() -> MenuEntries + Send + Sync + 'static;
 
@@ -36,7 +33,7 @@ pub enum RefreshStatus {
 pub struct SearchCatalogCache {
     state: Arc<Mutex<CacheState>>,
     discovery: Arc<Discovery>,
-    owner_thread: u32,
+    signal: WorkerSignal,
 }
 
 // One-shot directory signals. Arm before discovery on the existing worker so
@@ -147,13 +144,13 @@ impl SearchCatalogCache {
 
         let state = Arc::clone(&self.state);
         let discovery = Arc::clone(&self.discovery);
-        let owner_thread = self.owner_thread;
+        let signal = self.signal.clone();
         let spawn = thread::Builder::new()
             .name("lotus-start-menu-catalog".into())
             .spawn(move || {
                 let completion = RefreshCompletion {
                     state: Arc::clone(&state),
-                    owner_thread,
+                    signal,
                     refresh,
                 };
                 let build_started = Instant::now();
@@ -205,7 +202,7 @@ impl SearchCatalogCache {
         let cache = Self {
             state: Arc::new(Mutex::new(CacheState::default())),
             discovery: Arc::new(discovery),
-            owner_thread: unsafe { GetCurrentThreadId() },
+            signal: WorkerSignal::new(WorkerWake::SearchCatalog),
         };
         let _ = cache.refresh_if_stale(Duration::ZERO);
         cache
@@ -488,7 +485,7 @@ fn catalog_preference(arguments: Option<&str>, resolved_target: Option<&Path>) -
 
 struct RefreshCompletion {
     state: Arc<Mutex<CacheState>>,
-    owner_thread: u32,
+    signal: WorkerSignal,
     refresh: u64,
 }
 
@@ -500,14 +497,7 @@ impl Drop for RefreshCompletion {
         }
         state.active_refresh = None;
         drop(state);
-        let _ = unsafe {
-            PostThreadMessageW(
-                self.owner_thread,
-                SEARCH_CATALOG_WAKE_MESSAGE,
-                WPARAM(0),
-                LPARAM(0),
-            )
-        };
+        self.signal.notify();
     }
 }
 

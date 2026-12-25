@@ -187,7 +187,7 @@ pub(crate) fn resolve_internet_shortcut_icon(
     Some((std::path::absolute(candidate).ok()?, icon_index))
 }
 
-fn decode_internet_shortcut(bytes: &[u8]) -> Option<String> {
+pub(super) fn decode_internet_shortcut(bytes: &[u8]) -> Option<String> {
     if let Some(bytes) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units = bytes
             .chunks_exact(2)

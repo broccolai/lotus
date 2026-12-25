@@ -53,7 +53,7 @@ impl MediaWorker {
     pub(super) fn refresh(
         &mut self,
         refresh: MediaRefresh,
-        owner_thread: u32,
+        signal: &crate::window::interaction::WorkerSignal,
         mailbox: &MediaMailbox,
         state: MediaWorkerState,
     ) {
@@ -93,7 +93,7 @@ impl MediaWorker {
                 })
             },
         );
-        publish_event(owner_thread, mailbox, state, MediaEvent::Snapshot(snapshot));
+        publish_event(signal, mailbox, state, MediaEvent::Snapshot(snapshot));
     }
 
     pub(super) fn execute(&self, requested: MediaSessionId, command: MediaCommand) {

@@ -22,11 +22,8 @@ use lotus_update::{UpdateStateLock, UpdateWorker};
 use owner::UpdateOwner;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
-use crate::window::messages::UPDATE_WAKE as UPDATE_WAKE_MESSAGE;
+use crate::window::interaction::{WorkerSignal, WorkerWake};
 
 const UPDATE_STATE_NAME: &str = "update-state.json";
 const UPDATE_LOCK_NAME: &str = "update-state.lock";
@@ -35,7 +32,7 @@ const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstal
 const STALE_STAGING_AGE: Duration = Duration::from_hours(24);
 
 pub struct UpdateChecker {
-    owner_thread: u32,
+    signal: WorkerSignal,
     updates_allowed: bool,
     worker: UpdateWorker,
 }
@@ -43,7 +40,7 @@ pub struct UpdateChecker {
 impl UpdateChecker {
     pub fn new(updates_allowed: bool) -> Self {
         Self {
-            owner_thread: unsafe { GetCurrentThreadId() },
+            signal: WorkerSignal::new(WorkerWake::Update),
             updates_allowed,
             worker: UpdateWorker::new(),
         }
@@ -69,12 +66,8 @@ impl UpdateChecker {
         self.worker.drain()
     }
     pub fn wake(&self) -> impl Fn() + Send + 'static {
-        let owner_thread = self.owner_thread;
-        move || {
-            let _ = unsafe {
-                PostThreadMessageW(owner_thread, UPDATE_WAKE_MESSAGE, WPARAM(0), LPARAM(0))
-            };
-        }
+        let signal = self.signal.clone();
+        move || signal.notify()
     }
 }
 impl Default for UpdateChecker {

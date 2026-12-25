@@ -13,16 +13,13 @@ use lotus_core::application::{
 use lotus_core::window::TrackedWindowKey;
 use lotus_ui::icon::RasterIcon;
 use thiserror::Error;
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
 use crate::assets::custom_image::CustomImageCache;
 use crate::assets::native_icon::NativeIconCache;
 use crate::com::ComApartment;
 use crate::diagnostics::responsiveness::METRICS;
 use crate::system::background_worker::BackgroundWorker;
-use crate::window::messages::ICON_HYDRATION_WAKE;
+use crate::window::interaction::{WorkerSignal, WorkerWake};
 
 const START_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PENDING_RESULTS: usize = 128;
@@ -168,8 +165,7 @@ pub struct IconHydrator {
 struct SharedState {
     state: Mutex<State>,
     wake: Condvar,
-    owner_thread: u32,
-    wake_queued: AtomicBool,
+    signal: WorkerSignal,
     stopping: AtomicBool,
 }
 
@@ -200,8 +196,7 @@ impl IconHydrator {
                 results: VecDeque::new(),
             }),
             wake: Condvar::new(),
-            owner_thread: unsafe { GetCurrentThreadId() },
-            wake_queued: AtomicBool::new(false),
+            signal: WorkerSignal::new(WorkerWake::Icons),
             stopping: AtomicBool::new(false),
         });
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
@@ -257,7 +252,6 @@ impl IconHydrator {
     }
 
     pub fn drain(&self) -> Vec<IconHydrationResult> {
-        self.shared.wake_queued.store(false, Ordering::Release);
         let mut state = lock(&self.shared.state);
         state.results.drain(..).collect()
     }
@@ -723,19 +717,7 @@ fn publish(
         state.results.push_back(result);
     }
     drop(state);
-    if !shared.wake_queued.swap(true, Ordering::AcqRel)
-        && unsafe {
-            PostThreadMessageW(
-                shared.owner_thread,
-                ICON_HYDRATION_WAKE,
-                WPARAM(0),
-                LPARAM(0),
-            )
-        }
-        .is_err()
-    {
-        shared.wake_queued.store(false, Ordering::Release);
-    }
+    shared.signal.notify();
 }
 
 fn same_request(left: &IconHydrationResult, right: &IconHydrationResult) -> bool {

@@ -1,4 +1,6 @@
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -18,6 +20,55 @@ pub enum WorkerWake {
     Update,
     Media,
     Icons,
+}
+
+thread_local! {
+    static PENDING: Arc<AtomicU8> = Arc::default();
+}
+
+/// The queue is only a doorbell. Modal Windows loops may consume thread
+/// messages, so the owning thread retains the work until its next drain.
+#[derive(Clone)]
+pub(crate) struct WorkerSignal {
+    target: UiThreadWake,
+    pending: Arc<AtomicU8>,
+    kind: WorkerWake,
+}
+
+impl WorkerSignal {
+    pub(crate) fn new(kind: WorkerWake) -> Self {
+        Self {
+            target: UiThreadWake::current(messages::WORKER_WAKE),
+            pending: PENDING.with(Arc::clone),
+            kind,
+        }
+    }
+
+    pub(crate) fn notify(&self) {
+        if self.pending.fetch_or(self.kind.bit(), Ordering::Release) == 0 {
+            let _ = self.target.wake();
+        }
+    }
+}
+
+impl WorkerWake {
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// Clear each bit just before consumption. An interrupted pass leaves
+    /// later sources intact, and work arriving during a drain wakes us again.
+    pub fn pending() -> impl Iterator<Item = Self> {
+        let ready = PENDING.with(|bits| bits.load(Ordering::Acquire));
+        [Self::Update, Self::SearchCatalog, Self::Media, Self::Icons]
+            .into_iter()
+            .filter(move |kind| {
+                let mask = kind.bit();
+                ready & mask != 0
+                    && PENDING
+                        .with(|bits| bits.fetch_and(!mask, Ordering::AcqRel) & mask != 0)
+            })
+    }
 }
 
 pub struct NativeMessage(MSG);
@@ -49,19 +100,6 @@ impl NativeMessage {
 
     pub const fn is_input_wake(&self) -> bool {
         self.is_thread_message() && self.id() == messages::INPUT_WAKE
-    }
-
-    pub const fn worker_wake(&self) -> Option<WorkerWake> {
-        if !self.is_thread_message() {
-            return None;
-        }
-        match self.id() {
-            messages::SEARCH_CATALOG_WAKE => Some(WorkerWake::SearchCatalog),
-            messages::UPDATE_WAKE => Some(WorkerWake::Update),
-            messages::MEDIA_WAKE => Some(WorkerWake::Media),
-            messages::ICON_HYDRATION_WAKE => Some(WorkerWake::Icons),
-            _ => None,
-        }
     }
 
     pub fn dispatch(&self) {
@@ -120,15 +158,7 @@ pub fn request_exit(exit_code: i32) {
 }
 
 pub fn post_runtime_continuation() -> bool {
-    unsafe {
-        PostThreadMessageW(
-            GetCurrentThreadId(),
-            messages::RUNTIME_CONTINUATION,
-            WPARAM(0),
-            LPARAM(0),
-        )
-    }
-    .is_ok()
+    UiThreadWake::runtime_continuation().wake()
 }
 
 /// A message-only wake target captured by the UI thread for a bounded worker.
@@ -139,10 +169,18 @@ pub struct UiThreadWake {
 }
 
 impl UiThreadWake {
+    pub fn runtime_continuation() -> Self {
+        Self::current(messages::RUNTIME_CONTINUATION)
+    }
+
     pub fn settings_persistence() -> Self {
+        Self::current(messages::SETTINGS_PERSISTENCE_WAKE)
+    }
+
+    fn current(message: u32) -> Self {
         Self {
             thread_id: unsafe { GetCurrentThreadId() },
-            message: messages::SETTINGS_PERSISTENCE_WAKE,
+            message,
         }
     }
 

@@ -303,14 +303,6 @@ impl MessageLoop<'_, '_> {
         }
         let drained = self.drain_events(timing)?;
         self.apply_pending_persistence(timing)?;
-        if let Some(wake) = message.worker_wake() {
-            let phase = if matches!(wake, WorkerWake::Icons) {
-                UiMessagePhase::Asset
-            } else {
-                UiMessagePhase::Wake
-            };
-            timing.measure(phase, || self.process_wake(wake))?;
-        }
         if let Some(source) = recovery {
             self.recover_integration(source, timing);
         }
@@ -407,6 +399,14 @@ impl MessageLoop<'_, '_> {
         drained: bool,
         timing: &mut MessageTiming,
     ) -> Result<(), AppError> {
+        for wake in WorkerWake::pending() {
+            let phase = if matches!(wake, WorkerWake::Icons) {
+                UiMessagePhase::Asset
+            } else {
+                UiMessagePhase::Wake
+            };
+            timing.measure(phase, || self.process_wake(wake))?;
+        }
         if self.shell.sync_task_activity(self.dock_model) {
             self.primary_dock.invalidate();
             self.request_frame();
