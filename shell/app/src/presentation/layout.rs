@@ -63,7 +63,9 @@ pub(super) fn sync_frame_deadline(
         .into_iter()
         .chain(shell.surface_trim_deadline())
         .min();
-    primary_dock.window().set_mascot_animation_deadline(deadline)?;
+    primary_dock
+        .window()
+        .set_mascot_animation_deadline(deadline)?;
     Ok(())
 }
 
