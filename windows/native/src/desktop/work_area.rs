@@ -1,5 +1,5 @@
 //! Only the sign-in shell may change the shared Windows work area.
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use lotus_core::settings::DockSettings;
@@ -77,8 +77,74 @@ struct Lease {
     inset: i32,
 }
 
-#[derive(Default)]
-pub struct WorkAreas(Vec<Lease>);
+#[derive(Clone, Copy)]
+struct Desired {
+    primary_size: Option<(u32, u32)>,
+    dock_height: u32,
+    bottom_offset: u32,
+    all_monitors: bool,
+    auto_hide: bool,
+}
+
+type LayoutResult = Result<Option<AppBarLayout>, Box<dyn std::error::Error>>;
+
+impl Desired {
+    fn layout(self, screen: Display) -> LayoutResult {
+        if self.auto_hide || (!screen.is_primary() && !self.all_monitors) {
+            return Ok(None);
+        }
+        let dpi = screen.dpi()?;
+        let (width, height) = if screen.is_primary() {
+            self.primary_size.ok_or("Dock size unavailable")?
+        } else {
+            (1, dpi.physical(self.dock_height))
+        };
+        Ok(Some(AppBarLayout::new(
+            screen.bounds.into(),
+            width,
+            height,
+            self.bottom_offset,
+            dpi.dpi(),
+        )?))
+    }
+}
+
+enum Request {
+    Update(Desired),
+    Stop(mpsc::Sender<()>),
+}
+
+// One replaceable request. Never hold the lock over a Windows call, including
+// the broadcast that can synchronously call back into the dock.
+type Pending = Arc<Mutex<Option<Request>>>;
+
+struct Publisher {
+    pending: Pending,
+    worker: std::thread::Thread,
+}
+
+impl Publisher {
+    fn start() -> std::io::Result<Self> {
+        let pending = Pending::default();
+        let requests = Arc::clone(&pending);
+        let worker = std::thread::Builder::new()
+            .name("lotus-work-area".into())
+            .spawn(move || run(&requests))?;
+        Ok(Self {
+            pending,
+            worker: worker.thread().clone(),
+        })
+    }
+
+    fn submit(&self, request: Request) {
+        *self.pending.lock().unwrap() = Some(request);
+        self.worker.unpark();
+    }
+}
+
+pub struct WorkAreas {
+    publisher: Option<Publisher>,
+}
 
 impl WorkAreas {
     pub fn acquire(settings: &DockSettings, dock: &DockWindow) -> Option<Self> {
@@ -86,209 +152,176 @@ impl WorkAreas {
         if !parent.active_sign_in() {
             return None;
         }
-        let mut result = Self::default();
-        // A new lease has nothing to restore. PrimaryDock already placed the
-        // unreserved window, but keep the owner for later settings changes.
-        if !settings.auto_hide_dock
-            && let Err(error) = result.update(settings, dock, |screen, target| {
-                publish_area(screen, target, None)
-            })
-        {
-            crate::diagnostics::record_message("desktop.work_area", &error.to_string());
+        let mut result = Self { publisher: None };
+        if !settings.auto_hide_dock {
+            result.sync(settings, dock);
         }
         Some(result)
     }
 
     pub fn sync(&mut self, settings: &DockSettings, dock: &DockWindow) {
-        if !settings.show_on_all_monitors {
-            // Even a failed refresh must retire the old replica placements.
-            // Keep the leases themselves until Windows accepts each release.
-            dock.set_secondary_reservations(Vec::new());
+        let desired = Desired {
+            primary_size: dock.client_size().ok(),
+            dock_height: settings.dock_height(),
+            bottom_offset: settings.bottom_offset,
+            all_monitors: settings.show_on_all_monitors,
+            auto_hide: settings.auto_hide_dock,
+        };
+        if self.publisher.is_none() && !desired.auto_hide {
+            match Publisher::start() {
+                Ok(worker) => self.publisher = Some(worker),
+                Err(error) => crate::diagnostics::record_error("desktop.work_area", &error),
+            }
         }
-        if let Err(error) = self.update(settings, dock, |_, area| set_area(area)) {
-            crate::diagnostics::record_message("desktop.work_area", &error.to_string());
+        if let Some(worker) = &self.publisher {
+            worker.submit(Request::Update(desired));
         }
-    }
 
-    fn update(
-        &mut self,
-        settings: &DockSettings,
-        dock: &DockWindow,
-        reserve: impl Fn(Display, ScreenArea) -> windows::core::Result<()>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut secondary = Vec::new();
-        let mut release_error = None;
-        let mut displays = all_displays()?;
-        if !settings.show_on_all_monitors && !self.0.is_empty() {
-            // Release the former primary before any fallible DPI, sizing or
-            // placement work on its replacement. Enumeration order can vary.
-            displays.sort_by_key(|screen| screen.is_primary());
-        }
-        for screen in displays {
-            let key = monitor_key(screen);
-            // Keep disconnected monitors until they return. Relinquish ownership
-            // if another application changed the bottom edge in the meantime.
-            self.0
-                .retain(|l| l.key != key || l.owns(screen.bounds, screen.work_area));
-            let existing = self.0.iter().position(|lease| lease.key == key);
-            if settings.auto_hide_dock
-                || (!screen.is_primary() && !settings.show_on_all_monitors)
-            {
-                if let Some(index) = existing {
-                    match set_area(original(screen)) {
-                        Ok(()) => {
-                            self.0.swap_remove(index);
-                        }
-                        Err(error) => release_error = Some(error),
-                    }
-                }
-                continue;
-            }
-            let dpi = screen.dpi()?;
-            let (width, height) = if screen.is_primary() {
-                dock.client_size()?
-            } else {
-                (1, dpi.physical(settings.dock_height()))
-            };
-            let layout = AppBarLayout::new(
-                screen.bounds.into(),
-                width,
-                height,
-                settings.bottom_offset,
-                dpi.dpi(),
-            )?;
-            let target = ScreenArea {
-                bottom: layout.reserved_rect().top,
-                ..screen.work_area
-            };
-            // Never shrink an unrelated bottom reservation. An identical strip
-            // can remain after the supervisor replaces a crashed child.
-            if existing.is_none()
-                && screen.work_area.bottom != screen.bounds.bottom
-                && screen.work_area != target
-            {
-                continue;
-            }
-            if screen.work_area != target {
-                reserve(screen, target)?;
-            }
-            let lease = Lease {
-                key,
-                inset: screen.bounds.bottom - target.bottom,
-            };
-            if let Some(index) = existing {
-                self.0[index] = lease;
-            } else {
-                self.0.push(lease);
-            }
-            if screen.is_primary() {
-                dock.apply_appbar_layout(layout, settings)?;
-            } else {
-                secondary.push((screen.bounds, layout.reserved_rect()));
-            }
-        }
-        if settings.auto_hide_dock {
+        // WM_SETTINGCHANGE queues another sync after publication. Only place
+        // against a strip already visible to Windows, never a queued request.
+        if desired.auto_hide {
             dock.clear_appbar_ownership();
-            dock.refresh_placement(settings)?;
-        } else {
-            dock.set_secondary_reservations(secondary);
-        }
-        if let Some(error) = release_error {
-            return Err(error.into());
-        }
-        Ok(())
-    }
-}
-
-impl Lease {
-    fn owns(&self, bounds: ScreenArea, work: ScreenArea) -> bool {
-        bounds.bottom.saturating_sub(work.bottom) == self.inset
-    }
-}
-
-fn original(screen: Display) -> ScreenArea {
-    ScreenArea {
-        bottom: screen.bounds.bottom,
-        ..screen.work_area
-    }
-}
-
-impl Drop for WorkAreas {
-    fn drop(&mut self) {
-        if self.0.is_empty() {
+            if let Err(error) = dock.refresh_placement(settings) {
+                crate::diagnostics::record_error("desktop.work_area", &error);
+            }
             return;
         }
-        if let Ok(displays) = all_displays() {
-            // Share a single budget across monitors, well within the supervisor stop grace.
-            let deadline = Instant::now() + Duration::from_secs(1);
-            for screen in displays {
-                let key = monitor_key(screen);
-                if !self
-                    .0
-                    .iter()
-                    .any(|l| l.key == key && l.owns(screen.bounds, screen.work_area))
-                {
-                    continue;
+        let mut secondary = Vec::new();
+        match all_displays() {
+            Ok(displays) => {
+                for screen in displays {
+                    let Ok(Some(layout)) = desired.layout(screen) else {
+                        continue;
+                    };
+                    if screen.work_area.bottom != layout.reserved_rect().top {
+                        continue;
+                    }
+                    if screen.is_primary() {
+                        if let Err(error) = dock.apply_appbar_layout(layout, settings) {
+                            crate::diagnostics::record_error("desktop.work_area", &error);
+                        }
+                    } else {
+                        secondary.push((screen.bounds, layout.reserved_rect()));
+                    }
                 }
-                if let Err(error) = publish_area(screen, original(screen), Some(deadline)) {
-                    crate::diagnostics::record_message(
-                        "desktop.work_area.release",
-                        &error.to_string(),
-                    );
+            }
+            Err(error) => crate::diagnostics::record_error("desktop.work_area", &error),
+        }
+        dock.set_secondary_reservations(secondary);
+    }
+}
+
+fn run(pending: &Pending) {
+    let mut leases = Vec::new();
+    loop {
+        let request = pending.lock().unwrap().take();
+        match request {
+            None => std::thread::park(),
+            Some(Request::Update(desired)) => {
+                reconcile(&mut leases, Some(desired), pending);
+            }
+            Some(Request::Stop(done)) => {
+                if !leases.is_empty() {
+                    reconcile(&mut leases, None, pending);
                 }
+                let _ = done.send(());
+                return;
             }
         }
     }
 }
 
-// Windows can publish the new rectangle long before the synchronous
-// WM_SETTINGCHANGE broadcast returns. Keep the real system notification,
-// but hold startup and shutdown only until the requested geometry is visible.
-fn publish_area(
-    display: Display,
-    area: ScreenArea,
-    stop_deadline: Option<Instant>,
-) -> windows::core::Result<()> {
-    let (send, result) = mpsc::sync_channel(1);
-    std::thread::Builder::new()
-        .name("lotus-work-area".into())
-        .spawn(move || {
-            let _ = send.send(set_area(area));
-        })
-        .map_err(|error| {
-            windows::core::Error::new(windows::Win32::Foundation::E_FAIL, error.to_string())
-        })?;
-
-    loop {
-        match result.recv_timeout(Duration::from_millis(8)) {
-            Ok(status) => return status,
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(windows::Win32::Foundation::E_FAIL.into());
+fn reconcile(leases: &mut Vec<Lease>, desired: Option<Desired>, pending: &Pending) {
+    let mut displays = match all_displays() {
+        Ok(displays) => displays,
+        Err(error) => {
+            crate::diagnostics::record_error("desktop.work_area", &error);
+            return;
+        }
+    };
+    if desired.is_some_and(|d| !d.all_monitors) {
+        displays.sort_by_key(|screen| screen.is_primary());
+    }
+    for screen in displays {
+        if pending.lock().unwrap().is_some() {
+            return;
+        }
+        let layout = match desired.map_or(Ok(None), |d| d.layout(screen)) {
+            Ok(layout) => layout,
+            Err(error) => {
+                crate::diagnostics::record_error("desktop.work_area", error.as_ref());
+                continue;
             }
-            Err(RecvTimeoutError::Timeout) => {}
+        };
+        let key = monitor_key(screen);
+        // A previous monitor's broadcast may have taken seconds. Recheck
+        // geometry and ownership before using this snapshot.
+        if !screen.has_work_area(screen.work_area) {
+            continue;
         }
-        if display.has_work_area(area) {
-            crate::diagnostics::record_diagnostic(
-                "desktop.work_area",
-                if stop_deadline.is_some() {
-                    "release observed"
-                } else {
-                    "reservation observed"
-                },
-            );
-            return Ok(());
+        let inset = screen.bounds.bottom.saturating_sub(screen.work_area.bottom);
+        leases.retain(|l| l.key != key || l.inset == inset);
+        let existing = leases.iter().position(|l| l.key == key);
+        let bottom = layout.map_or(screen.bounds.bottom, |l| l.reserved_rect().top);
+        // An identical strip can survive a crashed child. Leave any other
+        // foreign bottom reservation alone, including at shutdown.
+        if existing.is_none()
+            && (layout.is_none() || (inset != 0 && screen.work_area.bottom != bottom))
+        {
+            continue;
         }
-        if stop_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(windows::core::Error::new(
-                windows::Win32::Foundation::E_FAIL,
-                "Work area release not observed before shutdown",
-            ));
+        let target = ScreenArea {
+            bottom,
+            ..screen.work_area
+        };
+        if pending.lock().unwrap().is_some() {
+            return;
         }
-        // The dock itself may receive a synchronous message. Dispatch sent
-        // messages only, leaving queued input for the regular message loop.
-        let mut message = MSG::default();
-        unsafe {
-            let _ = PeekMessageW(&raw mut message, None, 0, 0, PM_QS_SENDMESSAGE);
+        if target != screen.work_area
+            && let Err(error) = set_area(target)
+        {
+            crate::diagnostics::record_error("desktop.work_area", &error);
+            if !screen.has_work_area(target) {
+                continue;
+            }
+        }
+        // Account for the in-flight write even when superseded. The next
+        // request (possibly Stop) must be able to undo it.
+        if let Some(index) = existing {
+            leases.swap_remove(index);
+        }
+        if layout.is_some() {
+            leases.push(Lease {
+                key,
+                inset: screen.bounds.bottom - bottom,
+            });
+        }
+    }
+}
+
+impl Drop for Publisher {
+    fn drop(&mut self) {
+        let (done, result) = mpsc::channel();
+        self.submit(Request::Stop(done));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                crate::diagnostics::record_message(
+                    "desktop.work_area.release",
+                    "Worker still releasing work areas at shutdown",
+                );
+                return;
+            }
+            match result.recv_timeout(remaining.min(Duration::from_millis(8))) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            // Dispatch only sent messages so our own window cannot block SPI.
+            let mut message = MSG::default();
+            unsafe {
+                let _ = PeekMessageW(&raw mut message, None, 0, 0, PM_QS_SENDMESSAGE);
+            }
         }
     }
 }
@@ -300,9 +333,9 @@ fn set_area(area: ScreenArea) -> windows::core::Result<()> {
         right: area.right,
         bottom: area.bottom,
     };
-    // The first-frame timing report never runs if a broadcast stalls startup.
+    // Keep the real Windows notification even when a recipient is slow.
     let started = Instant::now();
-    crate::diagnostics::record_diagnostic("desktop.work_area", "broadcast begin");
+
     // Windows copies the rectangle synchronously. No profile or registry write.
     let result = unsafe {
         SystemParametersInfoW(
