@@ -1,6 +1,8 @@
+mod file_cache;
 mod thumbnail;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
@@ -14,6 +16,7 @@ use lotus_core::window::TrackedWindowKey;
 use lotus_ui::icon::RasterIcon;
 use thiserror::Error;
 
+use self::file_cache::FileCache;
 use crate::assets::custom_image::CustomImageCache;
 use crate::assets::native_icon::NativeIconCache;
 use crate::com::ComApartment;
@@ -24,7 +27,7 @@ use crate::window::interaction::{WorkerSignal, WorkerWake};
 const START_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PENDING_RESULTS: usize = 128;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LauncherIconRequest {
     pub generation: u64,
     pub identity: String,
@@ -34,7 +37,7 @@ pub struct LauncherIconRequest {
     pub settings_revision: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SwitcherIconRequest {
     pub generation: u64,
     pub window: TrackedWindowKey,
@@ -56,7 +59,7 @@ pub struct DockIconRequest {
     pub pixel_size: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SettingsIconRequest {
     pub target: SettingsIconTarget,
     pub identity: String,
@@ -134,7 +137,7 @@ pub struct LauncherIconClient {
     shared: Arc<SharedState>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum Consumer {
     Launcher,
     Switcher,
@@ -169,14 +172,76 @@ struct SharedState {
     stopping: AtomicBool,
 }
 
+#[derive(Default)]
 struct State {
-    launcher: Option<VecDeque<LauncherIconRequest>>,
-    switcher: Option<VecDeque<SwitcherIconRequest>>,
-    dock: Option<VecDeque<DockIconRequest>>,
-    settings: Option<VecDeque<SettingsIconRequest>>,
-    epochs: [u64; 4],
-    next: Consumer,
-    results: VecDeque<IconHydrationResult>,
+    pending: [VecDeque<Request>; 4],
+    next: usize,
+    active: Option<Request>,
+    results: Vec<(Request, Option<RasterIcon>)>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum Request {
+    Launcher(LauncherIconRequest),
+    Switcher(SwitcherIconRequest),
+    Dock(DockIconRequest),
+    Settings(SettingsIconRequest),
+}
+
+// Index by destination. Equality still checks every input, including source and revision.
+impl Hash for Request {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Launcher(r) => r.identity.hash(state),
+            Self::Switcher(r) => r.window.hash(state),
+            Self::Dock(r) => r.identity.hash(state),
+            Self::Settings(r) => (r.target.session, r.target.row).hash(state),
+        }
+    }
+}
+
+impl Request {
+    const fn consumer(&self) -> Consumer {
+        match self {
+            Self::Launcher(_) => Consumer::Launcher,
+            Self::Switcher(_) => Consumer::Switcher,
+            Self::Dock(_) => Consumer::Dock,
+            Self::Settings(_) => Consumer::Settings,
+        }
+    }
+
+    fn finish(self, icon: Option<RasterIcon>) -> IconHydrationResult {
+        match self {
+            Self::Launcher(r) => IconHydrationResult::Launcher(HydratedLauncherIcon {
+                generation: r.generation,
+                identity: r.identity,
+                pixel_size: r.pixel_size,
+                settings_revision: r.settings_revision,
+                icon,
+            }),
+            Self::Switcher(r) => IconHydrationResult::Switcher(HydratedSwitcherIcon {
+                generation: r.generation,
+                window: r.window,
+                pixel_size: r.pixel_size,
+                settings_revision: r.settings_revision,
+                presentation_icon: r.presentation_icon,
+                custom_image_path: r.custom_image_path,
+                icon,
+            }),
+            Self::Dock(request) => {
+                IconHydrationResult::Dock(HydratedDockIcon { request, icon })
+            }
+            Self::Settings(r) => IconHydrationResult::Settings(HydratedSettingsIcon {
+                target: r.target,
+                identity: r.identity,
+                icon_source: r.icon_source,
+                custom_image_path: r.custom_image_path,
+                pixel_size: r.pixel_size,
+                settings_revision: r.settings_revision,
+                icon,
+            }),
+        }
+    }
 }
 
 enum WorkerStartupError {
@@ -186,15 +251,7 @@ enum WorkerStartupError {
 impl IconHydrator {
     pub fn start() -> Result<Self, IconHydratorError> {
         let shared = Arc::new(SharedState {
-            state: Mutex::new(State {
-                launcher: None,
-                switcher: None,
-                dock: None,
-                settings: None,
-                epochs: [0; 4],
-                next: Consumer::Launcher,
-                results: VecDeque::new(),
-            }),
+            state: Mutex::new(State::default()),
             wake: Condvar::new(),
             signal: WorkerSignal::new(WorkerWake::Icons),
             stopping: AtomicBool::new(false),
@@ -252,8 +309,14 @@ impl IconHydrator {
     }
 
     pub fn drain(&self) -> Vec<IconHydrationResult> {
-        let mut state = lock(&self.shared.state);
-        state.results.drain(..).collect()
+        let results = std::mem::take(&mut lock(&self.shared.state).results);
+        if results.len() == MAX_PENDING_RESULTS {
+            self.shared.wake.notify_one();
+        }
+        results
+            .into_iter()
+            .map(|(request, icon)| request.finish(icon))
+            .collect()
     }
 }
 
@@ -273,87 +336,77 @@ fn stop_icon_hydrator(shared: &SharedState) {
 
 impl LauncherIconClient {
     pub fn request_launcher(&self, requests: Vec<LauncherIconRequest>) {
-        self.request(Work::Launcher { requests, epoch: 0 });
-    }
-
-    fn request(&self, work: Work) {
-        request(&self.shared, work);
+        request(
+            &self.shared,
+            Consumer::Launcher,
+            requests.into_iter().map(Request::Launcher).collect(),
+        );
     }
 }
 
 impl SwitcherIconClient {
     pub fn request_switcher(&self, requests: Vec<SwitcherIconRequest>) {
-        self.request(Work::Switcher { requests, epoch: 0 });
-    }
-
-    fn request(&self, work: Work) {
-        request(&self.shared, work);
+        if !requests.is_empty() {
+            METRICS.record_switcher_requests(requests.len());
+        }
+        request(
+            &self.shared,
+            Consumer::Switcher,
+            requests.into_iter().map(Request::Switcher).collect(),
+        );
     }
 }
 
 impl DockIconClient {
     pub fn request_dock(&self, requests: Vec<DockIconRequest>) {
-        self.request(Work::Dock { requests, epoch: 0 });
-    }
-
-    fn request(&self, work: Work) {
-        request(&self.shared, work);
+        request(
+            &self.shared,
+            Consumer::Dock,
+            requests.into_iter().map(Request::Dock).collect(),
+        );
     }
 }
 
 impl SettingsIconClient {
     pub fn request_settings(&self, requests: Vec<SettingsIconRequest>) {
-        request(&self.shared, Work::Settings { requests, epoch: 0 });
+        request(
+            &self.shared,
+            Consumer::Settings,
+            requests.into_iter().map(Request::Settings).collect(),
+        );
     }
 }
 
-fn request(shared: &SharedState, work: Work) {
+fn request(shared: &SharedState, consumer: Consumer, requests: Vec<Request>) {
+    // Each submission replaces one consumer's full list of missing icons.
+    let mut wanted = HashMap::with_capacity(requests.len());
+    for (index, request) in requests.iter().enumerate() {
+        wanted.entry(request).or_insert(index);
+    }
     let mut state = lock(&shared.state);
     if shared.stopping.load(Ordering::Acquire) {
         return;
     }
-    match work {
-        Work::Launcher { requests, .. } => {
-            state.epochs[0] = state.epochs[0].wrapping_add(1);
-            state.launcher = (!requests.is_empty()).then(|| requests.into());
-        }
-        Work::Switcher { requests, .. } => {
-            state.epochs[1] = state.epochs[1].wrapping_add(1);
-            if !requests.is_empty() {
-                METRICS.record_switcher_requests(requests.len());
-            }
-            state.switcher = (!requests.is_empty()).then(|| requests.into());
-        }
-        Work::Dock { requests, .. } => {
-            state.epochs[2] = state.epochs[2].wrapping_add(1);
-            state.dock = (!requests.is_empty()).then(|| requests.into());
-        }
-        Work::Settings { requests, .. } => {
-            state.epochs[3] = state.epochs[3].wrapping_add(1);
-            state.settings = (!requests.is_empty()).then(|| requests.into());
-        }
+    let mut keep = |request: &Request| {
+        request.consumer() != consumer || wanted.remove(request).is_some()
+    };
+    if let Some(active) = &state.active
+        && !keep(active)
+    {
+        state.active = None;
     }
+    state.results.retain(|(request, _)| keep(request));
+    let mut needed = vec![false; requests.len()];
+    for index in wanted.into_values() {
+        needed[index] = true;
+    }
+    state.pending[consumer as usize] = requests
+        .into_iter()
+        .zip(needed)
+        .filter_map(|(request, needed)| needed.then_some(request))
+        .collect();
     drop(state);
     shared.wake.notify_one();
-}
-
-enum Work {
-    Launcher {
-        requests: Vec<LauncherIconRequest>,
-        epoch: u64,
-    },
-    Switcher {
-        requests: Vec<SwitcherIconRequest>,
-        epoch: u64,
-    },
-    Dock {
-        requests: Vec<DockIconRequest>,
-        epoch: u64,
-    },
-    Settings {
-        requests: Vec<SettingsIconRequest>,
-        epoch: u64,
-    },
 }
 
 fn hydrate_icons(
@@ -368,139 +421,31 @@ fn hydrate_icons(
         return;
     }
 
-    let mut native_icons = NativeIconCache::default();
-    let mut custom_images = CustomImageCache::default();
+    let mut native_icons = FileCache::default();
+    let mut custom_images = FileCache::default();
 
     while let Some(work) = next_work(shared) {
-        let (results, consumer, epoch) = match work {
-            Work::Launcher { requests, epoch } => (
-                requests
-                    .iter()
-                    .filter(|_| current_epoch(shared, Consumer::Launcher) == Some(epoch))
-                    .map(|request| {
-                        IconHydrationResult::Launcher(hydrate_launcher_icon(
-                            request,
-                            &mut native_icons,
-                            &mut custom_images,
-                        ))
-                    })
-                    .collect(),
-                Consumer::Launcher,
-                epoch,
-            ),
-            Work::Switcher { requests, epoch } => (
-                requests
-                    .iter()
-                    .filter(|_| current_epoch(shared, Consumer::Switcher) == Some(epoch))
-                    .map(|request| {
-                        IconHydrationResult::Switcher(hydrate_switcher_icon(
-                            request,
-                            &mut native_icons,
-                            &mut custom_images,
-                        ))
-                    })
-                    .collect(),
-                Consumer::Switcher,
-                epoch,
-            ),
-            Work::Dock { requests, epoch } => (
-                requests
-                    .into_iter()
-                    .filter(|_| current_epoch(shared, Consumer::Dock) == Some(epoch))
-                    .map(|request| {
-                        IconHydrationResult::Dock(hydrate_dock_icon(
-                            request,
-                            &mut native_icons,
-                            &mut custom_images,
-                        ))
-                    })
-                    .collect(),
-                Consumer::Dock,
-                epoch,
-            ),
-            Work::Settings { requests, epoch } => (
-                requests
-                    .iter()
-                    .filter(|_| current_epoch(shared, Consumer::Settings) == Some(epoch))
-                    .map(|request| {
-                        IconHydrationResult::Settings(hydrate_settings_icon(
-                            request,
-                            &mut native_icons,
-                            &mut custom_images,
-                        ))
-                    })
-                    .collect(),
-                Consumer::Settings,
-                epoch,
-            ),
-        };
-        publish(results, shared, consumer, epoch);
+        let icon = work.raster(&mut native_icons, &mut custom_images);
+        publish(shared, icon);
     }
 }
 
-fn next_work(shared: &SharedState) -> Option<Work> {
+fn next_work(shared: &SharedState) -> Option<Request> {
     let mut state = lock(&shared.state);
     loop {
         if shared.stopping.load(Ordering::Acquire) {
             return None;
         }
-        let epochs = state.epochs;
-        let work = match state.next {
-            Consumer::Launcher => take_quantum(&mut state.launcher, epochs[0])
-                .map(|(requests, epoch)| Work::Launcher { requests, epoch })
-                .or_else(|| {
-                    take_quantum(&mut state.switcher, epochs[1])
-                        .map(|(requests, epoch)| Work::Switcher { requests, epoch })
-                })
-                .or_else(|| take_dock_quantum(&mut state))
-                .or_else(|| {
-                    take_quantum(&mut state.settings, epochs[3])
-                        .map(|(requests, epoch)| Work::Settings { requests, epoch })
-                }),
-            Consumer::Switcher => take_quantum(&mut state.switcher, epochs[1])
-                .map(|(requests, epoch)| Work::Switcher { requests, epoch })
-                .or_else(|| take_dock_quantum(&mut state))
-                .or_else(|| {
-                    take_quantum(&mut state.launcher, epochs[0])
-                        .map(|(requests, epoch)| Work::Launcher { requests, epoch })
-                })
-                .or_else(|| {
-                    take_quantum(&mut state.settings, epochs[3])
-                        .map(|(requests, epoch)| Work::Settings { requests, epoch })
-                }),
-            Consumer::Dock => take_dock_quantum(&mut state)
-                .or_else(|| {
-                    take_quantum(&mut state.launcher, epochs[0])
-                        .map(|(requests, epoch)| Work::Launcher { requests, epoch })
-                })
-                .or_else(|| {
-                    take_quantum(&mut state.switcher, epochs[1])
-                        .map(|(requests, epoch)| Work::Switcher { requests, epoch })
-                })
-                .or_else(|| {
-                    take_quantum(&mut state.settings, epochs[3])
-                        .map(|(requests, epoch)| Work::Settings { requests, epoch })
-                }),
-            Consumer::Settings => take_quantum(&mut state.settings, epochs[3])
-                .map(|(requests, epoch)| Work::Settings { requests, epoch })
-                .or_else(|| {
-                    take_quantum(&mut state.launcher, epochs[0])
-                        .map(|(requests, epoch)| Work::Launcher { requests, epoch })
-                })
-                .or_else(|| {
-                    take_quantum(&mut state.switcher, epochs[1])
-                        .map(|(requests, epoch)| Work::Switcher { requests, epoch })
-                })
-                .or_else(|| take_dock_quantum(&mut state)),
-        };
-        if let Some(work) = work {
-            state.next = match work {
-                Work::Launcher { .. } => Consumer::Switcher,
-                Work::Switcher { .. } => Consumer::Dock,
-                Work::Dock { .. } => Consumer::Settings,
-                Work::Settings { .. } => Consumer::Launcher,
-            };
-            return Some(work);
+        // The sole producer waits for space instead of evicting a visible icon.
+        if state.results.len() < MAX_PENDING_RESULTS {
+            for _ in 0..state.pending.len() {
+                let index = state.next;
+                state.next = (index + 1) % state.pending.len();
+                if let Some(request) = state.pending[index].pop_front() {
+                    state.active = Some(request.clone());
+                    return Some(request);
+                }
+            }
         }
         state = shared
             .wake
@@ -509,127 +454,48 @@ fn next_work(shared: &SharedState) -> Option<Work> {
     }
 }
 
-fn take_dock_quantum(state: &mut State) -> Option<Work> {
-    take_quantum(&mut state.dock, state.epochs[2])
-        .map(|(requests, epoch)| Work::Dock { requests, epoch })
-}
-
-fn take_quantum<T>(slot: &mut Option<VecDeque<T>>, epoch: u64) -> Option<(Vec<T>, u64)> {
-    let requests = slot.as_mut()?;
-    let request = requests.pop_front()?;
-    if requests.is_empty() {
-        *slot = None;
-    }
-    Some((vec![request], epoch))
-}
-
-fn current_epoch(shared: &SharedState, consumer: Consumer) -> Option<u64> {
-    if shared.stopping.load(Ordering::Acquire) {
-        return None;
-    }
-    let state = lock(&shared.state);
-    Some(state.epochs[consumer as usize])
-}
-
-fn hydrate_dock_icon(
-    request: DockIconRequest,
-    native_icons: &mut NativeIconCache,
-    custom_images: &mut CustomImageCache,
-) -> HydratedDockIcon {
-    let icon = request
-        .custom_image_path
-        .as_deref()
-        .and_then(|path| custom_images.image(path).ok())
-        .or_else(|| match request.window {
-            Some(window) => hydrate_presentation_icon(
-                window,
-                &request.executable_path,
-                Some(&request.presentation_icon),
-                request.pixel_size,
-                native_icons,
-            ),
-            None => source_icon(
-                native_icons,
-                request.presentation_icon.fallback_path().as_ref(),
-                request.pixel_size,
-            ),
-        });
-    HydratedDockIcon { request, icon }
-}
-
-fn hydrate_settings_icon(
-    request: &SettingsIconRequest,
-    native_icons: &mut NativeIconCache,
-    custom_images: &mut CustomImageCache,
-) -> HydratedSettingsIcon {
-    let icon = request
-        .custom_image_path
-        .as_deref()
-        .and_then(|path| custom_images.image(path).ok())
-        .or_else(|| source_icon(native_icons, &request.icon_source, request.pixel_size));
-    let icon =
-        icon.and_then(|icon| thumbnail::fit(icon, request.pixel_size, &request.identity));
-    HydratedSettingsIcon {
-        target: request.target,
-        identity: request.identity.clone(),
-        icon_source: request.icon_source.clone(),
-        custom_image_path: request.custom_image_path.clone(),
-        pixel_size: request.pixel_size,
-        settings_revision: request.settings_revision,
-        icon,
-    }
-}
-
-fn hydrate_launcher_icon(
-    request: &LauncherIconRequest,
-    native_icons: &mut NativeIconCache,
-    custom_images: &mut CustomImageCache,
-) -> HydratedLauncherIcon {
-    let icon = request
-        .custom_image_path
-        .as_deref()
-        .and_then(|path| custom_images.image(path).ok())
-        .or_else(|| {
-            native_icons
-                .icon(&request.icon_source, request.pixel_size)
-                .ok()
-                .flatten()
-        });
-    HydratedLauncherIcon {
-        generation: request.generation,
-        identity: request.identity.clone(),
-        pixel_size: request.pixel_size,
-        settings_revision: request.settings_revision,
-        icon,
-    }
-}
-
-fn hydrate_switcher_icon(
-    request: &SwitcherIconRequest,
-    native_icons: &mut NativeIconCache,
-    custom_images: &mut CustomImageCache,
-) -> HydratedSwitcherIcon {
-    let icon = request
-        .custom_image_path
-        .as_deref()
-        .and_then(|path| custom_images.image(path).ok())
-        .or_else(|| {
-            hydrate_presentation_icon(
-                request.window,
-                &request.executable_path,
-                request.presentation_icon.as_ref(),
-                request.pixel_size,
-                native_icons,
-            )
-        });
-    HydratedSwitcherIcon {
-        generation: request.generation,
-        window: request.window,
-        pixel_size: request.pixel_size,
-        settings_revision: request.settings_revision,
-        presentation_icon: request.presentation_icon.clone(),
-        custom_image_path: request.custom_image_path.clone(),
-        icon,
+impl Request {
+    fn raster(
+        &self,
+        native_icons: &mut FileCache<NativeIconCache>,
+        custom_images: &mut FileCache<CustomImageCache>,
+    ) -> Option<RasterIcon> {
+        let custom = match self {
+            Self::Launcher(r) => &r.custom_image_path,
+            Self::Switcher(r) => &r.custom_image_path,
+            Self::Dock(r) => &r.custom_image_path,
+            Self::Settings(r) => &r.custom_image_path,
+        };
+        let icon = custom
+            .as_deref()
+            .and_then(|path| custom_images.image(path))
+            .or_else(|| match self {
+                Self::Launcher(r) => native_icons.icon(&r.icon_source, r.pixel_size),
+                Self::Settings(r) => native_icons.icon(&r.icon_source, r.pixel_size),
+                Self::Switcher(r) => hydrate_presentation_icon(
+                    r.window,
+                    &r.executable_path,
+                    r.presentation_icon.as_ref(),
+                    r.pixel_size,
+                    native_icons,
+                ),
+                Self::Dock(r) => match r.window {
+                    Some(window) => hydrate_presentation_icon(
+                        window,
+                        &r.executable_path,
+                        Some(&r.presentation_icon),
+                        r.pixel_size,
+                        native_icons,
+                    ),
+                    None => native_icons
+                        .icon(r.presentation_icon.fallback_path().as_ref(), r.pixel_size),
+                },
+            })?;
+        if let Self::Settings(r) = self {
+            thumbnail::fit(icon, r.pixel_size, &r.identity)
+        } else {
+            Some(icon)
+        }
     }
 }
 
@@ -638,17 +504,17 @@ fn hydrate_presentation_icon(
     executable_path: &std::path::Path,
     presentation_icon: Option<&ApplicationPresentationIcon>,
     pixel_size: u32,
-    native_icons: &mut NativeIconCache,
+    native_icons: &mut FileCache<NativeIconCache>,
 ) -> Option<RasterIcon> {
     let presentation_icon = presentation_icon?;
     match presentation_icon {
         ApplicationPresentationIcon::NativeWindow { fallback_path, .. } => {
             if is_shared_host_executable(&executable_path.to_string_lossy()) {
-                window_icon(window, pixel_size).or_else(|| {
-                    source_icon(native_icons, fallback_path.as_ref(), pixel_size)
-                })
+                window_icon(window, pixel_size)
+                    .or_else(|| native_icons.icon(fallback_path.as_ref(), pixel_size))
             } else {
-                source_icon(native_icons, fallback_path.as_ref(), pixel_size)
+                native_icons
+                    .icon(fallback_path.as_ref(), pixel_size)
                     .or_else(|| window_icon(window, pixel_size))
             }
         }
@@ -657,28 +523,20 @@ fn hydrate_presentation_icon(
         {
             if is_shared_host_executable(&executable_path.to_string_lossy()) {
                 window_icon(window, pixel_size)
-                    .or_else(|| source_icon(native_icons, source.as_ref(), pixel_size))
-                    .or_else(|| source_icon(native_icons, executable_path, pixel_size))
+                    .or_else(|| native_icons.icon(source.as_ref(), pixel_size))
+                    .or_else(|| native_icons.icon(executable_path, pixel_size))
             } else {
-                source_icon(native_icons, executable_path, pixel_size)
+                native_icons
+                    .icon(executable_path, pixel_size)
                     .or_else(|| window_icon(window, pixel_size))
-                    .or_else(|| source_icon(native_icons, source.as_ref(), pixel_size))
+                    .or_else(|| native_icons.icon(source.as_ref(), pixel_size))
             }
         }
-        ApplicationPresentationIcon::Source(source) => {
-            source_icon(native_icons, source.as_ref(), pixel_size)
-                .or_else(|| window_icon(window, pixel_size))
-                .or_else(|| source_icon(native_icons, executable_path, pixel_size))
-        }
+        ApplicationPresentationIcon::Source(source) => native_icons
+            .icon(source.as_ref(), pixel_size)
+            .or_else(|| window_icon(window, pixel_size))
+            .or_else(|| native_icons.icon(executable_path, pixel_size)),
     }
-}
-
-fn source_icon(
-    native_icons: &mut NativeIconCache,
-    source: &std::path::Path,
-    pixel_size: u32,
-) -> Option<RasterIcon> {
-    native_icons.icon(source, pixel_size).ok().flatten()
 }
 
 fn window_icon(window: TrackedWindowKey, pixel_size: u32) -> Option<RasterIcon> {
@@ -687,66 +545,22 @@ fn window_icon(window: TrackedWindowKey, pixel_size: u32) -> Option<RasterIcon> 
         .flatten()
 }
 
-fn publish(
-    results: Vec<IconHydrationResult>,
-    shared: &SharedState,
-    consumer: Consumer,
-    epoch: u64,
-) {
-    if results.is_empty() || shared.stopping.load(Ordering::Acquire) {
-        return;
-    }
-    let switcher_results = results
-        .iter()
-        .filter(|result| matches!(result, IconHydrationResult::Switcher(_)))
-        .count();
-    if switcher_results != 0 {
-        METRICS.record_switcher_results(switcher_results);
-    }
+fn publish(shared: &SharedState, icon: Option<RasterIcon>) {
     let mut state = lock(&shared.state);
-    if state.epochs[consumer as usize] != epoch {
+    // Only the worker installs an active request. Once cancelled, even a later
+    // identical submission cannot revalidate an obsolete completion.
+    let Some(request) = state.active.take() else {
+        return;
+    };
+    if shared.stopping.load(Ordering::Acquire) {
         return;
     }
-    for result in results {
-        state
-            .results
-            .retain(|existing| !same_request(existing, &result));
-        if state.results.len() == MAX_PENDING_RESULTS {
-            let _discarded = state.results.pop_front();
-        }
-        state.results.push_back(result);
+    if matches!(request, Request::Switcher(_)) {
+        METRICS.record_switcher_results(1);
     }
+    state.results.push((request, icon));
     drop(state);
     shared.signal.notify();
-}
-
-fn same_request(left: &IconHydrationResult, right: &IconHydrationResult) -> bool {
-    match (left, right) {
-        (IconHydrationResult::Launcher(left), IconHydrationResult::Launcher(right)) => {
-            left.generation == right.generation
-                && left.identity == right.identity
-                && left.pixel_size == right.pixel_size
-                && left.settings_revision == right.settings_revision
-        }
-        (IconHydrationResult::Switcher(left), IconHydrationResult::Switcher(right)) => {
-            left.generation == right.generation
-                && left.window == right.window
-                && left.pixel_size == right.pixel_size
-                && left.settings_revision == right.settings_revision
-        }
-        (IconHydrationResult::Dock(left), IconHydrationResult::Dock(right)) => {
-            left.request == right.request
-        }
-        (IconHydrationResult::Settings(left), IconHydrationResult::Settings(right)) => {
-            left.target == right.target
-                && left.identity == right.identity
-                && left.icon_source == right.icon_source
-                && left.custom_image_path == right.custom_image_path
-                && left.pixel_size == right.pixel_size
-                && left.settings_revision == right.settings_revision
-        }
-        _ => false,
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
