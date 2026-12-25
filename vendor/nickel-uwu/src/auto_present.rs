@@ -277,6 +277,7 @@ fn select_core(
 }
 
 fn unique_core_for_app(
+    frame: Window,
     app_id: &str,
     frames: &[(Window, String)],
     cores: &[(Window, String)],
@@ -286,8 +287,7 @@ fn unique_core_for_app(
     let mut matching_frames = frames
         .iter()
         .filter(|(window, id)| id == app_id && !resolved_frames.contains(window));
-    matching_frames.next()?;
-    if matching_frames.next().is_some() {
+    if matching_frames.next()?.0 != frame || matching_frames.next().is_some() {
         return None;
     }
     // A newly created view wins over an orphan from an earlier shell session.
@@ -306,7 +306,7 @@ fn unique_core_for_app(
 
 pub struct AutoPresent {
     preexisting_cores: HashSet<Window>,
-    complete: HashSet<(Window, Window)>,
+    complete: HashMap<Window, Window>,
     pending: HashMap<Window, Pending>,
 }
 
@@ -318,7 +318,7 @@ impl AutoPresent {
                 .filter(|(_, frame)| !frame)
                 .map(|(window, _)| *window)
                 .collect(),
-            complete: HashSet::new(),
+            complete: HashMap::new(),
             pending: HashMap::new(),
         }
     }
@@ -335,7 +335,7 @@ impl AutoPresent {
         let all = windows();
         let live: HashSet<_> = all.iter().map(|(w, _)| *w).collect();
         let now = Instant::now();
-        self.complete.retain(|(frame, core)| {
+        self.complete.retain(|frame, core| {
             if !live.contains(frame) || !live.contains(core) {
                 return false;
             }
@@ -358,9 +358,10 @@ impl AutoPresent {
         self.pending.retain(|frame, _| live.contains(frame));
         self.preexisting_cores.retain(|w| live.contains(w));
         // Skip process opens and property-store COM calls for settled frames.
-        if !all.iter().any(|(window, frame)| {
-            *frame && !self.complete.iter().any(|(done, _)| done == window)
-        }) {
+        if !all
+            .iter()
+            .any(|(window, frame)| *frame && !self.complete.contains_key(window))
+        {
             return;
         }
         let cores: Vec<_> = all
@@ -382,31 +383,36 @@ impl AutoPresent {
             .filter(|(_, frame)| *frame)
             .filter_map(|(w, _)| frame_app_id(w.hwnd).map(|id| (*w, id)))
             .collect();
-        self.reconcile(Instant::now(), &frames, &cores, &mut NativePresentation);
+        self.reconcile(Instant::now(), &frames, cores, &mut NativePresentation);
     }
 
     fn reconcile(
         &mut self,
         now: Instant,
         frames: &[(Window, String)],
-        cores: &[CoreWindow],
+        mut cores: Vec<CoreWindow>,
         platform: &mut impl Presentation,
     ) {
+        let resolved: HashSet<_> = frames
+            .iter()
+            .filter(|(frame, _)| {
+                self.complete.contains_key(frame)
+                    || cores.iter().any(|core| core.parent == Some(frame.hwnd))
+            })
+            .map(|(frame, _)| *frame)
+            .collect();
+
+        // A minimized frame can retain a detached client. Exclude its full
+        // window identity from both explicit matches and app-based discovery.
+        cores.retain(|core| !self.complete.values().any(|owned| *owned == core.window));
         let unparented: Vec<_> = cores
             .iter()
             .filter(|core| core.parent.is_none())
             .map(|core| (core.window, core.app_id.clone()))
             .collect();
-        let resolved: HashSet<_> = frames
-            .iter()
-            .filter(|(frame, _)| {
-                self.complete.iter().any(|(done, _)| done == frame)
-                    || cores.iter().any(|core| core.parent == Some(frame.hwnd))
-            })
-            .map(|(frame, _)| *frame)
-            .collect();
+
         for (frame, app_id) in frames {
-            if self.complete.iter().any(|(done, _)| done == frame) {
+            if self.complete.contains_key(frame) {
                 continue;
             }
             let pending = self
@@ -425,10 +431,11 @@ impl AutoPresent {
             let result = (|| {
                 let wrapper = platform.wrapper(*frame)?;
                 let explicit =
-                    select_core(*frame, app_id, wrapper.client, pending.core, cores)?;
+                    select_core(*frame, app_id, wrapper.client, pending.core, &cores)?;
                 let core = explicit
                     .or_else(|| {
                         unique_core_for_app(
+                            *frame,
                             app_id,
                             frames,
                             &unparented,
@@ -477,7 +484,7 @@ impl AutoPresent {
                     "phase=auto-present result=ready app={app_id:?} frame={:#x} core={:#x}",
                     frame.hwnd, core.hwnd
                 );
-                self.complete.insert((*frame, core));
+                self.complete.insert(*frame, core);
                 self.pending.remove(frame);
             } else {
                 if !pending.slow_reported
@@ -645,6 +652,7 @@ mod tests {
         ];
         assert_eq!(
             unique_core_for_app(
+                window(1),
                 "Calculator",
                 &frames,
                 &cores,
@@ -655,6 +663,7 @@ mod tests {
         );
         assert_eq!(
             unique_core_for_app(
+                window(2),
                 "Settings",
                 &frames,
                 &cores,
@@ -674,6 +683,7 @@ mod tests {
         let cores = [(window(3), "Calculator".into())];
         assert_eq!(
             unique_core_for_app(
+                window(1),
                 "Calculator",
                 &frames,
                 &cores,
@@ -690,6 +700,7 @@ mod tests {
         ];
         assert_eq!(
             unique_core_for_app(
+                window(1),
                 "Calculator",
                 &frames,
                 &cores,
@@ -709,6 +720,7 @@ mod tests {
         ];
         assert_eq!(
             unique_core_for_app(
+                window(1),
                 "Calculator",
                 &frames,
                 &cores,
@@ -725,6 +737,7 @@ mod tests {
         let cores = [(window(2), "Calculator".into())];
         assert_eq!(
             unique_core_for_app(
+                window(1),
                 "Calculator",
                 &frames,
                 &cores,
@@ -744,6 +757,7 @@ mod tests {
         ];
         assert_eq!(
             unique_core_for_app(
+                window(1),
                 "Calculator",
                 &frames,
                 &cores,
@@ -761,16 +775,18 @@ mod tests {
             (window(2), "Calculator".into()),
         ];
         let cores = [(window(3), "Calculator".into())];
-        assert_eq!(
+        let candidate = |frame| {
             unique_core_for_app(
+                frame,
                 "Calculator",
                 &frames,
                 &cores,
                 &HashSet::from([window(1)]),
-                &HashSet::new()
-            ),
-            Some(window(3))
-        );
+                &HashSet::new(),
+            )
+        };
+        assert_eq!(candidate(window(1)), None);
+        assert_eq!(candidate(window(2)), Some(window(3)));
     }
 }
 
@@ -817,7 +833,7 @@ mod recovery_tests {
     fn host() -> AutoPresent {
         AutoPresent {
             preexisting_cores: HashSet::new(),
-            complete: HashSet::new(),
+            complete: HashMap::new(),
             pending: HashMap::new(),
         }
     }
@@ -834,7 +850,7 @@ mod recovery_tests {
         cores: &[CoreWindow],
         platform: &mut FakePresentation,
     ) {
-        host.reconcile(now, &[(window(1), "app".into())], cores, platform);
+        host.reconcile(now, &[(window(1), "app".into())], cores.to_vec(), platform);
     }
 
     #[test]
@@ -859,7 +875,7 @@ mod recovery_tests {
             &[core(2, Some(1))],
             &mut platform,
         );
-        assert!(host.complete.contains(&(window(1), window(2))));
+        assert_eq!(host.complete.get(&window(1)), Some(&window(2)));
         assert_eq!(platform.attempts, vec![window(2); 3]);
     }
 
@@ -900,7 +916,7 @@ mod recovery_tests {
             &[core(2, Some(1))],
             &mut platform,
         );
-        assert!(host.complete.contains(&(window(1), window(2))));
+        assert_eq!(host.complete.get(&window(1)), Some(&window(2)));
     }
 
     #[test]
@@ -936,7 +952,7 @@ mod recovery_tests {
             &[core(2, Some(1))],
             &mut platform,
         );
-        assert!(host.complete.contains(&(window(1), window(2))));
+        assert_eq!(host.complete.get(&window(1)), Some(&window(2)));
     }
 
     #[test]
@@ -967,10 +983,32 @@ mod recovery_tests {
     }
 
     #[test]
+    fn minimized_frame_keeps_its_detached_core_when_another_view_opens() {
+        let now = Instant::now();
+        let mut host = host();
+        let mut platform = platform();
+        let frames = [(window(1), "app".into()), (window(3), "app".into())];
+        // tick retains this pair while frame 1 is minimized.
+        host.complete.insert(window(1), window(2));
+        host.reconcile(now, &frames, vec![core(2, None)], &mut platform);
+        assert!(platform.attempts.is_empty());
+        assert_eq!(host.pending[&window(3)].core, None);
+
+        host.reconcile(
+            now + Duration::from_millis(250),
+            &frames,
+            vec![core(2, None), core(4, None)],
+            &mut platform,
+        );
+        assert_eq!(platform.attempts, [window(4)]);
+        assert_eq!(host.pending[&window(3)].core, Some(window(4)));
+    }
+
+    #[test]
     fn completed_pairs_receive_no_more_presentation_calls() {
         let now = Instant::now();
         let mut host = host();
-        host.complete.insert((window(1), window(2)));
+        host.complete.insert(window(1), window(2));
         let mut platform = platform();
         tick(&mut host, now, &[core(2, Some(1))], &mut platform);
         assert!(platform.attempts.is_empty());
@@ -1060,6 +1098,6 @@ mod recovery_tests {
             &[core(3, None)],
             &mut platform,
         );
-        assert!(host.complete.contains(&(window(1), window(3))));
+        assert_eq!(host.complete.get(&window(1)), Some(&window(3)));
     }
 }
