@@ -35,9 +35,12 @@ VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyVersionInfoVersion}
 
 [Files]
-Source: "..\target\release\lotus-settings.exe"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion
-Source: "..\target\release\lotus.exe"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion
-Source: "..\target\release\lotus-shell.exe"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion
+Source: "..\target\release\lotus-settings.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsPayloadUpdate
+Source: "..\target\release\lotus-settings.exe"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion onlyifdoesntexist; Check: IsPayloadUpdate
+Source: "..\target\release\lotus.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsPayloadUpdate
+Source: "..\target\release\lotus.exe"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion onlyifdoesntexist; Check: IsPayloadUpdate
+Source: "..\target\release\lotus-shell.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsPayloadUpdate
+Source: "..\target\release\lotus-shell.exe"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion onlyifdoesntexist; Check: IsPayloadUpdate
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\lotus-framework\crates\core\assets\fonts\InstrumentSans-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -47,7 +50,8 @@ Source: "..\vendor\lotus-framework\crates\ui\assets\phosphor\LICENSE"; DestDir: 
 Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "standalone-setup.txt"; DestDir: "{app}"; DestName: "Lotus setup and recovery.txt"; Flags: ignoreversion
 #define FrameworkHealthMarker GetEnv("LOTUS_FRAMEWORK_HEALTH_MARKER")
-Source: "{#FrameworkHealthMarker}"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion
+Source: "{#FrameworkHealthMarker}"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsPayloadUpdate
+Source: "{#FrameworkHealthMarker}"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion onlyifdoesntexist; Check: IsPayloadUpdate
 
 [InstallDelete]
 Type: files; Name: "{app}\lotus_shell_bridge.dll"
@@ -214,6 +218,25 @@ begin
   end;
 end;
 
+{ A failed receipt write can leave all four files behind. Never repair or
+  overwrite a version directory. Verify against this installer on every retry. }
+function MatchesPayloadFile(Name, Digest: String): Boolean;
+var
+  Path: String;
+begin
+  Path := PayloadDir('') + '\' + Name;
+  Result := FileExists(Path) and (CompareText(GetSHA256OfFile(Path), Digest) = 0);
+end;
+
+function CompletePayload(): Boolean;
+begin
+  Result :=
+    MatchesPayloadFile('lotus.exe', '{#GetSHA256OfFile("..\target\release\lotus.exe")}') and
+    MatchesPayloadFile('lotus-shell.exe', '{#GetSHA256OfFile("..\target\release\lotus-shell.exe")}') and
+    MatchesPayloadFile('lotus-settings.exe', '{#GetSHA256OfFile("..\target\release\lotus-settings.exe")}') and
+    MatchesPayloadFile('lotus-health.pending', '{#GetSHA256OfFile(FrameworkHealthMarker)}');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Status: Integer;
@@ -235,18 +258,25 @@ begin
   begin
     if not FileExists(ExpandConstant('{app}\lotus-shell.exe')) or
        not FileExists(ExpandConstant('{app}\unins000.exe')) or
-       DirExists(PayloadDir('')) then
+       (DirExists(PayloadDir('')) and not CompletePayload()) then
     begin
       Result := 'Cannot stage this update. Check the installation folder and try again.';
       Exit;
     end;
   end;
   try
+    ExtractTemporaryFile('lotus-shell.exe');
+    if IsPayloadUpdate() and
+       (not Exec(ExpandConstant('{tmp}\lotus-shell.exe'), '--check-installed-update',
+            ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Status) or (Status <> 0)) then
+    begin
+      Result := 'This update must be newer than the installed and queued releases.';
+      Exit;
+    end;
     RequireSymbols('twinui.pcshell.pdb', '21EBF8C7535EEFCFFBA43869628C0C281',
       '4AD8DC221EEE815D5BC8AFB3AE02EFB6A24928245832DDE87ADBD82F762E2579');
     RequireSymbols('Windows.ImmersiveShell.ServiceProvider.pdb', '2A31853F6F12197771A606FD8E9F08571',
       '16312B262383EDC41C11234E84B94D730936DF6A483FD2646BBD84CBB4AA020D');
-    ExtractTemporaryFile('lotus-shell.exe');
     if Exec(ExpandConstant('{tmp}\lotus-shell.exe'), '--verify-desktop',
             ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Status) then
       if Status = 0 then Result := '';
@@ -283,11 +313,8 @@ begin
       SuppressibleMsgBox('A different or unrecognized desktop is selected. Setup left it unchanged.', mbError, MB_OK, IDOK);
       Exit;
     end;
-    if Version = '{#MyAppVersion}' then
-    begin
-      SuppressibleMsgBox('Already installed. Sign in again to apply a pending update.', mbInformation, MB_OK, IDOK);
-      Exit;
-    end;
+    { DisplayVersion may already reflect an unpublished payload. The extracted
+      launcher checks the fixed binary and the actual selection instead. }
     if Pos('2.', Version) = 1 then
     begin
       ManualPayload := True;
@@ -402,6 +429,8 @@ var
   Command: String;
 begin
   if CurStep <> ssPostInstall then Exit;
+  if IsPayloadUpdate() and not CompletePayload() then
+    RaiseException('The staged Lotus files do not match this installer.');
   if not IsPayloadUpdate() then RemoveLegacyStartupEntry();
   if IsPayloadUpdate() or UpdatingDesktop() then
   begin

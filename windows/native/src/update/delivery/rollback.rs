@@ -60,7 +60,7 @@ fn delivery(error: impl std::fmt::Display) -> Error {
     Error::Delivery(error.to_string())
 }
 
-fn plain(path: &Path) -> Result<bool, Error> {
+pub(super) fn plain(path: &Path) -> Result<bool, Error> {
     match path.symlink_metadata() {
         Ok(m) if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 => {
             Err(Error::InvalidSource)

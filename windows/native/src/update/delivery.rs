@@ -1,6 +1,7 @@
 //! Setup stages a complete version beside the live binaries. Only an atomic
 //! receipt selects it. The policy and permission files always name the fixed
 //! launcher, never a version directory.
+mod installed;
 pub(crate) mod rollback;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -49,7 +50,7 @@ fn payload(root: &Path, version: &str) -> Result<PathBuf, Error> {
     Ok(path)
 }
 
-pub fn installed_root(exe: &Path) -> Option<PathBuf> {
+fn setup_root() -> Option<PathBuf> {
     let root = registered_install_location()?;
     let expected = crate::system::folders::known_folder(
         &windows::Win32::UI::Shell::FOLDERID_LocalAppData,
@@ -58,6 +59,11 @@ pub fn installed_root(exe: &Path) -> Option<PathBuf> {
     if !paths_equal(&root, &expected) || !root.join("unins000.exe").is_file() {
         return None;
     }
+    Some(root)
+}
+
+pub fn installed_root(exe: &Path) -> Option<PathBuf> {
+    let root = setup_root()?;
     let dir = exe.parent()?;
     (paths_equal(dir, &root)
         || paths_equal(dir, &root.join("releases").join(env!("CARGO_PKG_VERSION"))))
@@ -86,14 +92,9 @@ pub fn boot_payload(exe: &Path) -> Result<Option<PathBuf>, Error> {
 pub fn dock_payload(default: &Path) -> Result<PathBuf, Error> {
     if let Some(root) = installed_root(default)
         && let Some(s) = selection(&root)?
+        && let Some(version) = s.live_dock(env!("CARGO_PKG_VERSION"))
     {
-        if s.restart_dock || s.version == env!("CARGO_PKG_VERSION") {
-            return Ok(payload(&root, &s.version)?.join(DOCK));
-        }
-        // A queued full release must not undo an earlier dock-only update on restart.
-        if let Some(previous) = s.previous_dock {
-            return Ok(payload(&root, &previous)?.join(DOCK));
-        }
+        return Ok(payload(&root, version)?.join(DOCK));
     }
     Ok(default.to_owned())
 }
@@ -117,6 +118,16 @@ pub fn pending_sign_in() -> bool {
 }
 
 impl Selection {
+    // None means the supervisor's own dock. A queued sign-in alone cannot
+    // authorize a live restart into the selected release.
+    fn live_dock(&self, supervisor: &str) -> Option<&str> {
+        if self.restart_dock || supervisor == self.version {
+            Some(&self.version)
+        } else {
+            self.previous_dock.as_deref()
+        }
+    }
+
     fn pending(&self, supervisor: Option<&str>, dock: &str) -> bool {
         if supervisor == Some(self.version.as_str()) {
             return false;
@@ -176,23 +187,9 @@ pub fn start_install(update: &StagedUpdate) -> Result<(), Error> {
     {
         return Err(Error::UpdatesUnavailable);
     }
-    let version =
-        semver::Version::parse(&update.version).map_err(|_| Error::InvalidSource)?;
-    if version
-        <= semver::Version::parse(env!("CARGO_PKG_VERSION"))
-            .map_err(|_| Error::InvalidSource)?
-    {
-        return Err(Error::InvalidSource);
-    }
-    // A manual Setup or another session may have staged a newer release
-    // between the offer and acquiring the journal lock.
-    if let Some(selected) = selection(&root)?
-        && version
-            <= semver::Version::parse(&selected.version)
-                .map_err(|_| Error::InvalidSource)?
-    {
-        return Err(Error::UpdatesUnavailable);
-    }
+    let version = &update.version;
+    installed::check_target(&root, version)?;
+    installed::require_newer(version, env!("CARGO_PKG_VERSION"))?;
     let installer = lotus_update::verify_staged_installer(
         &update.directory,
         &update.version,
@@ -218,6 +215,14 @@ pub fn start_install(update: &StagedUpdate) -> Result<(), Error> {
     )
 }
 
+/// Setup runs the extracted shell before changing files or uninstall metadata.
+/// Silent Setup's caller already owns the journal, so this check is read-only.
+pub fn check_installed_update() -> Result<(), Error> {
+    let root = setup_root().ok_or(Error::InvalidInstallDirectory)?;
+    installed::check_target(&root, env!("CARGO_PKG_VERSION"))?;
+    Ok(())
+}
+
 /// Interactive Setup runs this from the new version directory. Silent Setup
 /// leaves publication to the calling dock, which already holds the lease.
 pub fn stage_installed_update() -> Result<(), Error> {
@@ -230,24 +235,24 @@ pub fn stage_installed_update() -> Result<(), Error> {
     {
         return Err(Error::UpdatesUnavailable);
     }
-    let previous = selection(&root)?;
-    if let Some(old) = &previous {
-        payload(&root, &old.version)?;
-        let parse = |s: &str| semver::Version::parse(s).map_err(|_| Error::InvalidSource);
-        if parse(&old.version)? >= parse(version)? {
-            return Err(Error::InvalidSource);
-        }
-    }
+    let previous = installed::check_target(&root, version)?;
+    // During startup or shutdown the host can be absent while the supervisor
+    // still owns the desktop. Only a free lease proves inactivity.
+    let idle = crate::system::single_instance::SingleInstance::acquire_shell_lease()
+        .map_err(|e| Error::Delivery(e.to_string()))?;
+    let previous_dock = if idle.is_some() {
+        None
+    } else {
+        let active = installed::supervisor_version(&root)?;
+        installed::require_newer(version, &active)?;
+        previous
+            .as_ref()
+            .and_then(|s| s.live_dock(&active))
+            .map(str::to_owned)
+    };
     publish(
         &root,
-        Selection {
-            generation: None,
-            version: version.to_owned(),
-            restart_dock: false,
-            previous_dock: previous.map(|s| s.version),
-            settings_for_dock: None,
-            shell_pending: Some(true),
-        },
+        Selection::for_update(version.to_owned(), InstallTiming::NextSignIn, previous_dock),
     )
 }
 
