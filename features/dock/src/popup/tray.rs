@@ -1,13 +1,12 @@
 use super::{
-    DockPopup, NonZeroPhysicalSize, PhysicalRect, PopupAction, PopupEntry, PopupIcon,
-    PopupKind, TrayGesture, TrayItem, physical_rect,
+    DockPopup, NonZeroPhysicalSize, PopupAction, PopupEntry, PopupIcon, PopupKind,
+    TrayGesture, TrayItem, physical_rect,
 };
 
 const COLUMNS: usize = 6;
 pub(super) const CAPACITY: usize = COLUMNS * 5;
 const CELL: u32 = 40;
 const INSET: u32 = 8;
-const NAVIGATION: u32 = 32;
 
 pub(super) struct TrayGrid {
     pub(super) size: NonZeroPhysicalSize,
@@ -32,7 +31,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             count.min(CAPACITY).div_ceil(rows)
         };
         let side = self.scale.physical(if count > CAPACITY {
-            INSET + NAVIGATION
+            super::NAVIGATION_SIDE_DIP
         } else {
             INSET
         });
@@ -100,31 +99,6 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub(super) fn maximum_offset(&self, visible: usize, total: usize) -> usize {
         let step = self.scroll_step();
         total.saturating_sub(visible).div_ceil(step) * step
-    }
-
-    pub(super) fn tray_navigation(
-        &self,
-        previous: bool,
-        next: bool,
-    ) -> [Option<(bool, PhysicalRect)>; 2] {
-        let size = self.desired_size();
-        let edge = self.scale.physical(28);
-        let top = size.height().saturating_sub(edge) / 2;
-        let margin = self.scale.physical(6);
-        [
-            previous.then(|| (false, physical_rect(margin, top, edge, edge))),
-            next.then(|| {
-                (
-                    true,
-                    physical_rect(
-                        size.width().saturating_sub(edge + margin),
-                        top,
-                        edge,
-                        edge,
-                    ),
-                )
-            }),
-        ]
     }
 
     /// A new popup resets native tools. Within it only scrolling or keyboard

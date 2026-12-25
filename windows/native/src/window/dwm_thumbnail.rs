@@ -34,11 +34,11 @@ impl DwmThumbnailHost {
             if !crate::applications::window_tracker::is_live_tracked_window(*window) {
                 continue;
             }
-            let thumbnail = self.thumbnails.entry(*window).or_insert_with(|| {
-                DwmThumbnail::register(self.destination, *window)
-                    .unwrap_or_else(DwmThumbnail::unavailable)
-            });
-            thumbnail.update(*window, *bounds);
+            self.thumbnails.entry(*window).or_default().present(
+                self.destination,
+                *window,
+                *bounds,
+            );
         }
     }
 
@@ -47,34 +47,47 @@ impl DwmThumbnailHost {
     }
 }
 
+#[derive(Default)]
 struct DwmThumbnail {
-    handle: Option<isize>,
+    registration: Option<RegisteredThumbnail>,
+    failures: u8,
 }
 
 impl DwmThumbnail {
-    fn register(destination: HWND, source: TrackedWindowKey) -> Option<Self> {
-        let handle = crate::applications::window_tracker::with_live_tracked_window(
-            source,
-            |source| unsafe {
-                DwmRegisterThumbnail(destination, source)
-                    .ok()
-                    .map(RegisteredThumbnail)
-            },
-        )??
-        .into_handle();
-        Some(Self {
-            handle: Some(handle),
-        })
-    }
-
-    const fn unavailable() -> Self {
-        Self { handle: None }
-    }
-
-    fn update(&self, source: TrackedWindowKey, bounds: PhysicalRect) {
-        let Some(handle) = self.handle else {
+    fn present(
+        &mut self,
+        destination: HWND,
+        source: TrackedWindowKey,
+        bounds: PhysicalRect,
+    ) {
+        // Only retry on a later presented frame. Leaving the page or hiding
+        // the picker drops this budget along with the registration.
+        if self.failures >= 3 {
             return;
-        };
+        }
+        let registration = self.registration.take().or_else(|| {
+            crate::applications::window_tracker::with_live_tracked_window(
+                source,
+                |source| unsafe {
+                    DwmRegisterThumbnail(destination, source)
+                        .ok()
+                        .map(RegisteredThumbnail)
+                },
+            )?
+        });
+        self.registration = registration.filter(|handle| handle.update(source, bounds));
+        if self.registration.is_some() {
+            self.failures = 0;
+        } else {
+            self.failures += 1;
+        }
+    }
+}
+
+struct RegisteredThumbnail(isize);
+
+impl RegisteredThumbnail {
+    fn update(&self, source: TrackedWindowKey, bounds: PhysicalRect) -> bool {
         let properties = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_RECTDESTINATION
                 | DWM_TNP_VISIBLE
@@ -91,33 +104,15 @@ impl DwmThumbnail {
             fSourceClientAreaOnly: false.into(),
             ..DWM_THUMBNAIL_PROPERTIES::default()
         };
-        let _ = crate::applications::window_tracker::with_live_tracked_window(
-            source,
-            |_| unsafe { DwmUpdateThumbnailProperties(handle, &raw const properties) },
-        );
-    }
-}
-
-struct RegisteredThumbnail(isize);
-
-impl RegisteredThumbnail {
-    fn into_handle(self) -> isize {
-        let handle = self.0;
-        std::mem::forget(self);
-        handle
+        crate::applications::window_tracker::with_live_tracked_window(source, |_| unsafe {
+            DwmUpdateThumbnailProperties(self.0, &raw const properties).is_ok()
+        })
+        .unwrap_or(false)
     }
 }
 
 impl Drop for RegisteredThumbnail {
     fn drop(&mut self) {
         let _ = unsafe { DwmUnregisterThumbnail(self.0) };
-    }
-}
-
-impl Drop for DwmThumbnail {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            let _ = unsafe { DwmUnregisterThumbnail(handle) };
-        }
     }
 }

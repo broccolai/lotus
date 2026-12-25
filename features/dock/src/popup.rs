@@ -17,6 +17,7 @@ pub fn dock_gap(dpi: u32) -> i32 {
     DpiScale::from_system(dpi).physical_i32(6)
 }
 
+const NAVIGATION_SIDE_DIP: u32 = 40;
 const ICON_DIP: u32 = 20;
 const PADDING_DIP: u32 = 4;
 const GAP_DIP: u32 = 4;
@@ -205,6 +206,7 @@ enum PopupKind<Asset> {
     Picker {
         style: WindowPickerStyle,
         entries: Vec<PickerWindow<Asset>>,
+        area: Option<NonZeroPhysicalSize>,
     },
 }
 
@@ -370,7 +372,11 @@ impl<Asset: Clone> DockPopup<Asset> {
     ) -> Option<Self> {
         (!entries.is_empty()).then_some(Self {
             scale: DpiScale::new(dpi)?,
-            kind: PopupKind::Picker { style, entries },
+            kind: PopupKind::Picker {
+                style,
+                entries,
+                area: None,
+            },
             hovered: None,
             // Enter and the first arrow both start from the visibly focused member.
             selected: PopupSelection::Explicit(0),
@@ -384,15 +390,21 @@ impl<Asset: Clone> DockPopup<Asset> {
     /// Pointer highlights survive only when the targets still occupy the same positions.
     pub fn preserve_picker_state(&mut self, previous: &Self) -> bool {
         let (
-            PopupKind::Picker { style, entries },
+            PopupKind::Picker {
+                style,
+                entries,
+                area,
+            },
             PopupKind::Picker {
                 style: previous_style,
                 entries: previous_entries,
+                area: previous_area,
             },
         ) = (&mut self.kind, &previous.kind)
         else {
             return false;
         };
+        *area = *previous_area;
         // Recency seeds each opening. Keep surviving cards in session order while
         // refreshing their contents, then append newcomers in incoming MRU order.
         let positions: HashMap<_, _> = previous_entries
@@ -455,7 +467,33 @@ impl<Asset: Clone> DockPopup<Asset> {
             return false;
         }
         self.scale = scale;
+        self.reflow();
         true
+    }
+
+    pub fn layout_for_display(
+        &mut self,
+        scale: DpiScale,
+        work_area: NonZeroPhysicalSize,
+    ) -> NonZeroPhysicalSize {
+        let mut changed = self.scale != scale;
+        self.scale = scale;
+        if let PopupKind::Picker { area, .. } = &mut self.kind {
+            changed |= *area != Some(work_area);
+            *area = Some(work_area);
+        }
+        if changed {
+            self.reflow();
+        }
+        self.desired_size()
+    }
+
+    fn reflow(&mut self) {
+        self.hovered = None;
+        if let Some((visible, total)) = self.picker_extent() {
+            self.offset = self.offset.min(self.maximum_offset(visible, total));
+            self.keep_selection_visible();
+        }
     }
 
     pub fn set_shift_held(&mut self, shift_held: bool) -> bool {
@@ -605,22 +643,24 @@ impl<Asset: Clone> DockPopup<Asset> {
         let Some((previous, next)) = self.picker_navigation() else {
             return [None, None];
         };
-        if matches!(self.kind, PopupKind::Tray(_)) {
-            return self.tray_navigation(previous, next);
-        }
         let size = self.desired_size();
-        let diameter = self.scale.physical(28);
-        let top = size.height().saturating_sub(diameter) / 2;
+        let edge = self.scale.physical(28);
+        let top = size.height().saturating_sub(edge) / 2;
+        let margin = self
+            .scale
+            .physical(NAVIGATION_SIDE_DIP)
+            .saturating_sub(edge)
+            / 2;
         [
-            previous.then(|| (false, physical_rect(2, top, diameter, diameter))),
+            previous.then(|| (false, physical_rect(margin, top, edge, edge))),
             next.then(|| {
                 (
                     true,
                     physical_rect(
-                        size.width().saturating_sub(diameter + 2),
+                        size.width().saturating_sub(edge + margin),
                         top,
-                        diameter,
-                        diameter,
+                        edge,
+                        edge,
                     ),
                 )
             }),

@@ -2,7 +2,7 @@ mod tray_tips;
 
 use std::rc::Rc;
 
-use lotus_ui::geometry::{NonZeroPhysicalSize, PhysicalRect};
+use lotus_ui::geometry::{DpiScale, NonZeroPhysicalSize, PhysicalRect};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -67,38 +67,19 @@ impl ContextMenuWindow {
         self.window.dpi()
     }
 
+    /// Measure and place against one monitor snapshot, including on a DPI transition.
     pub fn prepare_at(
         &mut self,
         anchor: SignedPoint,
         alignment: PopupAlignment,
-        size: NonZeroPhysicalSize,
-    ) -> Result<u32> {
-        self.place_at(anchor, alignment, size, false)
-    }
-
-    /// Refresh a scene with unchanged input targets. Queued events survive only
-    /// when the resolved native position, size and DPI also remain unchanged.
-    pub fn refresh_at(
-        &mut self,
-        anchor: SignedPoint,
-        alignment: PopupAlignment,
-        size: NonZeroPhysicalSize,
-    ) -> Result<u32> {
-        self.place_at(anchor, alignment, size, true)
-    }
-
-    fn place_at(
-        &mut self,
-        anchor: SignedPoint,
-        alignment: PopupAlignment,
-        size: NonZeroPhysicalSize,
         preserve_input: bool,
-    ) -> Result<u32> {
+        layout: impl FnOnce(DpiScale, NonZeroPhysicalSize) -> NonZeroPhysicalSize,
+    ) -> Result<NonZeroPhysicalSize> {
         if !preserve_input {
             self.tray_tips = None;
             self.window.state().advance_interaction();
         }
-        let placement = match PopupPlacement::resolve(anchor, alignment, size) {
+        let placement = match PopupPlacement::resolve(anchor, alignment, layout) {
             Ok(placement) => placement,
             Err(error) => {
                 if preserve_input {
@@ -116,7 +97,7 @@ impl ContextMenuWindow {
                 placement.height,
             )
         {
-            return Ok(placement.dpi);
+            return Ok(placement.size);
         }
         if preserve_input {
             self.window.state().advance_interaction();
@@ -127,7 +108,7 @@ impl ContextMenuWindow {
             placement.width,
             placement.height,
         )?;
-        Ok(placement.dpi)
+        Ok(placement.size)
     }
 
     pub fn update_tray_tips<I: Iterator<Item = (PhysicalRect, String)>>(
@@ -189,13 +170,14 @@ struct PopupPlacement {
     width: i32,
     height: i32,
     dpi: u32,
+    size: NonZeroPhysicalSize,
 }
 
 impl PopupPlacement {
     fn resolve(
         anchor: SignedPoint,
         alignment: PopupAlignment,
-        size: NonZeroPhysicalSize,
+        layout: impl FnOnce(DpiScale, NonZeroPhysicalSize) -> NonZeroPhysicalSize,
     ) -> Result<Self> {
         // A right-aligned anchor is the exclusive end of the source rectangle.
         let monitor_x = if matches!(alignment, PopupAlignment::End) {
@@ -204,6 +186,13 @@ impl PopupPlacement {
             anchor.x
         };
         let display = nearest_display_to_point(monitor_x, anchor.y)?;
+        let dpi = display.dpi()?;
+        let area = NonZeroPhysicalSize::new(
+            u32::try_from(display.work_area.width()).unwrap_or_default(),
+            u32::try_from(display.work_area.height()).unwrap_or_default(),
+        )
+        .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+        let size = layout(dpi, area);
         let width = i32::try_from(size.width()).unwrap_or(i32::MAX);
         let height = i32::try_from(size.height()).unwrap_or(i32::MAX);
         let preferred_x = match alignment {
@@ -223,7 +212,8 @@ impl PopupPlacement {
             y,
             width,
             height,
-            dpi: display.dpi()?.dpi(),
+            dpi: dpi.dpi(),
+            size,
         })
     }
 }

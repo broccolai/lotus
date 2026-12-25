@@ -59,16 +59,11 @@ impl ContextMenuSurface {
             return Err(AppError::GraphicsUnavailable);
         }
 
-        let mut desired = scene.desired_size();
-        let dpi = if preserve_input {
-            self.window.refresh_at(anchor, alignment, desired)?
-        } else {
-            self.window.prepare_at(anchor, alignment, desired)?
-        };
-        if scene.set_dpi(dpi) {
-            desired = scene.desired_size();
-            let _dpi = self.window.prepare_at(anchor, alignment, desired)?;
-        }
+        let desired =
+            self.window
+                .prepare_at(anchor, alignment, preserve_input, |dpi, area| {
+                    scene.layout_for_display(dpi, area)
+                })?;
 
         if let Some(surface) = &mut self.surface {
             surface.value_mut().resize(desired)?;

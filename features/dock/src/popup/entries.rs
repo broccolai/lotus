@@ -7,6 +7,15 @@ use super::{
     power_entries, system_entries,
 };
 
+struct PickerPage {
+    size: NonZeroPhysicalSize,
+    visible: usize,
+    side: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+}
+
 pub(super) struct PopupHit {
     pub(super) index: usize,
     pub(super) close: bool,
@@ -33,9 +42,11 @@ impl<Asset: Clone> DockPopup<Asset> {
             PopupKind::Power => {
                 self.vertical_size(POWER_WIDTH_DIP, POWER_ROW_DIP, self.entry_count())
             }
-            PopupKind::Picker { style, entries, .. } => {
-                self.picker_size(*style, entries.len())
-            }
+            PopupKind::Picker {
+                style,
+                entries,
+                area,
+            } => self.picker_page(*style, entries.len(), *area).size,
         }
     }
 
@@ -75,9 +86,15 @@ impl<Asset: Clone> DockPopup<Asset> {
                     self.menu_row(index, action, &entry.label, entry.symbol)
                 })
                 .collect(),
-            PopupKind::Picker { style, entries, .. } => {
-                self.picker_entries(*style, entries)
-            }
+            PopupKind::Picker {
+                style,
+                entries,
+                area,
+            } => self.picker_entries(
+                *style,
+                entries,
+                &self.picker_page(*style, entries.len(), *area),
+            ),
         }
     }
 
@@ -121,22 +138,26 @@ impl<Asset: Clone> DockPopup<Asset> {
         &self,
         style: WindowPickerStyle,
         entries: &[PickerWindow<Asset>],
+        page: &PickerPage,
     ) -> Vec<PopupEntry<Asset>> {
-        let visible = match style {
-            WindowPickerStyle::Compact => MAX_COMPACT_ROWS,
-            WindowPickerStyle::Thumbnails => MAX_THUMBNAIL_CARDS,
-        };
+        let padding = self.scale.physical(PADDING_DIP);
         entries
             .iter()
             .skip(self.offset)
-            .take(visible)
+            .take(page.visible)
             .enumerate()
             .map(|(visual, entry)| {
                 let index = self.offset + visual;
+                let shift =
+                    u32::try_from(visual).expect("bounded picker slot") * page.stride;
                 let (bounds, preview, close) = match style {
                     WindowPickerStyle::Compact => {
-                        let bounds =
-                            self.vertical_row(visual, COMPACT_WIDTH_DIP, COMPACT_ROW_DIP);
+                        let bounds = physical_rect(
+                            page.side,
+                            padding + shift,
+                            page.width,
+                            page.height,
+                        );
                         let close_size = self.scale.physical(24);
                         let close = physical_rect(
                             bounds
@@ -151,23 +172,15 @@ impl<Asset: Clone> DockPopup<Asset> {
                         (bounds, None, Some(close))
                     }
                     WindowPickerStyle::Thumbnails => {
-                        let padding = self.scale.physical(PADDING_DIP);
-                        let gap = self.scale.physical(GAP_DIP);
-                        let width = self.scale.physical(THUMBNAIL_CARD_WIDTH_DIP);
-                        let height = self.scale.physical(THUMBNAIL_CARD_HEIGHT_DIP);
-                        let left = padding.saturating_add(
-                            u32::try_from(visual)
-                                .unwrap_or(u32::MAX)
-                                .saturating_mul(width.saturating_add(gap)),
-                        );
-                        let bounds = physical_rect(left, padding, width, height);
+                        let left = page.side + shift;
+                        let bounds = physical_rect(left, padding, page.width, page.height);
                         let header = self.scale.physical(THUMBNAIL_HEADER_DIP);
                         let inset = self.scale.physical(4);
                         let preview = physical_rect(
                             left.saturating_add(inset),
                             padding.saturating_add(header),
-                            width.saturating_sub(inset * 2),
-                            height.saturating_sub(header + inset),
+                            page.width.saturating_sub(inset * 2),
+                            page.height.saturating_sub(header + inset),
                         );
                         let close_size = self.scale.physical(24);
                         let close = physical_rect(
@@ -195,26 +208,66 @@ impl<Asset: Clone> DockPopup<Asset> {
             .collect()
     }
 
-    fn picker_size(&self, style: WindowPickerStyle, count: usize) -> NonZeroPhysicalSize {
-        let visible = match style {
-            WindowPickerStyle::Compact => count.clamp(1, MAX_COMPACT_ROWS),
-            WindowPickerStyle::Thumbnails => count.clamp(1, MAX_THUMBNAIL_CARDS),
-        };
-        let visible = u32::try_from(visible).unwrap_or(u32::MAX);
-        let (width, height) = match style {
+    fn picker_page(
+        &self,
+        style: WindowPickerStyle,
+        count: usize,
+        area: Option<NonZeroPhysicalSize>,
+    ) -> PickerPage {
+        let max_width = area.map_or(u32::MAX, NonZeroPhysicalSize::width);
+        let max_height = area.map_or(u32::MAX, NonZeroPhysicalSize::height);
+        let padding = self.scale.physical(PADDING_DIP);
+        let gap = self.scale.physical(GAP_DIP);
+        let (limit, width, height) = match style {
             WindowPickerStyle::Compact => (
-                COMPACT_WIDTH_DIP,
-                PADDING_DIP * 2 + visible * COMPACT_ROW_DIP + (visible - 1) * GAP_DIP,
+                MAX_COMPACT_ROWS,
+                self.scale
+                    .physical(COMPACT_WIDTH_DIP)
+                    .saturating_sub(2 * padding),
+                self.scale.physical(COMPACT_ROW_DIP),
             ),
             WindowPickerStyle::Thumbnails => (
-                PADDING_DIP * 2
-                    + visible * THUMBNAIL_CARD_WIDTH_DIP
-                    + (visible - 1) * GAP_DIP,
-                PADDING_DIP * 2 + THUMBNAIL_CARD_HEIGHT_DIP,
+                MAX_THUMBNAIL_CARDS,
+                self.scale.physical(THUMBNAIL_CARD_WIDTH_DIP),
+                self.scale.physical(THUMBNAIL_CARD_HEIGHT_DIP),
             ),
         };
-        NonZeroPhysicalSize::new(self.scale.physical(width), self.scale.physical(height))
-            .expect("picker popup dimensions are nonzero")
+        // Reserve both arrow lanes on every scrolling page. DWM draws above
+        // the surface, so an arrow over a preview would be clickable but hidden.
+        for visible in (1..=count.clamp(1, limit)).rev() {
+            let side = if visible < count {
+                self.scale.physical(super::NAVIGATION_SIDE_DIP)
+            } else {
+                padding
+            };
+            let width = width.min(max_width.saturating_sub(2 * side));
+            let height = height.min(max_height.saturating_sub(2 * padding));
+            let (columns, rows, stride) = match style {
+                WindowPickerStyle::Compact => (1, visible, height + gap),
+                WindowPickerStyle::Thumbnails => (visible, 1, width + gap),
+            };
+            let span = |slots, edge| {
+                let slots = u32::try_from(slots).expect("bounded picker slots");
+                slots * edge + (slots - 1) * gap
+            };
+            let w = 2 * side + span(columns, width);
+            let h = 2 * padding + span(rows, height);
+            if w <= max_width && h <= max_height || visible == 1 {
+                return PickerPage {
+                    size: NonZeroPhysicalSize::new(
+                        w.clamp(1, max_width),
+                        h.clamp(1, max_height),
+                    )
+                    .expect("positive work area"),
+                    visible,
+                    side,
+                    width,
+                    height,
+                    stride,
+                };
+            }
+        }
+        unreachable!("at least one picker slot")
     }
 
     fn vertical_row(
@@ -283,14 +336,16 @@ impl<Asset: Clone> DockPopup<Asset> {
         if let PopupKind::Tray(items) = &self.kind {
             return Some((super::tray::CAPACITY, items.len()));
         }
-        let PopupKind::Picker { style, entries, .. } = &self.kind else {
+        let PopupKind::Picker {
+            style,
+            entries,
+            area,
+        } = &self.kind
+        else {
             return None;
         };
         Some((
-            match style {
-                WindowPickerStyle::Compact => MAX_COMPACT_ROWS,
-                WindowPickerStyle::Thumbnails => MAX_THUMBNAIL_CARDS,
-            },
+            self.picker_page(*style, entries.len(), *area).visible,
             entries.len(),
         ))
     }
