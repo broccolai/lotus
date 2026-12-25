@@ -26,6 +26,7 @@ pub use events::{
 };
 pub use lotus_dock::appbar::AppBarLayout;
 pub use procedure::InteractionEvents;
+pub(crate) use procedure::update_search_ime;
 pub use search::{SearchPlacement, SearchWindow};
 pub use status::{DockReplicaWindow, StatusWindow};
 pub use switcher::{SwitcherPlacement, SwitcherWindow};

@@ -58,6 +58,7 @@ pub(super) struct PresentationRenderer {
     target: Option<ID2D1Bitmap1>,
     write_factory: IDWriteFactory,
     edit_scroll: f32,
+    pub(super) edit_geometry: Option<(D2D_RECT_F, D2D_RECT_F)>,
     modern_symbol_font: bool,
     interface_font: InterfaceFont,
     system_interface_font: Option<Vec<u16>>,
@@ -101,6 +102,7 @@ impl PresentationRenderer {
             target: None,
             write_factory,
             edit_scroll: 0.0,
+            edit_geometry: None,
             modern_symbol_font,
             interface_font: InterfaceFont::default(),
             system_interface_font: None,
@@ -150,6 +152,7 @@ impl PresentationRenderer {
         presentation: &Presentation<EmbeddedIcon>,
     ) -> Result<PresentationDrawResult, PresentationRendererError> {
         debug_assert!(self.target.is_some());
+        self.edit_geometry = None;
         self.set_interface_font(&presentation.interface_font);
         let clear = d2d(presentation.clear);
         unsafe {
@@ -325,6 +328,7 @@ impl PresentationRenderer {
             bounds.bottom - field.caret_inset,
         ));
         let clip = rect(bounds);
+        self.edit_geometry = Some((caret, clip));
         // Clip the shifted layout to the stationary field, including selection and caret.
         unsafe {
             self.context

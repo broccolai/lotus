@@ -30,7 +30,11 @@ pub(super) fn dispatch(
             Some(dispatch_search_activation(hwnd, wparam, lparam))
         }
         OUTSIDE_CLICK_MESSAGE if is_search_window(hwnd) || is_context_menu_window(hwnd) => {
-            if OutsideClickObserver::is_current_message(hwnd, wparam.0) {
+            // The IME's candidate popup has its own root HWND. During composition
+            // rely on deactivation for dismissal so choosing a candidate can commit.
+            if OutsideClickObserver::is_current_message(hwnd, wparam.0)
+                && !super::ime::active(hwnd)
+            {
                 request_dismiss(hwnd, DismissReason::OutsideClick);
             }
             Some(LRESULT(0))
@@ -38,7 +42,7 @@ pub(super) fn dispatch(
         WM_ACTIVATE if is_context_menu_window(hwnd) => {
             Some(dispatch_context_menu_activation(hwnd, wparam, lparam))
         }
-        WM_KEYDOWN if is_search_window(hwnd) => {
+        WM_KEYDOWN if is_search_window(hwnd) && !super::ime::active(hwnd) => {
             Some(dispatch_search_key(hwnd, message, wparam, lparam))
         }
         WM_KEYDOWN | WM_KEYUP if is_context_menu_window(hwnd) => {
@@ -48,7 +52,7 @@ pub(super) fn dispatch(
             push_text_unit(hwnd, wparam);
             Some(LRESULT(0))
         }
-        _ => None,
+        _ => super::ime::dispatch(hwnd, message, wparam, lparam),
     }
 }
 

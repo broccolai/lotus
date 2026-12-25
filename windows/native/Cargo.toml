@@ -29,7 +29,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tiny-skia.workspace = true
-windows = { workspace = true, features = ["ApplicationModel", "System", "Graphics_Capture", "Management_Policies", "Win32_System_Kernel", "Win32_Security_Cryptography_Catalog", "Win32_Security_WinTrust", "Win32_Media_Audio_Endpoints", "Win32_System_WinRT_Graphics_Capture"] }
+windows = { workspace = true, features = ["ApplicationModel", "System", "Graphics_Capture", "Management_Policies", "Win32_System_Kernel", "Win32_Security_Cryptography_Catalog", "Win32_Security_WinTrust", "Win32_Media_Audio_Endpoints", "Win32_System_WinRT_Graphics_Capture", "Win32_UI_Input_Ime"] }
 windows-core.workspace = true
 windows-numerics.workspace = true
 windows-registry.workspace = true

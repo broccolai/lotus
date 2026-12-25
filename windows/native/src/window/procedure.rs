@@ -1,4 +1,5 @@
 mod event_queue;
+mod ime;
 mod keyboard_text;
 mod lifecycle;
 mod pointer_capture;
@@ -11,6 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use event_queue::{EventQueue, QueuedEvent};
+pub(crate) use ime::update_search_ime;
 pub use lifecycle::{apply_auto_hide_region, apply_rounded_region};
 use lotus_core::input::Utf16TextInput;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -66,6 +68,7 @@ pub struct WindowState {
     pub(super) animation_active: Cell<bool>,
     pub(super) mascot_animation_deadline: Cell<Option<std::time::Instant>>,
     pub(super) text_input: RefCell<Utf16TextInput>,
+    ime: ime::SearchIme,
     pub(super) pointer_cursor: Cell<PointerCursor>,
 }
 
@@ -109,6 +112,7 @@ impl WindowState {
             animation_active: Cell::new(false),
             mascot_animation_deadline: Cell::new(None),
             text_input: RefCell::default(),
+            ime: ime::SearchIme::default(),
             pointer_cursor: Cell::new(PointerCursor::Arrow),
         }
     }

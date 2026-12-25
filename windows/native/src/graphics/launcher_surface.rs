@@ -1,6 +1,7 @@
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::presentation::Presentation;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{
     IDCompositionEffectGroup, IDCompositionScaleTransform,
 };
@@ -63,8 +64,36 @@ impl LauncherCompositionSurface {
             self.effect.SetOpacity2(opacity)?;
             self.core.composition_device().Commit()?;
         }
-        self.core
-            .render(&mut self.renderer, presentation, needs_animation)
+        let frame = self
+            .core
+            .render(&mut self.renderer, presentation, needs_animation)?;
+        if matches!(frame, FrameResult::Presented { .. }) {
+            // DirectWrite already uses physical pixels. Apply only the visual's
+            // opening transform, using the same pivot as DirectComposition.
+            let client = |rect| client_rect(rect, center_x, center_y, scale);
+            crate::window::update_search_ime(
+                self.core.hwnd(),
+                self.renderer
+                    .edit_geometry
+                    .map(|(caret, field)| (client(caret), client(field))),
+            );
+        }
+        Ok(frame)
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "round client pixels for IMM"
+)]
+fn client_rect(rect: D2D_RECT_F, center_x: f32, center_y: f32, scale: f32) -> RECT {
+    let pixel =
+        |value: f32, center: f32| (center + (value - center) * scale).round() as i32;
+    RECT {
+        left: pixel(rect.left, center_x),
+        top: pixel(rect.top, center_y),
+        right: pixel(rect.right, center_x),
+        bottom: pixel(rect.bottom, center_y),
     }
 }
 
