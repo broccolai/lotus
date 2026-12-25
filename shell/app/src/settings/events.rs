@@ -1,9 +1,11 @@
+use lotus_core::dock::DockItem;
 use lotus_settings_protocol::{Reply, Request, SetupOutcome};
 use lotus_windows::applications::window_tracker::WindowTracker;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::system::dialog::show_error;
 
 use super::commit::apply_persisted_settings;
+use super::pickers::{Response, Target};
 use super::setup::submit_setup;
 use super::support::{complete_reset_lotus, support};
 use crate::ShellRuntime;
@@ -40,20 +42,36 @@ pub(crate) fn drain_settings_event(context: &mut SettingsEventContext<'_>) -> Op
             persistence,
             shell.session.profile,
         ),
-        (false, Request::ChooseMascot) => Some(Reply::MascotPicked(
-            window.pick_mascot(persistence.directory()),
-        )),
-        (false, Request::Apps(request)) => {
-            let catalog = shell.applications.snapshot();
-            let (page, icons) = window.app_request(
-                request,
-                &shell.applied,
-                &catalog,
-                context.dock_model.items(),
-                persistence.directory(),
-            );
-            shell.settings.icon_hydrator.request_settings(icons);
-            Some(Reply::Apps(page))
+        (false, request @ (Request::ChooseMascot | Request::Apps(_))) => {
+            let items = context.dock_model.items();
+            let target = if let Request::Apps(request) = request {
+                window
+                    .images()?
+                    .apps_for_request()
+                    .request(
+                        request,
+                        &shell.applied,
+                        &shell.applications.snapshot(),
+                        items,
+                    )
+                    .map(|key| key.map(Target::Icon))
+            } else {
+                Ok(Some(Target::Mascot))
+            };
+            let response = match target {
+                Ok(Some(target)) => {
+                    let owner = window.foreground_owner();
+                    window.images()?.pick(
+                        generation,
+                        target,
+                        owner,
+                        persistence.directory(),
+                    )
+                }
+                Ok(None) => Some(Response::Apps(None)),
+                Err(issue) => Some(Response::Apps(Some(issue))),
+            };
+            response.and_then(|response| image_reply(shell, items, generation, response))
         }
         (false, Request::Update(action)) => {
             shell.settings.updates.handle_action(
@@ -75,12 +93,47 @@ pub(crate) fn drain_settings_event(context: &mut SettingsEventContext<'_>) -> Op
     Some(())
 }
 
+fn image_reply(
+    shell: &mut ShellRuntime,
+    items: &[DockItem],
+    generation: u64,
+    response: Response,
+) -> Option<Reply> {
+    Some(match response {
+        Response::Mascot(result) => Reply::MascotPicked(result),
+        Response::Apps(issue) => {
+            let apps = &mut shell.settings.window.images()?.apps;
+            let icons =
+                apps.request_thumbnails(generation, &shell.applications.snapshot(), items);
+            shell.settings.icon_hydrator.request_settings(icons);
+            Reply::Apps(apps.page(issue))
+        }
+    })
+}
+
+fn drain_image_import(context: &mut SettingsEventContext<'_>) {
+    let shell = &mut *context.shell;
+    let window = &mut shell.settings.window;
+    if window.disconnected() {
+        return;
+    }
+    if let Some((generation, _)) = window.update_target()
+        && let Some(response) = window.images().and_then(|images| images.drain(generation))
+        && let Some(reply) =
+            image_reply(shell, context.dock_model.items(), generation, response)
+        && let Some((_, replies)) = shell.settings.window.update_target()
+    {
+        let _ = replies.try_send(reply);
+    }
+}
+
 pub(crate) fn apply_persistence_completion(context: &mut SettingsEventContext<'_>) -> bool {
     // Budgeted event draining may leave edits queued after the disk write ends.
     // Apply them before deciding whether a restart can safely discard the draft.
     if context.shell.has_pending_settings_events() {
         return false;
     }
+    drain_image_import(context);
     let Some(completion) = context.shell.persistence.drain_completion() else {
         if !context.shell.persistence.has_pending_operation() {
             context

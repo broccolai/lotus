@@ -1,6 +1,5 @@
 mod thumbnails;
 
-use std::path::Path;
 use std::sync::mpsc::TrySendError;
 
 use lotus_core::application::ApplicationCatalogSnapshot;
@@ -12,17 +11,14 @@ use lotus_settings_protocol::{
     APP_QUERY_LIMIT, APP_THUMBNAIL_SIDE, AppIssue, AppPage, AppRequest, AppRow,
     AppThumbnails, Reply,
 };
-use lotus_windows::applications::activation::foreground_owner;
 use lotus_windows::assets::icon_hydrator::{
     HydratedSettingsIcon, SettingsIconRequest, SettingsIconTarget,
 };
-use lotus_windows::diagnostics::record_message;
 
 use self::thumbnails::ThumbnailBatch;
 use super::applications::{
     SettingsApplicationRecord, application_icon_source, application_records,
 };
-use super::pickers::pick_application_icon;
 use super::window::SettingsReplies;
 
 const PAGE_SIZE: usize = 8;
@@ -48,9 +44,7 @@ impl AppDraft {
         settings: &DockSettings,
         catalog: &ApplicationCatalogSnapshot,
         items: &[DockItem],
-        directory: &Path,
-        child: u32,
-    ) -> Option<AppIssue> {
+    ) -> Result<Option<u64>, AppIssue> {
         let current = &settings.application_icon_overrides;
         if &self.baseline != current {
             self.draft = self.merged(current);
@@ -59,16 +53,16 @@ impl AppDraft {
         match request {
             AppRequest::List { query, page } => {
                 self.list(application_records(catalog, items, settings), &query, page);
-                None
             }
-            AppRequest::ChooseIcon(key) => self.choose(key, child, directory).err(),
-            AppRequest::RestoreIcon(key) => self.restore(key).err(),
-            AppRequest::Focus(key) => self.focus(key).err(),
-            AppRequest::Revert => {
-                self.saved(current);
-                None
+            AppRequest::ChooseIcon(key) => {
+                self.record(key)?;
+                return Ok(Some(key));
             }
+            AppRequest::RestoreIcon(key) => self.restore(key)?,
+            AppRequest::Focus(key) => self.focus(key)?,
+            AppRequest::Revert => self.saved(current),
         }
+        Ok(None)
     }
 
     pub(super) fn page(&self, issue: Option<AppIssue>) -> AppPage {
@@ -202,16 +196,21 @@ impl AppDraft {
         }
     }
 
-    fn choose(&mut self, key: u64, child: u32, directory: &Path) -> Result<(), AppIssue> {
+    pub(super) fn import_icon(
+        &mut self,
+        key: u64,
+        image_path: String,
+    ) -> Result<(), AppIssue> {
+        // List and focus changes allocate fresh keys, even for the same position.
         let record = self.record(key)?;
-        let owner = foreground_owner(child).ok_or(AppIssue::PickerUnavailable)?;
-        let picked = pick_application_icon(record, owner, directory).map_err(|error| {
-            record_message("settings.app_icon", &error);
-            AppIssue::ImportFailed
-        })?;
-        if let Some(override_) = picked {
-            ApplicationIconOverride::upsert(&mut self.draft, override_);
-        }
+        let icon = ApplicationIconOverride {
+            id: record.id.clone(),
+            image_path,
+            app_user_model_id: record.app_user_model_id.clone(),
+            match_executables: record.match_executables.clone(),
+            ..Default::default()
+        };
+        ApplicationIconOverride::upsert(&mut self.draft, icon);
         Ok(())
     }
 
