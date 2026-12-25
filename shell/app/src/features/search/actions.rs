@@ -109,6 +109,20 @@ impl ShellRuntime {
             }
             return Ok(drained + 1);
         }
+        if drained < limit
+            && !self.launcher.surface.has_pending_events()
+            && let Some(files) = self.launcher.files.take_ready()
+        {
+            if self.launcher.is_visible() && !files.is_empty() {
+                self.launcher.controller.append_files(files);
+                if let Err(error) = self.launcher.refresh_results(dock, graphics)
+                    && !error.defer_for_graphics_recovery(graphics)
+                {
+                    return Err(error);
+                }
+            }
+            return Ok(drained + 1);
+        }
         Ok(drained)
     }
 
@@ -164,6 +178,7 @@ impl ShellRuntime {
                     );
                 }
             }
+            SearchSubmission::File(path) => self.launcher.files.open(path),
             SearchSubmission::Application(entry) => {
                 crate::applications::launch::launch_search(entry);
             }

@@ -1,19 +1,28 @@
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use lotus_core::application::ApplicationEntry;
 use lotus_core::input::{CursorMove, QueryEdit, SelectionMove};
 
 use crate::catalog::{SearchCatalog, application_identity};
+use crate::controller::SearchSubmission;
 use crate::usage::SearchUsage;
 
 mod results;
 pub(crate) use results::ResultList;
 
 #[derive(Clone, Debug)]
+enum Row {
+    Application(usize),
+    File(usize),
+}
+
+#[derive(Clone, Debug)]
 pub struct LauncherModel {
     catalog: SearchCatalog,
     query: String,
-    results: ResultList<usize>,
+    results: ResultList<Row>,
+    files: Vec<PathBuf>,
     cursor: usize,
     selection_anchor: Option<usize>,
     usage: SearchUsage,
@@ -25,6 +34,7 @@ impl LauncherModel {
             catalog: SearchCatalog::default(),
             query: String::new(),
             results: ResultList::new(result_limit),
+            files: Vec::new(),
             cursor: 0,
             selection_anchor: None,
             usage: SearchUsage::default(),
@@ -52,24 +62,29 @@ impl LauncherModel {
     }
 
     pub fn replace_catalog(&mut self, catalog: SearchCatalog) {
-        let selected = self
-            .results
-            .current()
-            .map(|&ordinal| application_identity(self.catalog.entry(ordinal)));
-        self.catalog = catalog;
+        let previous = std::mem::replace(&mut self.catalog, catalog);
         self.catalog.update_usage(&self.usage);
         let ranked = self.catalog.ranked_indices(&self.query);
-        // If a target vanished, wait for explicit navigation. A queued
-        // Enter must not submit a different launch at the same position.
-        let position = selected.map_or_else(
-            || (self.results.total() == 0).then_some(0),
-            |identity| {
+        // File indices belong to the current query and survive app discovery.
+        // A vanished target must never transfer Enter to another row.
+        let position = match self.results.current() {
+            Some(Row::File(index)) => Some(ranked.len() + index),
+            Some(Row::Application(index)) => {
+                let identity = application_identity(previous.entry(*index));
                 ranked.iter().position(|&ordinal| {
                     application_identity(self.catalog.entry(ordinal)) == identity
                 })
-            },
+            }
+            None => (self.results.total() == 0).then_some(0),
+        };
+        self.results.replace_at(
+            ranked
+                .into_iter()
+                .map(Row::Application)
+                .chain((0..self.files.len()).map(Row::File))
+                .collect(),
+            position,
         );
-        self.results.replace_at(ranked, position);
     }
 
     pub fn set_result_limit(&mut self, result_limit: usize) -> bool {
@@ -95,11 +110,25 @@ impl LauncherModel {
         })
     }
 
-    pub fn results(&self) -> impl ExactSizeIterator<Item = &ApplicationEntry> + Clone {
+    pub fn results(&self) -> impl Iterator<Item = &ApplicationEntry> + Clone {
+        self.results.visible().iter().filter_map(|row| match row {
+            Row::Application(index) => Some(self.catalog.entry(*index)),
+            Row::File(_) => None,
+        })
+    }
+
+    pub fn append_files(&mut self, paths: Vec<PathBuf>) {
+        let start = self.files.len();
+        self.files.extend(paths);
         self.results
-            .visible()
-            .iter()
-            .map(|&ordinal| self.catalog.entry(ordinal))
+            .append((start..self.files.len()).map(Row::File));
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.results.visible().iter().filter_map(|row| match row {
+            Row::File(index) => Some(self.files[*index].as_path()),
+            Row::Application(_) => None,
+        })
     }
 
     pub fn selected_index(&self) -> Option<usize> {
@@ -114,10 +143,13 @@ impl LauncherModel {
         self.results.total()
     }
 
-    pub fn selected_entry(&self) -> Option<&ApplicationEntry> {
-        self.results
-            .selected()
-            .map(|&ordinal| self.catalog.entry(ordinal))
+    pub fn submission(&self) -> Option<SearchSubmission> {
+        Some(match self.results.selected()? {
+            Row::Application(index) => {
+                SearchSubmission::Application(self.catalog.entry(*index).clone())
+            }
+            Row::File(index) => SearchSubmission::File(self.files[*index].clone()),
+        })
     }
 
     pub fn record_launch(&mut self, entry: &ApplicationEntry) -> bool {
@@ -167,8 +199,14 @@ impl LauncherModel {
     }
 
     fn refresh_results(&mut self) {
-        self.results
-            .replace(self.catalog.ranked_indices(&self.query));
+        self.files.clear();
+        self.results.replace(
+            self.catalog
+                .ranked_indices(&self.query)
+                .into_iter()
+                .map(Row::Application)
+                .collect(),
+        );
     }
 
     fn delete_backward(&mut self) -> bool {

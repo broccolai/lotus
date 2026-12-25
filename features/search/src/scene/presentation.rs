@@ -88,7 +88,7 @@ impl<Asset: Clone> LauncherScene<Asset> {
         let style = self.text_style(18.0, FontWeight::Normal, HorizontalAlignment::Leading);
         if self.mode() == SearchMode::Applications && self.query().is_empty() {
             presentation.push(PresentationPrimitive::Text {
-                value: "Search apps or type > for actions".to_owned(),
+                value: "Search apps and files or type > for actions".to_owned(),
                 bounds,
                 style,
                 color: self.theme().text_muted,
@@ -185,6 +185,7 @@ impl<Asset: Clone> LauncherScene<Asset> {
                 ));
                 presentation.push(PresentationPrimitive::Text {
                     value: match entry.kind {
+                        LauncherResultKind::File => "FILE",
                         LauncherResultKind::Command => "RUN",
                         LauncherResultKind::Calculator => "COPY",
                         LauncherResultKind::Application => "",
@@ -205,7 +206,7 @@ impl<Asset: Clone> LauncherScene<Asset> {
                 value: if self.is_command_mode() {
                     "No matching actions"
                 } else {
-                    "No applications found"
+                    "No results found"
                 }
                 .to_owned(),
                 bounds: rect(empty),

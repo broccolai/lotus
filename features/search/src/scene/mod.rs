@@ -16,6 +16,7 @@ const COMPLETE_PROGRESS: u16 = 1_000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LauncherResultKind {
     Application,
+    File,
     Command,
     Calculator,
 }

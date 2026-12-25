@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use lotus_core::application::ApplicationEntry;
@@ -48,6 +49,7 @@ enum ActiveResults {
 
 pub enum SearchSubmission {
     Application(ApplicationEntry),
+    File(PathBuf),
     Command(CommandId),
     Calculation(String),
 }
@@ -156,13 +158,29 @@ impl SearchController {
         }
     }
 
-    pub fn results(&self) -> impl ExactSizeIterator<Item = &ApplicationEntry> + Clone {
+    pub fn results(&self) -> impl Iterator<Item = &ApplicationEntry> + Clone {
         let count = if self.mode() == SearchMode::Applications {
             self.model.result_limit()
         } else {
             0
         };
         self.model.results().take(count)
+    }
+
+    pub fn file_query(&self) -> Option<&str> {
+        let query = self.query().trim();
+        (self.mode() == SearchMode::Applications
+            && (3..=128).contains(&query.chars().take(129).count())
+            && !query.chars().any(char::is_control))
+        .then_some(query)
+    }
+
+    pub fn append_files(&mut self, files: Vec<PathBuf>) {
+        self.model.append_files(files);
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.model.files()
     }
 
     pub fn commands(&self) -> &[CommandEntry] {
@@ -207,11 +225,7 @@ impl SearchController {
 
     pub fn submission(&self) -> Option<SearchSubmission> {
         match &self.active {
-            ActiveResults::Applications => self
-                .model
-                .selected_entry()
-                .cloned()
-                .map(SearchSubmission::Application),
+            ActiveResults::Applications => self.model.submission(),
             ActiveResults::Commands(commands) => commands
                 .selected()
                 .map(|command| SearchSubmission::Command(command.id)),
@@ -288,6 +302,57 @@ impl SearchPresentation {
                 .unwrap_or(COMPLETE_PROGRESS);
         if self.progress == COMPLETE_PROGRESS {
             self.started = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_files_never_take_enter_and_follow_selection_across_refresh() {
+        let mut search =
+            SearchController::new(1, SearchUsage::default(), CommandSet::Desktop);
+        let revision = |generation| CatalogRevision {
+            generation,
+            projection: 0,
+        };
+        let catalog =
+            || SearchCatalog::new([ApplicationEntry::new("Notes", "notes.exe", None)]);
+        search.begin(revision(1), catalog);
+        search.insert_text("note");
+        let file = PathBuf::from("notes.txt");
+        search.append_files(vec![file.clone()]);
+        assert!(matches!(
+            search.submission(),
+            Some(SearchSubmission::Application(_))
+        ));
+        search.refresh_catalog(revision(2), SearchCatalog::default);
+        assert!(search.submission().is_none());
+        search.move_selection(SelectionMove::Next);
+        search.set_result_limit(0);
+        search.refresh_catalog(revision(3), catalog);
+        assert!(search.submission().is_none());
+        search.set_result_limit(1);
+        assert_eq!(search.visible_start(), 1);
+        assert!(
+            matches!(search.submission(), Some(SearchSubmission::File(path)) if path == file)
+        );
+        search.insert_text("book");
+        assert_eq!(search.total_results(), 0);
+        search.append_files(vec!["notebook.pdf".into()]);
+        assert!(search.submission().is_none());
+        search.move_selection(SelectionMove::Next);
+        assert!(matches!(
+            search.submission(),
+            Some(SearchSubmission::File(_))
+        ));
+        for query in [">settings", "=2+2", "ab"] {
+            search.begin(revision(3), catalog);
+            search.insert_text(query);
+            assert_eq!(search.file_query(), None);
+            assert_eq!(search.files().count(), 0);
         }
     }
 }

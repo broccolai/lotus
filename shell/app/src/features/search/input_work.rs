@@ -1,9 +1,11 @@
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use lotus_core::application::ApplicationEntry;
 use lotus_search::controller::SearchController;
+use lotus_windows::applications::file_search;
 use lotus_windows::applications::launch::application_file_location;
 use lotus_windows::system::clipboard::read_text;
 use lotus_windows::window::interaction::UiThreadWake;
@@ -93,7 +95,19 @@ impl InputWork {
             started: Instant::now(),
             result: OnceLock::new(),
         });
-        self.current = Worker::submit(worker, Arc::downgrade(&request)).then_some(request);
+        let pending = Arc::downgrade(&request);
+        self.current = Worker::submit(worker, move || {
+            let Some(request) = pending.upgrade() else {
+                return false;
+            };
+            let value = if request.expired() {
+                None
+            } else {
+                request.resolve()
+            };
+            request.result.set(value).is_ok() && pending.strong_count() > 1
+        })
+        .then_some(request);
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -108,16 +122,73 @@ impl InputWork {
     }
 }
 
+#[derive(Default)]
+pub(super) struct FileWork {
+    current: Option<Arc<OnceLock<Vec<PathBuf>>>>,
+    lookup: Arc<Mutex<Worker>>,
+    open: Arc<Mutex<Worker>>,
+}
+
+impl FileWork {
+    pub(super) fn cancel(&mut self) {
+        self.current = None;
+    }
+
+    pub(super) fn search(&mut self, controller: &SearchController) {
+        self.cancel();
+        let Some(query) = controller.file_query() else {
+            return;
+        };
+        let query = query.to_owned();
+        let result = Arc::new(OnceLock::new());
+        let pending = Arc::downgrade(&result);
+        let started = Instant::now();
+        if Worker::submit(&self.lookup, move || {
+            thread::sleep(Duration::from_millis(140).saturating_sub(started.elapsed()));
+            if pending.strong_count() == 0 {
+                return false;
+            }
+            let files = file_search::find(&query, || pending.strong_count() != 0);
+            pending
+                .upgrade()
+                .is_some_and(|slot| slot.set(files).is_ok())
+        }) {
+            self.current = Some(result);
+        }
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|slot| slot.get().is_some())
+    }
+
+    pub(super) fn take_ready(&mut self) -> Option<Vec<PathBuf>> {
+        let slot = self.current.take_if(|slot| slot.get().is_some())?;
+        slot.get().cloned()
+    }
+
+    pub(super) fn open(&self, path: PathBuf) {
+        Worker::submit(&self.open, move || {
+            file_search::open(&path);
+            false
+        });
+    }
+}
+
 // Native calls cannot be interrupted. Keep one running call and only the
 // newest waiting request per source. Never hold this lock across native I/O.
 #[derive(Default)]
 struct Worker {
     running: bool,
-    next: Option<Weak<Request>>,
+    next: Option<Box<dyn FnOnce() -> bool + Send>>,
 }
 
 impl Worker {
-    fn submit(worker: &Arc<Mutex<Self>>, request: Weak<Request>) -> bool {
+    fn submit(
+        worker: &Arc<Mutex<Self>>,
+        request: impl FnOnce() -> bool + Send + 'static,
+    ) -> bool {
         let Ok(mut state) = worker.lock() else {
             return false;
         };
@@ -133,7 +204,7 @@ impl Worker {
             }
             state.running = true;
         }
-        state.next = Some(request);
+        state.next = Some(Box::new(request));
         true
     }
 
@@ -149,16 +220,8 @@ impl Worker {
                 };
                 next
             };
-            if let Some(request) = next.upgrade() {
-                let value = if request.expired() {
-                    None
-                } else {
-                    request.resolve()
-                };
-                if Arc::strong_count(&request) > 1 {
-                    let _ = request.result.set(value);
-                    let _ = wake.wake();
-                }
+            if next() {
+                let _ = wake.wake();
             }
         }
     }

@@ -37,6 +37,7 @@ pub(crate) struct LauncherRuntime {
     surface: LauncherSurface,
     controller: SearchController,
     input_work: input_work::InputWork,
+    files: input_work::FileWork,
     usage_store: UsageHistory,
     assets: LauncherAssets,
     scene: Option<LauncherScene>,
@@ -65,6 +66,7 @@ impl LauncherRuntime {
         Self {
             surface: LauncherSurface::new(window),
             input_work: input_work::InputWork::default(),
+            files: input_work::FileWork::default(),
             controller: SearchController::new(
                 usize::try_from(settings.search_result_limit).unwrap_or(8),
                 usage,
@@ -99,6 +101,7 @@ impl LauncherRuntime {
         }
 
         self.input_work.cancel();
+        self.files.cancel();
         self.controller
             .begin(catalog.revision(), || catalog.compose());
         self.presentation.begin();
@@ -123,6 +126,7 @@ impl LauncherRuntime {
         }
 
         self.input_work.cancel();
+        self.files.cancel();
         self.controller
             .begin(catalog.revision(), || catalog.compose());
         self.rebuild_scene(dpi)?;
@@ -176,6 +180,7 @@ impl LauncherRuntime {
 
     pub(crate) fn hide(&mut self) {
         self.input_work.cancel();
+        self.files.cancel();
         if let Some(scene) = &mut self.scene {
             scene.press_result(None);
         }
@@ -258,6 +263,19 @@ impl LauncherRuntime {
         self.controller
             .results()
             .map(|entry| LauncherResult::new(&entry.name))
+            .chain(self.controller.files().map(|path| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let parent = path
+                    .parent()
+                    .and_then(std::path::Path::file_name)
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                LauncherResult {
+                    title: format!("{name}  ·  {parent}"),
+                    icon: Some(DockIcon::Embedded(EmbeddedIcon::FluentOpen)),
+                    kind: lotus_search::scene::LauncherResultKind::File,
+                }
+            }))
             .collect()
     }
 
@@ -353,7 +371,7 @@ impl LauncherRuntime {
     }
 
     pub(crate) fn has_pending_events(&self) -> bool {
-        self.surface.has_pending_events() || self.input_work.ready()
+        self.surface.has_pending_events() || self.input_work.ready() || self.files.ready()
     }
 
     pub(crate) fn apply_settings(

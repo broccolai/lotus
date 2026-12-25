@@ -24,7 +24,7 @@ impl LauncherRuntime {
         let repaint = match event {
             SearchEvent::TextInput(character) => {
                 self.controller.push_character(character);
-                self.refresh_results(dock, graphics)?;
+                self.refresh_query(dock, graphics)?;
                 false
             }
             SearchEvent::Edit(edit) => self.edit_query(edit, dock, graphics)?,
@@ -99,6 +99,15 @@ impl LauncherRuntime {
         Ok(LauncherEventOutcome::None)
     }
 
+    fn refresh_query(
+        &mut self,
+        dock: &DockWindow,
+        graphics: &mut DeviceState,
+    ) -> Result<(), AppError> {
+        self.files.search(&self.controller);
+        self.refresh_results(dock, graphics)
+    }
+
     fn edit_query(
         &mut self,
         edit: QueryEdit,
@@ -114,7 +123,7 @@ impl LauncherRuntime {
             scene.set_query_cursor(self.controller.query_cursor());
             return Ok(true);
         }
-        self.refresh_results(dock, graphics)?;
+        self.refresh_query(dock, graphics)?;
         Ok(false)
     }
 
@@ -185,7 +194,7 @@ impl LauncherRuntime {
             return Ok(());
         }
 
-        self.refresh_results(dock, graphics)
+        self.refresh_query(dock, graphics)
     }
 
     fn submit(&mut self) -> LauncherEventOutcome {

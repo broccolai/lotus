@@ -30,6 +30,11 @@ impl<T> ResultList<T> {
         self.reveal_selection();
     }
 
+    pub(super) fn append(&mut self, items: impl IntoIterator<Item = T>) {
+        // Preserve both the cursor and the absence of a selection on late arrivals.
+        self.items.extend(items);
+    }
+
     pub fn set_limit(&mut self, limit: usize) -> bool {
         if self.limit == limit {
             return false;
