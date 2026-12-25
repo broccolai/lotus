@@ -17,7 +17,9 @@ mod menu;
 mod policy;
 pub mod setup;
 mod welcome;
-pub use welcome::{begin_desktop_switch, finish_desktop_switch, guard_desktop_switch};
+pub use welcome::{
+    begin_desktop_switch, finish_desktop_switch, finish_recovery, guard_desktop_switch,
+};
 mod startup;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;

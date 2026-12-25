@@ -144,12 +144,23 @@ pub fn finish_desktop_switch() {
     }
     if let Some(handle) = std::env::current_exe().ok().and_then(|exe| event(&exe))
         && reveal(&handle, "Desktop switch signalled after first frame")
-        && let Some(mut pipe) = GUARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
     {
-        let _ = pipe.write_all(&[1]);
+        notify_guard(1);
+    }
+}
+
+// EOF during recovery still lets the guard take over if the supervisor dies.
+pub fn finish_recovery() {
+    notify_guard(2);
+}
+
+fn notify_guard(signal: u8) {
+    if let Some(mut pipe) = GUARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    {
+        let _ = pipe.write_all(&[signal]);
     }
 }
 
@@ -162,7 +173,7 @@ pub fn guard_desktop_switch(exe: &Path) -> Result<()> {
         reveal(&handle, "Released Welcome before first frame for recovery");
         if result == Handoff::Exited {
             std::thread::sleep(Duration::from_secs(2));
-            if !super::running() && !super::desktop_present() {
+            if !super::ending_session() && !super::running() {
                 crate::desktop::return_to_windows()?;
             }
         }
@@ -173,6 +184,7 @@ pub fn guard_desktop_switch(exe: &Path) -> Result<()> {
 #[derive(Debug, PartialEq, Eq)]
 enum Handoff {
     Ready,
+    RecoveryAttempted,
     Exited,
     Timeout,
 }
@@ -184,6 +196,7 @@ fn wait_for_frame(deadline: Duration) -> Handoff {
             let mut byte = [0];
             let state = match std::io::stdin().read(&mut byte) {
                 Ok(1) if byte == [1] => Handoff::Ready,
+                Ok(1) if byte == [2] => Handoff::RecoveryAttempted,
                 Ok(0) => Handoff::Exited,
                 Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Handoff::Exited,
                 _ => Handoff::Timeout,

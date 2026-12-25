@@ -12,7 +12,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use lotus_windows::desktop::{host, return_to_windows, shell_present};
+use lotus_windows::desktop::{host, shell_present};
 use lotus_windows::diagnostics::child::{Report, Role, Stage};
 use lotus_windows::diagnostics::record_message;
 use lotus_windows::system::dialog::show_unowned_error;
@@ -21,13 +21,31 @@ use permission::{Mode, arm, cancel};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+// Propagate this outcome through chained rollback supervisors. A crash or
+// spawn failure still requires the waiting launcher to take responsibility.
+const RECOVERY_ATTEMPTED: u8 = 72;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct RecoveryAttempted(Box<dyn Error>);
+
+fn return_to_windows() -> Result<()> {
+    let result = lotus_windows::desktop::return_to_windows();
+    host::finish_recovery();
+    result.map_err(|error| RecoveryAttempted(error).into())
+}
+
 fn main() -> ExitCode {
     lotus_windows::diagnostics::install_panic_hook();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             record_message("shell.launch", &error.to_string());
-            ExitCode::FAILURE
+            if error.is::<RecoveryAttempted>() {
+                ExitCode::from(RECOVERY_ATTEMPTED)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -252,6 +270,9 @@ fn start(executable: &Path, rehearsal: bool) -> Result<()> {
         && !matches!(result, Ok(event_loop::End::SignOut))
     {
         return_to_windows()?;
+        return result
+            .map(|_| ())
+            .map_err(|error| RecoveryAttempted(error).into());
     }
     result.map(|_| ())
 }
@@ -265,6 +286,9 @@ fn supervise(payload: &Path) -> Result<()> {
         });
     match result {
         Ok(status) if status.success() => Ok(()),
+        Ok(status) if status.code() == Some(i32::from(RECOVERY_ATTEMPTED)) => Err(
+            RecoveryAttempted("Payload already attempted desktop recovery".into()).into(),
+        ),
         Ok(_) => recover_supervisor_exit(),
         Err(error) => {
             lotus_windows::diagnostics::record_error("shell.supervisor_start", &error);
