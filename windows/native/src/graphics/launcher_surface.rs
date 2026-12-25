@@ -79,6 +79,10 @@ const fn as_f32(value: u32) -> f32 {
 pub struct LauncherCompositionSurfaceState(RecoverableSurface<LauncherCompositionSurface>);
 
 impl LauncherCompositionSurfaceState {
+    pub fn size(&self) -> SurfaceSize {
+        self.0.target(|surface| &surface.core).1
+    }
+
     pub fn create(
         graphics: &GraphicsDevice,
         window: WindowHandle,

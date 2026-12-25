@@ -46,19 +46,24 @@ pub(crate) fn sync_monitor_presentation(
         primary_dock.window().set_fullscreen_occluded(false)?;
         shell.set_status_fullscreen_occluded(false)?;
     }
-    sync_mascot_deadline(primary_dock, dock_model, shell)
+    sync_frame_deadline(primary_dock, dock_model, shell)
 }
 
-pub(super) fn sync_mascot_deadline(
+pub(super) fn sync_frame_deadline(
     primary_dock: &PrimaryDock,
     dock_model: &mut DockRuntime,
     shell: &ShellRuntime,
 ) -> Result<(), AppError> {
     let visible =
         primary_dock.window().surface().can_animate() || shell.has_visible_monitor_dock();
-    primary_dock
-        .window()
-        .set_mascot_animation_deadline(dock_model.mascot_animation_deadline(visible))?;
+    // Share the dock's one-shot wake. An early wake never advances the mascot,
+    // and every drained deadline requests a frame even on an idle desktop.
+    let deadline = dock_model
+        .mascot_animation_deadline(visible)
+        .into_iter()
+        .chain(shell.surface_trim_deadline())
+        .min();
+    primary_dock.window().set_mascot_animation_deadline(deadline)?;
     Ok(())
 }
 

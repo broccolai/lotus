@@ -32,6 +32,6 @@ pub(crate) fn flush_frame(
     primary_dock
         .window()
         .set_animation_active(pass.animation_active())?;
-    crate::presentation::layout::sync_mascot_deadline(primary_dock, dock_model, shell)?;
+    crate::presentation::layout::sync_frame_deadline(primary_dock, dock_model, shell)?;
     Ok(!pass.retry_pending())
 }
