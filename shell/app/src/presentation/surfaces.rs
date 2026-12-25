@@ -72,14 +72,30 @@ impl ShellRuntime {
         )
     }
 
+    pub(crate) fn surface_trim_deadline(&self) -> Option<std::time::Instant> {
+        [
+            self.launcher.surface_trim_deadline(),
+            self.context_menu.surface_trim_deadline(),
+            self.switcher.surface_trim_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
     pub(crate) fn render_frames(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
-        if popup_failed("search.render", self.launcher.render_frame(pass))? {
+        let now = pass.sampled_at();
+        if popup_failed("search.trim", self.launcher.trim_hidden_surface(now))?
+            || popup_failed("search.render", self.launcher.render_frame(pass))?
+        {
             self.abandon_launcher();
         }
         if popup_failed("popup.render", self.context_menu.render_frame(pass))? {
             self.abandon_context_menu();
         }
-        if popup_failed("alt_tab.render", self.switcher.render_frame(pass))? {
+        if popup_failed("alt_tab.trim", self.switcher.trim_hidden_surface(now))?
+            || popup_failed("alt_tab.render", self.switcher.render_frame(pass))?
+        {
             self.abandon_switcher();
         }
         self.status.render_frame(pass)?;

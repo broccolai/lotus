@@ -20,6 +20,9 @@ use super::device::{DeviceLost, DeviceRecovery, GraphicsDevice};
 use super::presentation_renderer::{PresentationRenderer, PresentationRendererError};
 use crate::{NativeError, WindowHandle};
 
+mod trim;
+pub use trim::HiddenSurfaceTrim;
+
 const BUFFER_COUNT: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,6 +109,10 @@ impl PopupSurface {
         size: impl Into<SurfaceSize>,
     ) -> Result<Self, SurfaceError> {
         CompositionSurfaceState::create(graphics, window, size.into()).map(Self)
+    }
+
+    pub fn size(&self) -> SurfaceSize {
+        self.0.size()
     }
 
     pub fn resize(&mut self, size: impl Into<SurfaceSize>) -> Result<(), SurfaceError> {

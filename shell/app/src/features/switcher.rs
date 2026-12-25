@@ -6,6 +6,7 @@ mod surface;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use lotus_core::settings::{DockSettings, SettingsChanges};
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
@@ -16,6 +17,7 @@ use lotus_ui::theme::Theme;
 use lotus_windows::applications::activation::foreground_window;
 use lotus_windows::assets::icon_hydrator::{HydratedSwitcherIcon, SwitcherIconClient};
 use lotus_windows::graphics::DeviceState;
+use lotus_windows::graphics::surface::HiddenSurfaceTrim;
 use lotus_windows::graphics::switcher_surface::SwitcherCompositionSurfaceState;
 use lotus_windows::system::dialog::show_error;
 use lotus_windows::window::interaction::PointerCursor;
@@ -33,6 +35,7 @@ const NATIVE_ICON_SAMPLE_SCALE: u32 = 2;
 pub(crate) struct SwitcherRuntime {
     window: SwitcherWindow,
     surface: Option<ScheduledSurface<SwitcherCompositionSurfaceState>>,
+    trim: HiddenSurfaceTrim,
     presentation_ready: bool,
     scene: Option<SwitcherScene>,
     session: Option<SwitcherSession<WindowInfo>>,
@@ -54,6 +57,7 @@ impl SwitcherRuntime {
         Self {
             window,
             surface: None,
+            trim: HiddenSurfaceTrim::new(),
             presentation_ready: false,
             scene: None,
             session: None,
@@ -100,6 +104,7 @@ impl SwitcherRuntime {
             return Err(AppError::GraphicsUnavailable);
         }
         self.applications = applications;
+        self.trim.cancel();
         self.session = Some(session);
         self.present_session(foreground, false, graphics)
     }
@@ -300,12 +305,30 @@ impl SwitcherRuntime {
     pub(crate) fn hide(&mut self) {
         self.window.hide();
         self.assets.unbind();
+        if let Some(surface) = &self.surface {
+            self.trim.schedule(surface.value().size(), Instant::now());
+        }
         self.scene = None;
         self.session = None;
     }
 
+    pub(crate) fn surface_trim_deadline(&self) -> Option<Instant> {
+        self.trim.deadline()
+    }
+
+    pub(crate) fn trim_hidden_surface(&mut self, now: Instant) -> Result<(), AppError> {
+        if self.trim.take_due(now, self.session.is_some())
+            && let Some(surface) = &mut self.surface
+        {
+            self.presentation_ready = false;
+            surface.value_mut().resize(HiddenSurfaceTrim::warm_size())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn abandon(&mut self) {
         self.hide();
+        self.trim.cancel();
         self.surface = None;
         self.presentation_ready = false;
         self.assets.cancel();
@@ -383,7 +406,9 @@ impl SwitcherRuntime {
                 }
             }
             SwitcherEvent::Resized { width, height } => {
-                if let Some(size) = NonZeroPhysicalSize::new(width, height) {
+                if self.session.is_some()
+                    && let Some(size) = NonZeroPhysicalSize::new(width, height)
+                {
                     self.resize_surface(size, graphics)?;
                 }
             }

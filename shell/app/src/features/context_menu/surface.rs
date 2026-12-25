@@ -1,10 +1,12 @@
+use std::time::Instant;
+
 use lotus_core::settings::DockSettings;
 use lotus_dock::popup::PopupSymbol;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_windows::graphics::context_menu_surface::ContextMenuCompositionSurfaceState;
-use lotus_windows::graphics::surface::FrameResult;
+use lotus_windows::graphics::surface::{FrameResult, HiddenSurfaceTrim};
 use lotus_windows::graphics::{DeviceRecovery, DeviceState};
 use lotus_windows::window::dwm_thumbnail::DwmThumbnailHost;
 use lotus_windows::window::{
@@ -20,6 +22,13 @@ pub(super) struct ContextMenuSurface {
     window: ContextMenuWindow,
     surface: Option<ScheduledSurface<ContextMenuCompositionSurfaceState>>,
     thumbnails: DwmThumbnailHost,
+    trim: HiddenSurfaceTrim,
+}
+
+impl super::ContextMenuRuntime {
+    pub(crate) fn surface_trim_deadline(&self) -> Option<Instant> {
+        self.surface.trim.deadline()
+    }
 }
 
 impl ContextMenuSurface {
@@ -28,6 +37,7 @@ impl ContextMenuSurface {
             thumbnails: DwmThumbnailHost::new(window.handle()),
             window,
             surface: None,
+            trim: HiddenSurfaceTrim::new(),
         }
     }
 
@@ -77,12 +87,16 @@ impl ContextMenuSurface {
     }
 
     pub(super) fn show(&mut self) {
+        self.trim.cancel();
         self.window.show();
     }
 
     pub(super) fn hide(&mut self) {
         self.window.hide();
         self.thumbnails.clear();
+        if let Some(surface) = &self.surface {
+            self.trim.schedule(surface.value().size(), Instant::now());
+        }
         self.stop_animation();
     }
 
@@ -103,6 +117,7 @@ impl ContextMenuSurface {
     }
 
     pub(super) fn discard(&mut self) {
+        self.trim.cancel();
         self.surface = None;
     }
 
@@ -119,6 +134,9 @@ impl ContextMenuSurface {
         scene: &ContextMenuScene,
         visible: bool,
     ) -> Result<(), AppError> {
+        if self.trim.take_due(pass.sampled_at(), visible) {
+            self.discard();
+        }
         if !visible {
             self.stop_animation();
             return Ok(());

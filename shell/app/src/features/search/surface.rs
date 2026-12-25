@@ -1,8 +1,11 @@
+use std::time::Instant;
+
 use lotus_core::settings::DockSettings;
 use lotus_search::scene::LauncherScene;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_windows::graphics::launcher_surface::LauncherCompositionSurfaceState;
+use lotus_windows::graphics::surface::HiddenSurfaceTrim;
 use lotus_windows::graphics::{DeviceRecovery, DeviceState, SurfaceError, SurfaceSize};
 use lotus_windows::window::{
     DismissRequest, SearchEvent, SearchPlacement, SearchWindow, backdrop,
@@ -18,10 +21,28 @@ use crate::presentation::render::frame_outcome;
 pub(super) struct LauncherSurface {
     window: SearchWindow,
     surface: Option<ScheduledSurface<LauncherCompositionSurfaceState>>,
+    trim: HiddenSurfaceTrim,
     presentation_ready: bool,
     visible: bool,
     last_applied_size: Option<SurfaceSize>,
     child_popup_open: bool,
+}
+
+impl super::LauncherRuntime {
+    pub(crate) fn surface_trim_deadline(&self) -> Option<Instant> {
+        self.surface.trim.deadline()
+    }
+
+    pub(crate) fn trim_hidden_surface(&mut self, now: Instant) -> Result<(), AppError> {
+        let host = &mut self.surface;
+        if host.trim.take_due(now, host.visible)
+            && let Some(surface) = &mut host.surface
+        {
+            host.presentation_ready = false;
+            surface.value_mut().resize(HiddenSurfaceTrim::warm_size())?;
+        }
+        Ok(())
+    }
 }
 
 impl LauncherSurface {
@@ -29,6 +50,7 @@ impl LauncherSurface {
         Self {
             window,
             surface: None,
+            trim: HiddenSurfaceTrim::new(),
             presentation_ready: false,
             visible: false,
             last_applied_size: None,
@@ -75,6 +97,7 @@ impl LauncherSurface {
         // The host abandons the entire presentation on failure, including
         // any timers started by a partially successful native open.
         self.window.open(placement, size.width(), size.height())?;
+        self.trim.cancel();
         self.visible = true;
         self.last_applied_size = Some(surface_size);
         Ok(())
@@ -85,7 +108,10 @@ impl LauncherSurface {
         size: lotus_search::scene::LauncherSize,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        self.ensure_surface(surface_size(size)?, graphics)
+        let size = surface_size(size)?;
+        self.ensure_surface(size, graphics)?;
+        self.trim.schedule(size, Instant::now());
+        Ok(())
     }
 
     pub(super) fn apply_geometry(
@@ -131,6 +157,9 @@ impl LauncherSurface {
     pub(super) fn hide(&mut self) {
         self.window.hide();
         self.visible = false;
+        if let Some(surface) = &self.surface {
+            self.trim.schedule(surface.value().size(), Instant::now());
+        }
         self.last_applied_size = None;
         self.child_popup_open = false;
         self.stop_animation();
@@ -184,6 +213,7 @@ impl LauncherSurface {
     }
 
     pub(super) fn discard(&mut self) {
+        self.trim.cancel();
         self.surface = None;
         self.presentation_ready = false;
         self.last_applied_size = None;
@@ -207,6 +237,12 @@ impl LauncherSurface {
             .as_mut()
             .ok_or(AppError::InvalidLauncherScene)?;
         let result = pass.render(surface, |surface| {
+            if !self.visible && surface.size() == HiddenSurfaceTrim::warm_size() {
+                let blank = lotus_ui::presentation::Presentation::new(
+                    scene.theme().canvas.with_alpha(0.0),
+                );
+                return frame_outcome(surface.render_scene(&blank, 1.0, 1.0, false));
+            }
             let content = scene.render_presentation(EmbeddedIcon::FluentSearch);
             let motion = scene.presentation();
             let result = surface.render_scene(
