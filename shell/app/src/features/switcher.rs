@@ -114,6 +114,13 @@ impl SwitcherRuntime {
         self.window.has_pending_events()
     }
 
+    // Registered labels and icon bindings are unchanged on this path.
+    pub(crate) fn refresh_titles(&mut self, windows: &[WindowInfo]) {
+        if let Some(session) = &mut self.session {
+            session.reconcile(windows, WindowInfo::key);
+        }
+    }
+
     pub(crate) fn reconcile_windows(
         &mut self,
         windows: &[WindowInfo],

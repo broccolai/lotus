@@ -76,6 +76,10 @@ impl DockModel {
         &self.items
     }
 
+    pub fn refresh_titles(&mut self, windows: &[WindowInfo]) {
+        lotus_core::dock::refresh_titles(&mut self.items, windows);
+    }
+
     pub fn rebuild(&mut self, items: Vec<DockItem>) {
         self.items = items;
     }

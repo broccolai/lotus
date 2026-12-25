@@ -314,6 +314,14 @@ impl WindowTracker {
             && self.worker_is_running()
     }
 
+    pub fn windows_snapshot(&self) -> Arc<[WindowInfo]> {
+        Arc::clone(&self.windows)
+    }
+
+    pub const fn foreground_revision(&self) -> u64 {
+        self.foreground_revision
+    }
+
     pub fn current_windows(&self) -> &[WindowInfo] {
         self.windows.as_ref()
     }
