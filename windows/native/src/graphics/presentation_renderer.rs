@@ -5,7 +5,7 @@ use lotus_framework_core::typography::FAMILY;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::icon::{Icon, RasterIcon};
 use lotus_ui::presentation::{
-    FontFamily, FontWeight, HorizontalAlignment, ImageSampling, Presentation,
+    EditableText, FontFamily, FontWeight, HorizontalAlignment, ImageSampling, Presentation,
     PresentationPrimitive, PresentationRect, TextStyle, VerticalAlignment,
 };
 use lotus_ui::theme::{Color, InterfaceFont};
@@ -14,20 +14,21 @@ use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_FAIL};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE,
-    D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap1,
-    ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1Image, ID2D1Layer,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT, D2D1CreateFactory,
+    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1Image, ID2D1Layer,
     ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_FAR,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteFactory5, IDWriteFontCollection, IDWriteTextFormat,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_FAR, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory5,
+    IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGISurface, IDXGISwapChain1};
 use windows::core::{Error as WindowsError, Interface, PCWSTR, w};
@@ -56,6 +57,7 @@ pub(super) struct PresentationRenderer {
     context: ID2D1DeviceContext,
     target: Option<ID2D1Bitmap1>,
     write_factory: IDWriteFactory,
+    edit_scroll: f32,
     modern_symbol_font: bool,
     interface_font: InterfaceFont,
     system_interface_font: Option<Vec<u16>>,
@@ -98,6 +100,7 @@ impl PresentationRenderer {
             context,
             target: None,
             write_factory,
+            edit_scroll: 0.0,
             modern_symbol_font,
             interface_font: InterfaceFont::default(),
             system_interface_font: None,
@@ -258,23 +261,7 @@ impl PresentationRenderer {
                 style,
                 color,
             } => self.draw_wrapped_text(value, *bounds, *style, *color)?,
-            PresentationPrimitive::TextCaret {
-                before,
-                bounds,
-                style,
-                top_inset,
-                bottom_inset,
-                width,
-                color,
-            } => self.draw_text_caret(TextCaretDraw {
-                before,
-                bounds: *bounds,
-                style: *style,
-                top_inset: *top_inset,
-                bottom_inset: *bottom_inset,
-                width: *width,
-                color: *color,
-            })?,
+            PresentationPrimitive::EditableText(field) => self.draw_editable_text(field)?,
             PresentationPrimitive::Icon {
                 icon,
                 bounds,
@@ -287,30 +274,80 @@ impl PresentationRenderer {
         Ok(())
     }
 
-    fn draw_text_caret(&mut self, caret: TextCaretDraw<'_>) -> Result<(), WindowsError> {
-        let format = self.text_format(caret.style)?;
-        let text = caret.before.encode_utf16().collect::<Vec<_>>();
+    fn draw_editable_text(&mut self, field: &EditableText) -> Result<(), WindowsError> {
+        let bounds = field.bounds;
+        let format = self.text_format(field.style)?;
+        let text = field.value.encode_utf16().collect::<Vec<_>>();
         let layout = unsafe {
             self.write_factory.CreateTextLayout(
                 &text,
                 &format,
-                caret.bounds.width(),
-                caret.bounds.height(),
+                bounds.width(),
+                bounds.height(),
             )?
         };
         let mut metrics = DWRITE_TEXT_METRICS::default();
         unsafe { layout.GetMetrics(&raw mut metrics)? };
-        let left = (caret.bounds.left + metrics.widthIncludingTrailingWhitespace + 1.0)
-            .min(caret.bounds.right);
-        let bounds = PresentationRect::new(
-            left,
-            caret.bounds.top + caret.top_inset,
-            left + caret.width,
-            caret.bounds.bottom - caret.bottom_inset,
+        let cursor = utf16_position(&field.value, field.cursor);
+        let mut x = 0.0;
+        let mut y = 0.0;
+        let mut hit = DWRITE_HIT_TEST_METRICS::default();
+        if !text.is_empty() {
+            unsafe {
+                layout.HitTestTextPosition(
+                    cursor,
+                    false,
+                    &raw mut x,
+                    &raw mut y,
+                    &raw mut hit,
+                )?;
+            }
+        }
+        // Keep the viewport steady while moving within the visible part of the line.
+        self.edit_scroll = edit_scroll(
+            self.edit_scroll,
+            x,
+            metrics.widthIncludingTrailingWhitespace,
+            bounds.width() - field.caret_width,
         );
-        let brush = self.brush(caret.color)?;
-        let bounds = rect(bounds);
-        unsafe { self.context.FillRectangle(&raw const bounds, &brush) };
+        let origin = windows_numerics::Vector2 {
+            X: bounds.left - self.edit_scroll,
+            Y: bounds.top,
+        };
+        let selection = selection_rects(field, &layout, origin, &metrics)?;
+        let text_brush = self.brush(field.text_color)?;
+        let selection_brush = self.brush(field.selection_color)?;
+        let caret_brush = self.brush(field.caret_color)?;
+        let caret = rect(PresentationRect::new(
+            origin.X + x,
+            bounds.top + field.caret_inset,
+            origin.X + x + field.caret_width,
+            bounds.bottom - field.caret_inset,
+        ));
+        let clip = rect(bounds);
+        // Clip the shifted layout to the stationary field, including selection and caret.
+        unsafe {
+            self.context
+                .PushAxisAlignedClip(&raw const clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            for run in selection {
+                let area = D2D_RECT_F {
+                    left: run.left,
+                    top: run.top,
+                    right: run.left + run.width,
+                    bottom: run.top + run.height,
+                };
+                self.context
+                    .FillRectangle(&raw const area, &selection_brush);
+            }
+            self.context.DrawTextLayout(
+                origin,
+                &layout,
+                &text_brush,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+            self.context.FillRectangle(&raw const caret, &caret_brush);
+            self.context.PopAxisAlignedClip();
+        }
         Ok(())
     }
 
@@ -567,15 +604,58 @@ impl PresentationRenderer {
     }
 }
 
-#[derive(Clone, Copy)]
-struct TextCaretDraw<'a> {
-    before: &'a str,
-    bounds: PresentationRect,
-    style: TextStyle,
-    top_inset: f32,
-    bottom_inset: f32,
-    width: f32,
-    color: Color,
+fn utf16_position(value: &str, position: usize) -> u32 {
+    u32::try_from(
+        value
+            .chars()
+            .take(position)
+            .map(char::len_utf16)
+            .sum::<usize>(),
+    )
+    .unwrap_or(u32::MAX)
+}
+
+fn edit_scroll(previous: f32, caret: f32, extent: f32, visible: f32) -> f32 {
+    let visible = visible.max(0.0);
+    previous
+        .min(extent - visible)
+        .max(caret - visible)
+        .max(0.0)
+        .min(caret.max(0.0))
+}
+
+fn selection_rects(
+    field: &EditableText,
+    layout: &IDWriteTextLayout,
+    origin: windows_numerics::Vector2,
+    metrics: &DWRITE_TEXT_METRICS,
+) -> Result<Vec<DWRITE_HIT_TEST_METRICS>, WindowsError> {
+    let Some(range) = &field.selection else {
+        return Ok(Vec::new());
+    };
+    let start = utf16_position(&field.value, range.start);
+    let end = utf16_position(&field.value, range.end);
+    if end <= start {
+        return Ok(Vec::new());
+    }
+    // A logical selection can cover multiple visual runs in bidirectional text.
+    let capacity = metrics
+        .lineCount
+        .saturating_mul(metrics.maxBidiReorderingDepth);
+    let mut runs = vec![DWRITE_HIT_TEST_METRICS::default(); capacity as usize];
+    let mut count = 0;
+    unsafe {
+        layout.HitTestTextRange(
+            start,
+            end - start,
+            origin.X,
+            origin.Y,
+            Some(&mut runs),
+            &raw mut count,
+        )?;
+    }
+    runs.truncate(count as usize);
+    Ok(runs)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

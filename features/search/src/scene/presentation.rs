@@ -1,7 +1,7 @@
 use lotus_ui::icon::Icon;
 use lotus_ui::presentation::{
-    FontWeight, HorizontalAlignment, ImageSampling, Presentation, PresentationPrimitive,
-    PresentationRect, TextStyle, VerticalAlignment,
+    EditableText, FontWeight, HorizontalAlignment, ImageSampling, Presentation,
+    PresentationPrimitive, PresentationRect, TextStyle, VerticalAlignment,
 };
 
 use super::{LauncherResultKind, LauncherScene, PixelRect};
@@ -58,6 +58,14 @@ impl<Asset: Clone> LauncherScene<Asset> {
             });
             return;
         }
+        // The command trigger is part of the editable query, even when typed alone.
+        if self.mode() == SearchMode::Commands
+            && let Some(selection) = &self.query_cursor.selection
+            && let Some(trigger) = self.query().chars().position(|c| c == '>')
+            && selection.contains(&trigger)
+        {
+            presentation.push(fill(bounds, 0.0, self.theme().accent_soft));
+        }
         presentation.push(PresentationPrimitive::Text {
             value: match self.mode() {
                 SearchMode::Commands => ">",
@@ -77,33 +85,28 @@ impl<Asset: Clone> LauncherScene<Asset> {
         query: PresentationRect,
     ) {
         let bounds = search_text_rect(query);
-        let placeholder =
-            self.mode() == SearchMode::Applications && self.query().is_empty();
-        let value = if placeholder {
-            "Search apps or type > for actions"
-        } else {
-            self.display_query()
-        };
         let style = self.text_style(18.0, FontWeight::Normal, HorizontalAlignment::Leading);
-        presentation.push(PresentationPrimitive::Text {
-            value: value.to_owned(),
+        if self.mode() == SearchMode::Applications && self.query().is_empty() {
+            presentation.push(PresentationPrimitive::Text {
+                value: "Search apps or type > for actions".to_owned(),
+                bounds,
+                style,
+                color: self.theme().text_muted,
+            });
+        }
+        let cursor = self.display_cursor();
+        presentation.push(PresentationPrimitive::EditableText(EditableText {
+            value: self.display_query().to_owned(),
+            cursor: cursor.position,
+            selection: cursor.selection,
             bounds,
             style,
-            color: if placeholder {
-                self.theme().text_muted
-            } else {
-                self.theme().text
-            },
-        });
-        presentation.push(PresentationPrimitive::TextCaret {
-            before: self.display_query_before_cursor().to_owned(),
-            bounds,
-            style,
-            top_inset: self.scale_length(13.0).min(bounds.height() / 2.0),
-            bottom_inset: self.scale_length(13.0).min(bounds.height() / 2.0),
-            width: self.scale_length(1.0).min(bounds.width()),
-            color: self.theme().accent,
-        });
+            text_color: self.theme().text,
+            selection_color: self.theme().accent_soft,
+            caret_color: self.theme().accent,
+            caret_inset: self.scale_length(13.0).min(bounds.height() / 2.0),
+            caret_width: self.scale_length(1.0).min(bounds.width()),
+        }));
     }
 
     fn present_row_states(

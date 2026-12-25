@@ -72,6 +72,21 @@ pub struct TextStyle {
     pub vertical: VerticalAlignment,
 }
 
+/// A single line. Cursor and selection count Unicode scalars in the displayed value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditableText {
+    pub value: String,
+    pub cursor: usize,
+    pub selection: Option<std::ops::Range<usize>>,
+    pub bounds: PresentationRect,
+    pub style: TextStyle,
+    pub text_color: Color,
+    pub selection_color: Color,
+    pub caret_color: Color,
+    pub caret_inset: f32,
+    pub caret_width: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PresentationPrimitive<Asset> {
     PushClip {
@@ -101,15 +116,7 @@ pub enum PresentationPrimitive<Asset> {
         style: TextStyle,
         color: Color,
     },
-    TextCaret {
-        before: String,
-        bounds: PresentationRect,
-        style: TextStyle,
-        top_inset: f32,
-        bottom_inset: f32,
-        width: f32,
-        color: Color,
-    },
+    EditableText(EditableText),
     Icon {
         icon: Icon<Asset>,
         bounds: PresentationRect,
@@ -161,7 +168,7 @@ impl<Asset> PresentationPrimitive<Asset> {
             | Self::StrokeRoundedRect { bounds, .. }
             | Self::Text { bounds, .. }
             | Self::WrappedText { bounds, .. }
-            | Self::TextCaret { bounds, .. }
+            | Self::EditableText(EditableText { bounds, .. })
             | Self::Icon { bounds, .. } => bounds,
         };
         bounds.top += offset;

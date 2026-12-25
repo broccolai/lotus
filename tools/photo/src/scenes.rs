@@ -159,19 +159,11 @@ fn scale_capture(presentation: &mut Presentation<EmbeddedIcon>, scale: f32) {
                 style.size *= scale;
                 bounds
             }
-            PresentationPrimitive::TextCaret {
-                bounds,
-                style,
-                top_inset,
-                bottom_inset,
-                width,
-                ..
-            } => {
-                style.size *= scale;
-                *top_inset *= scale;
-                *bottom_inset *= scale;
-                *width *= scale;
-                bounds
+            PresentationPrimitive::EditableText(field) => {
+                field.style.size *= scale;
+                field.caret_inset *= scale;
+                field.caret_width *= scale;
+                &mut field.bounds
             }
         };
         bounds.left *= scale;

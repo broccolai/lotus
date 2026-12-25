@@ -4,7 +4,7 @@ use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_ui::icon::Icon;
 use lotus_ui::theme::Theme;
 
-use crate::controller::SearchMode;
+use crate::controller::{QueryCursor, SearchMode};
 
 mod layout;
 mod presentation;
@@ -73,7 +73,7 @@ pub struct LauncherScene<Asset> {
     dpi: NonZeroU32,
     available_size: Option<NonZeroPhysicalSize>,
     query: String,
-    query_cursor: usize,
+    query_cursor: QueryCursor,
     mode: SearchMode,
     results: Vec<LauncherResult<Asset>>,
     selected: Option<usize>,
@@ -97,7 +97,10 @@ impl<Asset> LauncherScene<Asset> {
         let dpi = NonZeroU32::new(dpi)?;
         let selected = selected.filter(|index| *index < results.len());
         let query = query.into();
-        let query_cursor = query.chars().count();
+        let query_cursor = QueryCursor {
+            position: query.chars().count(),
+            selection: None,
+        };
         let total_results = results.len();
         Some(Self {
             dpi,
@@ -154,34 +157,36 @@ impl<Asset> LauncherScene<Asset> {
         &self.query
     }
 
-    pub fn set_query_cursor(&mut self, cursor: usize) {
-        self.query_cursor = cursor.min(self.query.chars().count());
-    }
-
-    pub fn query_before_cursor(&self) -> &str {
-        let byte = self
-            .query
-            .char_indices()
-            .nth(self.query_cursor)
-            .map_or(self.query.len(), |(index, _)| index);
-        &self.query[..byte]
+    pub fn set_query_cursor(&mut self, cursor: QueryCursor) {
+        self.query_cursor = cursor;
     }
 
     pub fn display_query(&self) -> &str {
-        let Some(prefix) = self.command_prefix_end() else {
-            return &self.query;
-        };
-        &self.query[prefix..]
+        if self.mode == SearchMode::Commands {
+            self.query
+                .trim_start()
+                .strip_prefix('>')
+                .map_or(&self.query, str::trim_start)
+        } else {
+            &self.query
+        }
     }
 
-    pub fn display_query_before_cursor(&self) -> &str {
-        let cursor_byte = self
-            .query
-            .char_indices()
-            .nth(self.query_cursor)
-            .map_or(self.query.len(), |(index, _)| index);
-        let prefix = self.command_prefix_end().unwrap_or(0).min(cursor_byte);
-        &self.query[prefix..cursor_byte]
+    fn display_cursor(&self) -> QueryCursor {
+        let hidden = self.query[..self.query.len() - self.display_query().len()]
+            .chars()
+            .count();
+        QueryCursor {
+            position: self.query_cursor.position.saturating_sub(hidden),
+            selection: self
+                .query_cursor
+                .selection
+                .as_ref()
+                .map(|range| {
+                    range.start.saturating_sub(hidden)..range.end.saturating_sub(hidden)
+                })
+                .filter(|range| !range.is_empty()),
+        }
     }
 
     pub const fn mode(&self) -> SearchMode {
@@ -207,22 +212,6 @@ impl<Asset> LauncherScene<Asset> {
 
     pub fn is_calculator_mode(&self) -> bool {
         self.mode == SearchMode::Calculator
-    }
-
-    fn command_prefix_end(&self) -> Option<usize> {
-        if self.mode != SearchMode::Commands {
-            return None;
-        }
-        let start = self.query.len() - self.query.trim_start().len();
-        let after_trigger = start
-            + self.query[start..]
-                .char_indices()
-                .nth(1)
-                .map_or(self.query.len() - start, |(index, _)| index);
-        Some(
-            after_trigger + self.query[after_trigger..].len()
-                - self.query[after_trigger..].trim_start().len(),
-        )
     }
 
     pub const fn selected(&self) -> Option<usize> {

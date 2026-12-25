@@ -27,6 +27,12 @@ pub struct CatalogRevision {
     pub projection: u64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueryCursor {
+    pub(crate) position: usize,
+    pub(crate) selection: Option<std::ops::Range<usize>>,
+}
+
 pub struct SearchController {
     model: LauncherModel,
     catalog_revision: Option<CatalogRevision>,
@@ -135,8 +141,11 @@ impl SearchController {
         self.model.query()
     }
 
-    pub fn query_cursor(&self) -> usize {
-        self.model.query_cursor()
+    pub fn query_cursor(&self) -> QueryCursor {
+        QueryCursor {
+            position: self.model.query_cursor(),
+            selection: self.model.query_selection(),
+        }
     }
 
     pub const fn mode(&self) -> SearchMode {
