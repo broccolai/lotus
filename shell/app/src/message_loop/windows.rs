@@ -113,6 +113,9 @@ pub(super) struct TrackerMessageOutcome {
 pub(super) fn drain_tracker_snapshot(
     context: &mut TrackerEventContext<'_>,
 ) -> Result<TrackerMessageOutcome, AppError> {
+    let previous = context.window_tracker.windows_snapshot();
+    let previous_revision = context.window_tracker.window_revision();
+    let previous_focus = context.window_tracker.foreground_revision();
     let Some(event) =
         measure_tracker_ui_phase(TrackerUiPhase::PublishedSnapshotObservation, || {
             context.window_tracker.drain_published_snapshot()
@@ -121,7 +124,15 @@ pub(super) fn drain_tracker_snapshot(
         return Ok(TrackerMessageOutcome::default());
     };
     let windows = context.window_tracker.current_windows();
-    let rebuild = (event == WindowTrackerEvent::SnapshotRefreshed).then(|| {
+    let refreshed = event == WindowTrackerEvent::SnapshotRefreshed;
+    let titles_only = refreshed
+        && previous_focus == context.window_tracker.foreground_revision()
+        && context.shell.applications.accept_title_changes(
+            &previous,
+            previous_revision,
+            context.window_tracker,
+        );
+    let rebuild = (refreshed && !titles_only).then(|| {
         let previous_size = context.dock_model.scene().desired_size();
         context.dock_model.prune_recent_windows(windows);
         let applications = context
@@ -132,6 +143,8 @@ pub(super) fn drain_tracker_snapshot(
     measure_tracker_ui_phase(TrackerUiPhase::DockModelRebuildForegroundUpdate, || {
         if let Some((_, applications)) = &rebuild {
             context.dock_model.rebuild(windows, applications.clone());
+        } else if titles_only {
+            context.dock_model.refresh_titles(windows);
         }
         let foreground = foreground_window();
         context.dock_model.record_foreground(foreground);
@@ -139,16 +152,21 @@ pub(super) fn drain_tracker_snapshot(
             .shell
             .record_switcher_foreground(foreground, windows);
     });
-    if let Some((previous_size, applications)) = rebuild {
+    if refreshed {
         measure_tracker_ui_phase(TrackerUiPhase::SwitcherReconciliation, || {
-            complete_after_graphics_loss(
-                context.shell.reconcile_switcher_windows(
-                    windows,
-                    applications,
+            if let Some((_, applications)) = &rebuild {
+                complete_after_graphics_loss(
+                    context.shell.reconcile_switcher_windows(
+                        windows,
+                        applications.clone(),
+                        context.graphics,
+                    ),
                     context.graphics,
-                ),
-                context.graphics,
-            )
+                )?;
+            } else {
+                context.shell.switcher.refresh_titles(windows);
+            }
+            Ok::<_, AppError>(())
         })?;
         measure_tracker_ui_phase(TrackerUiPhase::VisiblePickerReconciliation, || {
             complete_after_graphics_loss(
@@ -158,6 +176,8 @@ pub(super) fn drain_tracker_snapshot(
                 context.graphics,
             )
         })?;
+    }
+    if let Some((previous_size, _)) = rebuild {
         if context.dock_model.scene().desired_size() != previous_size {
             measure_tracker_ui_phase(TrackerUiPhase::DockResize, || {
                 complete_after_graphics_loss(
@@ -172,7 +192,7 @@ pub(super) fn drain_tracker_snapshot(
     }
     Ok(TrackerMessageOutcome {
         monitor_sync: true,
-        frame: event == WindowTrackerEvent::SnapshotRefreshed,
+        frame: refreshed,
     })
 }
 

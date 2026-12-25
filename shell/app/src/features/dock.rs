@@ -106,6 +106,10 @@ impl DockRuntime {
         Some(scene)
     }
 
+    pub(crate) fn refresh_titles(&mut self, windows: &[WindowInfo]) {
+        self.model.refresh_titles(windows);
+    }
+
     pub(crate) fn rebuild(
         &mut self,
         windows: &[WindowInfo],

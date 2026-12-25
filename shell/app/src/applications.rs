@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lotus_core::application::{
-    ApplicationAssociations, ApplicationCatalogSnapshot, PinnedApplicationAssignment,
-    WindowApplicationAssignments,
+    ApplicationAssociations, ApplicationCatalogSnapshot, ApplicationPresentationIcon,
+    ApplicationResolution, PinnedApplicationAssignment, WindowApplicationAssignments,
 };
 use lotus_core::dock::DockItem;
 use lotus_core::settings::DockSettings;
+use lotus_core::window::WindowInfo;
 use lotus_search::catalog::{SearchCatalog, compose_catalog};
 use lotus_search::controller::CatalogRevision;
 use lotus_windows::applications::catalog::{ApplicationResolver, SearchCatalogCache};
@@ -71,6 +72,8 @@ pub(super) struct ApplicationServices {
     icon_hydrator: IconHydrator,
     resolver: ApplicationResolver,
     view: Arc<ApplicationView>,
+    // Title changes advance the tracker without changing the resolution snapshot.
+    observed_window_revision: u64,
 }
 
 /// The installed entries and their generation must come from the same snapshot.
@@ -141,6 +144,7 @@ impl ApplicationServices {
             icon_hydrator,
             resolver,
             view,
+            observed_window_revision: window_revision,
         })
     }
 
@@ -185,6 +189,26 @@ impl ApplicationServices {
         Arc::clone(&self.view)
     }
 
+    pub(super) fn accept_title_changes(
+        &mut self,
+        previous: &[WindowInfo],
+        previous_revision: u64,
+        tracker: &WindowTracker,
+    ) -> bool {
+        if self.observed_window_revision != previous_revision
+            || !Arc::ptr_eq(&self.catalog.snapshot(), &self.view.catalog)
+            || !registered_titles_only(
+                previous,
+                tracker.current_windows(),
+                self.view.assignments(),
+            )
+        {
+            return false;
+        }
+        self.observed_window_revision = tracker.window_revision();
+        true
+    }
+
     pub(super) fn reconcile_view(
         &mut self,
         tracker: &WindowTracker,
@@ -197,7 +221,7 @@ impl ApplicationServices {
             ApplicationAssociations::from_pins(&settings.pinned_apps, &catalog);
         let bindings_changed = associations != self.view.associations;
         if Arc::ptr_eq(&catalog, &self.view.catalog)
-            && self.view.window_revision() == window_revision
+            && self.observed_window_revision == window_revision
             && !bindings_changed
         {
             return self.view();
@@ -215,6 +239,7 @@ impl ApplicationServices {
             associations,
             binding_revision,
         ));
+        self.observed_window_revision = window_revision;
         self.view()
     }
 
@@ -237,4 +262,45 @@ impl ApplicationServices {
 
         batch
     }
+}
+
+fn registered_titles_only(
+    previous: &[WindowInfo],
+    current: &[WindowInfo],
+    assignments: &WindowApplicationAssignments,
+) -> bool {
+    if previous.len() != current.len() || assignments.by_window.len() != previous.len() {
+        return false;
+    }
+    let mut changed = false;
+    for (old, new) in previous.iter().zip(current) {
+        if old.key() != new.key()
+            || old.taskbar_suppressed != new.taskbar_suppressed
+            || old.executable_path != new.executable_path
+            || old.application_facts != new.application_facts
+        {
+            return false;
+        }
+        if old.title != new.title {
+            // The resolver uses a catalog source only for verified registered
+            // presentations. Native fallbacks can derive their name from title.
+            if !matches!(
+                assignments.by_window.get(&new.key()),
+                Some(
+                    ApplicationResolution::Resolved { .. }
+                        | ApplicationResolution::Associated { .. }
+                )
+            ) || !assignments
+                .presentation_by_window
+                .get(&new.key())
+                .is_some_and(|presentation| {
+                    matches!(presentation.icon, ApplicationPresentationIcon::Source(_))
+                })
+            {
+                return false;
+            }
+            changed = true;
+        }
+    }
+    changed
 }

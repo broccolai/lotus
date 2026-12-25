@@ -91,6 +91,21 @@ fn visible_on_dock(window: &WindowInfo, hidden: &[String]) -> bool {
         .any(|name| identity.has_executable_alias(name))
 }
 
+/// Update the window copies used by the picker without changing group order or artwork.
+pub fn refresh_titles(items: &mut [DockItem], windows: &[WindowInfo]) {
+    let titles = windows
+        .iter()
+        .map(|window| (window.key(), &window.title))
+        .collect::<HashMap<_, _>>();
+    for window in items.iter_mut().flat_map(|item| &mut item.windows) {
+        if let Some(&title) = titles.get(&window.key())
+            && window.title != *title
+        {
+            window.title.clone_from(title);
+        }
+    }
+}
+
 pub fn project_dock(windows: &[WindowInfo], settings: DockProjection<'_>) -> Vec<DockItem> {
     let mut pins = Vec::with_capacity(settings.pinned_apps.len());
     let mut groups = HashMap::<ApplicationKey, Vec<usize>>::new();
