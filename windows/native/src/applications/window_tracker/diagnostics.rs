@@ -72,7 +72,7 @@ pub(super) fn append_tracker_report(
             let total = registry.windows.len();
             let keys = registry
                 .windows
-                .iter()
+                .values()
                 .take(REPORT_ROW_CAP)
                 .map(|lifetime| lifetime.key)
                 .collect::<Vec<_>>();
@@ -92,9 +92,9 @@ pub(super) fn append_tracker_report(
         Ok(stale) => {
             let total = stale.len();
             let keys = stale
-                .iter()
+                .keys()
                 .take(REPORT_ROW_CAP)
-                .map(|(key, _)| *key)
+                .copied()
                 .collect::<Vec<_>>();
             drop(stale);
             let _ = writeln!(

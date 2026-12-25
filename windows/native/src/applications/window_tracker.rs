@@ -40,15 +40,15 @@ const IDENTITY_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
 ];
 
-static STALE_TARGETS: std::sync::LazyLock<Mutex<Vec<(TrackedWindowKey, Instant)>>> =
-    std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
+static STALE_TARGETS: std::sync::LazyLock<Mutex<HashMap<TrackedWindowKey, Instant>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 static TRACKED_WINDOWS: std::sync::LazyLock<Mutex<TrackedWindowRegistry>> =
     std::sync::LazyLock::new(|| Mutex::new(TrackedWindowRegistry::default()));
 
 #[derive(Default)]
 struct TrackedWindowRegistry {
     next_incarnation: u64,
-    windows: Vec<TrackedWindowLifetime>,
+    windows: HashMap<WindowId, TrackedWindowLifetime>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +56,7 @@ struct TrackedWindowLifetime {
     key: TrackedWindowKey,
     origin: enumeration::WindowOrigin,
     observed_at: u64,
+    seen: bool,
 }
 
 impl TrackedWindowLifetime {
@@ -82,58 +83,59 @@ pub(crate) fn tracked_window_thread(key: TrackedWindowKey) -> Option<u32> {
         return None;
     };
     METRICS.record_tracked_window_registry_lock(started.elapsed());
-    registry
-        .windows
-        .iter()
-        .find(|entry| entry.key == key)
-        .map(|entry| entry.origin.thread_id)
+    registry.lookup(key).map(|entry| entry.origin.thread_id)
 }
 
 impl TrackedWindowRegistry {
     fn assign(&mut self, windows: &mut [enumeration::ObservedWindow]) {
-        self.windows.retain(|lifetime| {
-            windows
-                .iter()
-                .any(|window| window.info.id == lifetime.key.id)
-        });
         for window in windows {
-            let current_key = self
+            let id = window.info.id;
+            if let Some(lifetime) = self
                 .windows
-                .iter()
-                .find(|lifetime| lifetime.matches(window))
-                .map(|lifetime| lifetime.key);
-            let key = if let Some(key) = current_key {
-                key
-            } else {
-                self.next_incarnation = self.next_incarnation.wrapping_add(1).max(1);
-                let key = TrackedWindowKey {
-                    id: window.info.id,
-                    process_id: window.info.process_id,
-                    incarnation: self.next_incarnation,
-                };
-                self.windows.retain(|candidate| candidate.key.id != key.id);
-                self.windows.push(TrackedWindowLifetime {
-                    key,
+                .get_mut(&id)
+                .filter(|lifetime| lifetime.matches(window))
+            {
+                lifetime.seen = true;
+                window.info.incarnation = lifetime.key.incarnation;
+                continue;
+            }
+
+            self.next_incarnation = self.next_incarnation.wrapping_add(1).max(1);
+            window.info.incarnation = self.next_incarnation;
+            self.windows.insert(
+                id,
+                TrackedWindowLifetime {
+                    key: window.info.key(),
                     origin: window.origin,
                     observed_at: window.observed_at,
-                });
-                key
-            };
-            window.info.incarnation = key.incarnation;
+                    seen: true,
+                },
+            );
         }
+        // Only a complete enumeration can sweep missing lifetimes. Keep the
+        // original observation tick for delayed destroy events.
+        self.windows
+            .retain(|_, lifetime| std::mem::take(&mut lifetime.seen));
     }
 
-    fn contains(&self, key: TrackedWindowKey) -> bool {
-        self.windows.iter().any(|candidate| candidate.key == key)
+    fn lookup(&self, key: TrackedWindowKey) -> Option<&TrackedWindowLifetime> {
+        self.windows.get(&key.id).filter(|entry| entry.key == key)
     }
 
     fn retire(&mut self, key: TrackedWindowKey) {
-        self.windows.retain(|candidate| candidate.key != key);
+        if self.lookup(key).is_some() {
+            self.windows.remove(&key.id);
+        }
     }
 
     fn retire_destroyed(&mut self, id: WindowId, event_time: u64) {
-        self.windows
-            .retain(|lifetime| lifetime.key.id != id || event_time < lifetime.observed_at);
+        if self
+            .windows
+            .get(&id)
+            .is_some_and(|entry| event_time >= entry.observed_at)
+        {
+            self.windows.remove(&id);
+        }
     }
 
     fn invalidate_all(&mut self) {
@@ -191,14 +193,14 @@ pub(crate) fn report_stale_target(key: TrackedWindowKey) {
 }
 
 fn tombstone_target(
-    stale: &mut Vec<(TrackedWindowKey, Instant)>,
+    stale: &mut HashMap<TrackedWindowKey, Instant>,
     key: TrackedWindowKey,
     now: Instant,
 ) {
-    stale.retain(|(_, expires)| *expires > now);
-    if !stale.iter().any(|(candidate, _)| *candidate == key) {
-        stale.push((key, now + STALE_TARGET_TOMBSTONE_LIFETIME));
-    }
+    stale.retain(|_, expires| *expires > now);
+    stale
+        .entry(key)
+        .or_insert(now + STALE_TARGET_TOMBSTONE_LIFETIME);
 }
 
 pub struct WindowTracker {
@@ -264,12 +266,20 @@ struct WorkerState {
     last_ui_wake_attempt: Option<Instant>,
     process_cache: enumeration::ProcessMetadataCache,
     application_facts: HashMap<TrackedWindowKey, CachedApplicationFacts>,
-    identity_stabilization: HashMap<TrackedWindowKey, IdentityStabilization>,
 }
 
 struct CachedApplicationFacts {
     facts: WindowApplicationFacts,
     refresh_at: Instant,
+    retry: Option<IdentityStabilization>,
+    seen: bool,
+}
+
+impl CachedApplicationFacts {
+    fn deadline(&self) -> Instant {
+        self.retry
+            .map_or(self.refresh_at, |retry| self.refresh_at.min(retry.retry_at))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -494,7 +504,6 @@ fn run_worker(
         last_ui_wake_attempt: None,
         process_cache: enumeration::ProcessMetadataCache::default(),
         application_facts: HashMap::new(),
-        identity_stabilization: HashMap::new(),
     };
     events::activate_callbacks();
     state.refresh();
@@ -592,7 +601,7 @@ impl WorkerState {
             let Ok(registry) = TRACKED_WINDOWS.lock() else {
                 return;
             };
-            windows.retain(|window| registry.contains(window.key()));
+            windows.retain(|window| registry.lookup(window.key()).is_some());
         }
         if !self.shared.running.load(AtomicOrdering::Acquire) {
             return;
@@ -637,20 +646,23 @@ impl WorkerState {
         let Ok(registry) = TRACKED_WINDOWS.lock() else {
             return;
         };
-        if self
+        let Some(first_retired) = self
             .windows
             .iter()
-            .all(|window| registry.contains(window.key()))
-        {
+            .position(|window| registry.lookup(window.key()).is_none())
+        else {
             return;
-        }
-        let windows = self
-            .windows
+        };
+        let survivors = self.windows[first_retired + 1..]
             .iter()
-            .filter(|window| registry.contains(window.key()))
+            .filter(|window| registry.lookup(window.key()).is_some())
+            .collect::<Vec<_>>();
+        drop(registry);
+        let windows = self.windows[..first_retired]
+            .iter()
+            .chain(survivors)
             .cloned()
             .collect();
-        drop(registry);
         self.update_snapshot(windows, false);
     }
 
@@ -664,57 +676,43 @@ impl WorkerState {
     }
 
     fn hydrate_application_facts(&mut self, windows: &mut [WindowInfo]) {
-        self.application_facts
-            .retain(|key, _| windows.iter().any(|window| window.key() == *key));
-        self.identity_stabilization
-            .retain(|key, _| windows.iter().any(|window| window.key() == *key));
-
         for window in windows {
             if !self.shared.running.load(AtomicOrdering::Acquire) {
                 break;
             }
             let key = window.key();
             let now = Instant::now();
-            let retry = self.identity_stabilization.get(&key).copied();
-            if self
-                .application_facts
-                .get(&key)
-                .is_some_and(|cached| cached.refresh_at > now)
-                && retry.is_none_or(|stabilization| stabilization.retry_at > now)
+            let mut cached = self.application_facts.get_mut(&key);
+            if let Some(entry) = cached.as_deref_mut()
+                && entry.deadline() > now
             {
+                entry.seen = true;
                 METRICS.record_window_identity_fact(true, Duration::ZERO);
-                self.apply_cached_application_facts(window);
+                let process_app_user_model_id =
+                    window.application_facts.process_app_user_model_id.take();
+                window.application_facts.clone_from(&entry.facts);
+                window.application_facts.process_app_user_model_id =
+                    process_app_user_model_id;
                 continue;
             }
 
-            self.refresh_application_facts(window, retry, now);
+            let refreshed = Self::refresh_application_facts(window, cached.as_deref(), now);
+            self.application_facts.insert(key, refreshed);
         }
 
+        self.application_facts
+            .retain(|_, entry| std::mem::take(&mut entry.seen));
         self.reschedule_identity_timer();
     }
 
-    fn apply_cached_application_facts(&self, window: &mut WindowInfo) {
-        let process_app_user_model_id =
-            window.application_facts.process_app_user_model_id.clone();
-        let Some(facts) = self.application_facts.get(&window.key()) else {
-            return;
-        };
-        window.application_facts.clone_from(&facts.facts);
-        window.application_facts.process_app_user_model_id = process_app_user_model_id;
-    }
-
     fn refresh_application_facts(
-        &mut self,
         window: &mut WindowInfo,
-        retry: Option<IdentityStabilization>,
+        cached: Option<&CachedApplicationFacts>,
         now: Instant,
-    ) {
+    ) -> CachedApplicationFacts {
         let process_app_user_model_id =
-            window.application_facts.process_app_user_model_id.clone();
+            window.application_facts.process_app_user_model_id.take();
         let started = Instant::now();
-        let key = window.key();
-        let cached = self.application_facts.get(&key);
-        let is_initial = cached.is_none();
         let mut facts = cached
             .map(|cached| cached.facts.clone())
             .unwrap_or_default();
@@ -724,34 +722,20 @@ impl WorkerState {
         facts.process_app_user_model_id = process_app_user_model_id;
         METRICS.record_window_identity_fact(false, started.elapsed());
 
-        let stabilized = has_strong_window_identity(&facts);
-        self.application_facts.insert(
-            key,
-            CachedApplicationFacts {
-                facts: facts.clone(),
-                // Schedule from completion: a slow provider must not create a retry spin.
-                refresh_at: Instant::now() + APPLICATION_FACTS_REFRESH_INTERVAL,
-            },
-        );
+        let retry = if has_strong_window_identity(&facts) {
+            None
+        } else if let Some(entry) = cached {
+            entry.retry.and_then(|retry| retry.next(now))
+        } else {
+            Some(IdentityStabilization::first(now))
+        };
         window.application_facts = facts;
-
-        match (stabilized, retry) {
-            (true, _) => {
-                self.identity_stabilization.remove(&key);
-            }
-            (false, Some(stabilization)) => match stabilization.next(now) {
-                Some(next) => {
-                    self.identity_stabilization.insert(key, next);
-                }
-                None => {
-                    self.identity_stabilization.remove(&key);
-                }
-            },
-            (false, None) if is_initial => {
-                self.identity_stabilization
-                    .insert(key, IdentityStabilization::first(now));
-            }
-            (false, None) => {}
+        CachedApplicationFacts {
+            facts: window.application_facts.clone(),
+            // Schedule from completion: a slow provider must not create a retry spin.
+            refresh_at: Instant::now() + APPLICATION_FACTS_REFRESH_INTERVAL,
+            retry,
+            seen: true,
         }
     }
 
@@ -760,7 +744,7 @@ impl WorkerState {
         let Ok(mut stale) = STALE_TARGETS.lock() else {
             return;
         };
-        stale.retain(|(_, expires)| *expires > Instant::now());
+        stale.retain(|_, expires| *expires > Instant::now());
         // Focus-only publications share the current window list. A target
         // may have retired while the worker was reading application facts.
         if !stale.is_empty() {
@@ -846,14 +830,9 @@ impl WorkerState {
     fn reschedule_identity_timer(&mut self) {
         self.cancel_identity_timer();
         let Some(retry_at) = self
-            .identity_stabilization
+            .application_facts
             .values()
-            .map(|stabilization| stabilization.retry_at)
-            .chain(
-                self.application_facts
-                    .values()
-                    .map(|cached| cached.refresh_at),
-            )
+            .map(CachedApplicationFacts::deadline)
             .min()
         else {
             return;
@@ -911,15 +890,17 @@ fn suppress_stale_targets(windows: &mut Vec<WindowInfo>, now: Instant) {
     let Ok(mut stale) = STALE_TARGETS.lock() else {
         return;
     };
-    stale.retain(|(_, expires)| *expires > now);
+    stale.retain(|_, expires| *expires > now);
     filter_stale_windows(windows, &stale);
 }
 
 fn filter_stale_windows(
     windows: &mut Vec<WindowInfo>,
-    stale: &[(TrackedWindowKey, Instant)],
+    stale: &HashMap<TrackedWindowKey, Instant>,
 ) {
-    windows.retain(|window| !stale.iter().any(|(key, _)| *key == window.key()));
+    if !stale.is_empty() {
+        windows.retain(|window| !stale.contains_key(&window.key()));
+    }
 }
 
 fn retired_snapshot(
@@ -976,6 +957,9 @@ fn request_worker_stop(shared: &SharedState) {
 fn same_window_snapshot(previous: &[WindowInfo], current: &[WindowInfo]) -> bool {
     if previous.len() != current.len() {
         return false;
+    }
+    if previous == current {
+        return true;
     }
 
     let mut sorted_current = current.iter().collect::<Vec<_>>();
