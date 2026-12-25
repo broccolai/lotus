@@ -31,7 +31,7 @@ enum Controller {
 enum Services {
     Material(Experiment),
     AwaitingTrial,
-    ReplacingDesktop,
+    WaitingForDesktop,
     // Fields drop in order on errors too. Stop the external client before its server.
     Active {
         check: ServiceCheck,
@@ -111,6 +111,13 @@ impl Session {
             probe,
             warn_on_degradation,
         };
+        if desktop.has_desktop_view()
+            && !desktop.original_desktop_ready()
+            && matches!(session.services, Services::Active { .. })
+        {
+            session.decline("desktop-start");
+            session.services = Services::WaitingForDesktop;
+        }
         session.probe.sample("desktop-created");
         if session.probe.missing_policy() && !lotus_windows::desktop::dock_blocked() {
             session.material(true);
@@ -220,7 +227,7 @@ impl Session {
                 // Drop the old probe and its pending grant together. A replacement
                 // cannot inherit a check or renew permission for its predecessor.
                 self.decline("replacement");
-                self.services = Services::ReplacingDesktop;
+                self.services = Services::WaitingForDesktop;
             }
             host::DesktopChange::Recovered => {
                 self.services = Services::active(Controller::DesktopChild, None);
@@ -248,7 +255,7 @@ impl Session {
         self.probe.tick(started);
         match &mut self.services {
             Services::Material(helper) => helper.poll(&mut self.probe),
-            Services::AwaitingTrial | Services::ReplacingDesktop => {}
+            Services::AwaitingTrial | Services::WaitingForDesktop => {}
             Services::Active {
                 check,
                 controller,

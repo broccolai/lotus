@@ -36,6 +36,7 @@ pub(super) enum Poll {
 }
 
 pub(super) struct Dock {
+    claim: host::DockClaim,
     child: Child,
     report: Report,
     phase: Phase,
@@ -81,7 +82,11 @@ impl Dock {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let (child, report) = Report::spawn(command, Role::Dock, Stage::Starting)?;
+        let claim = host::DockClaim::publish(child.id()).inspect_err(|_| {
+            host::close_dock(child.id());
+        })?;
         Ok(Self {
+            claim,
             child,
             report,
             phase: Phase::Starting,
@@ -137,7 +142,7 @@ impl Dock {
         }
         // A failed property publication is retried independently of first frame.
         if !matches!(self.phase, Phase::Ready { published: true }) {
-            let result = host::confirm_dock_ready(self.id());
+            let result = self.claim.confirm_ready();
             self.phase = Phase::Ready {
                 published: result.is_ok(),
             };

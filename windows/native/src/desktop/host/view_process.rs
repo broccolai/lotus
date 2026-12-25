@@ -24,11 +24,13 @@ pub(super) fn owns(host: HWND, pid: u32) -> bool {
     pid != 0 && unsafe { GetPropW(host, CHILD) }.0.addr() == pid as usize
 }
 
+pub(super) fn marked(window: HWND) -> bool {
+    // SAFETY: The marker is scoped to this registered desktop window.
+    !window.is_invalid() && unsafe { GetPropW(window, READY) }.0 == window.0
+}
+
 fn available(host: HWND) -> bool {
-    // The dock may already be running when replacing a crashed browser.
-    let dock = unsafe { GetPropW(host, super::RESPONSIVE_DOCK) }.0.addr();
-    !super::desktop_present()
-        && !super::another_tray(u32::try_from(dock).unwrap_or_default())
+    !super::desktop_present() && !super::another_tray(super::claimed_dock(host))
 }
 
 pub(super) fn ready(window: HWND) -> Result<()> {
@@ -36,11 +38,18 @@ pub(super) fn ready(window: HWND) -> Result<()> {
     // owns the window while the controller reports readiness.
     unsafe {
         let mut pid = 0;
-        GetWindowThreadProcessId(window, Some(&raw mut pid));
-        if pid != std::process::id() || GetShellWindow() != window {
+        let browser = GetWindowThreadProcessId(window, Some(&raw mut pid));
+        if browser == 0 || pid != std::process::id() || GetShellWindow() != window {
             return Err("Desktop registration lost".into());
         }
         SetPropW(window, READY, Some(HANDLE(window.0)))?;
+        // With services the callback runs on the separate controller STA.
+        // Without them the browser itself publishes readiness.
+        let publisher = windows::Win32::System::Threading::GetCurrentThreadId();
+        crate::diagnostics::record_diagnostic(
+            LOG,
+            &format!("browser_tid={browser} ready_tid={publisher}"),
+        );
     }
     Ok(())
 }
@@ -49,13 +58,15 @@ pub fn run_desktop_view(with_services: bool) -> Result<()> {
     let parent = Supervisor::inherited().ok_or("Missing view supervisor")?;
     let host = parent.window().ok_or("Missing recovery window")?;
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !owns(host, std::process::id()) {
-        if Instant::now() >= deadline {
+    // A restarted dock can create its tray between spawn and publication.
+    // Wait within the existing claim deadline. Never admit an unknown tray.
+    while !owns(host, std::process::id()) || !available(host) {
+        if Instant::now() >= deadline || super::ending_session() {
             return Err("Desktop child not claimed".into());
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    if !parent.active_sign_in() || !available(host) {
+    if !parent.active_sign_in() || super::ending_session() {
         return Err("Desktop already owned".into());
     }
     let api = super::verified::desktop::DesktopApi::resolve()?;
@@ -84,6 +95,7 @@ enum Phase {
     Original,
     Replacing(Instant),
     Replaced,
+    Delayed,
     Stopping,
 }
 
@@ -124,7 +136,10 @@ impl DesktopView {
             std::thread::sleep(Duration::from_millis(40));
         }
         view.report.timeout(Stage::Starting, 0);
-        Err("Timed out waiting for Windows desktop".into())
+        // A live STA may be inside Shell32. Keep its claim and let the dock
+        // start, without starting a competing controller or renewing consent.
+        view.phase = Phase::Delayed;
+        Ok(view)
     }
 
     fn spawn(host: HWND, phase: Phase, with_services: bool) -> Result<Self> {
@@ -170,7 +185,8 @@ impl DesktopView {
             Phase::Original => (Stage::Running, "shell.exit.desktop"),
             Phase::Replacing(_) => (Stage::Replacing, "shell.exit.replacement_starting"),
             Phase::Replaced => (Stage::Replaced, "shell.exit.replacement"),
-            Phase::Stopping => (Stage::Timeout, "shell.exit.replacement_timeout"),
+            Phase::Delayed => (Stage::Timeout, "shell.exit.desktop_timeout"),
+            Phase::Stopping => (Stage::Stopping, "shell.exit.desktop_stopping"),
         };
         self.report.exit(&self.child, status, stage, context);
     }
@@ -181,8 +197,7 @@ impl DesktopView {
         unsafe {
             let window = GetShellWindow();
             let tid = GetWindowThreadProcessId(window, Some(&raw mut pid));
-            (tid != 0 && pid == self.child.id() && GetPropW(window, READY).0 == window.0)
-                .then_some(tid)
+            (tid != 0 && pid == self.child.id() && marked(window)).then_some(tid)
         }
     }
 
@@ -191,7 +206,7 @@ impl DesktopView {
     }
 
     // One observation per health tick. Keep the process handle and ownership
-    // claim until exit is observed, even if a status query or termination fails.
+    // claim until exit is observed, even if a status query fails.
     pub(super) fn maintain(&mut self) -> super::DesktopChange {
         use super::DesktopChange::{Lost, Recovered, Replacing, Unchanged};
 
@@ -220,47 +235,50 @@ impl DesktopView {
             }
             Ok(None) => {}
         }
-        if let Phase::Replacing(since) = self.phase {
-            if let Some(tid) = self.thread() {
-                self.phase = Phase::Replaced;
-                self.report.ready(Stage::Replaced, tid);
-                return Recovered;
-            }
-            if since.elapsed() >= START_TIMEOUT {
-                self.report.timeout(Stage::Replacing, 0);
-                self.phase = Phase::Stopping;
-            }
-        }
-        if matches!(self.phase, Phase::Stopping)
-            && let Err(error) = self.child.kill()
+        if let Phase::Replacing(since) = self.phase
+            && since.elapsed() >= START_TIMEOUT
         {
-            record_message(LOG, &format!("Stop replacement desktop: {error}"));
+            self.report.timeout(Stage::Replacing, 0);
+            self.phase = Phase::Delayed;
+        }
+        // Late readiness can restore services, never the original grant.
+        if matches!(self.phase, Phase::Replacing(_) | Phase::Delayed)
+            && let Some(tid) = self.thread()
+        {
+            self.phase = Phase::Replaced;
+            self.report.ready(Stage::Replaced, tid);
+            return Recovered;
         }
         Unchanged
     }
 
     pub(super) fn stop(&mut self) -> bool {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            if let Some(tid) = self.thread() {
-                // SAFETY: Ask the child's desktop STA to leave its message loop.
-                let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
-                let until = Instant::now() + Duration::from_secs(4);
-                while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-            }
-            if let Ok(Some(status)) = self.child.try_wait() {
-                self.report.exit(
-                    &self.child,
-                    status,
-                    Stage::Stopping,
-                    "shell.exit.desktop_stopping",
-                );
-                return status.success() && matches!(self.phase, Phase::Original);
-            }
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        if matches!(self.phase, Phase::Stopping)
+            || !matches!(self.child.try_wait(), Ok(None))
+        {
+            return false;
         }
+        let original = matches!(self.phase, Phase::Original);
+        self.phase = Phase::Stopping;
+        let Some(tid) = self.thread() else {
+            return false;
+        };
+        // SAFETY: Ask the child's desktop STA to leave its message loop.
+        if unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_err() {
+            return false;
+        }
+        let until = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < until {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    self.log_exit(status);
+                    return original && status.success();
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                Err(_) => return false,
+            }
+        }
+        self.report.timeout(Stage::Stopping, 0);
         false
     }
 }

@@ -68,10 +68,10 @@ fn run() -> Result<()> {
         Some("--desktop-only") => return host::run_desktop_view(false),
         Some("--desktop-menu") => return host::show_desktop_menu(),
         Some("--rehearse") => true,
-        Some("--recover") if host::selected_by_policy(&executable) && !host::running() => {
+        Some("--recover") if !host::running() && recovery_selected(&executable) => {
             // A failed first frame has already consumed permission. After a
             // healthy first frame ordinary daily permission survives recovery.
-            return return_to_windows();
+            return recover_supervisor_exit();
         }
         Some("--return") => return Ok(host::request_return()?),
         Some("--cancel") => return cancel(),
@@ -91,11 +91,24 @@ fn run() -> Result<()> {
     start(&executable, rehearsal)
 }
 
-fn boot(executable: &Path) -> Result<()> {
-    use lotus_windows::update::{boot_payload, failed_startup, installed_root};
+// The active dock can predate the next sign-in receipt. Only its inherited
+// sign-in recovery path may use the fixed launcher's policy in that case.
+fn recovery_selected(executable: &Path) -> bool {
+    if host::Supervisor::inherited().is_some_and(|parent| parent.needs_recovery()) {
+        return host::selected_by_policy(&launcher_path(executable));
+    }
+    host::selected_by_policy(executable)
+}
 
-    let launcher = installed_root(executable)
-        .map_or_else(|| executable.to_owned(), |dir| dir.join("lotus-shell.exe"));
+fn launcher_path(executable: &Path) -> PathBuf {
+    lotus_windows::update::installed_root(executable)
+        .map_or_else(|| executable.to_owned(), |dir| dir.join("lotus-shell.exe"))
+}
+
+fn boot(executable: &Path) -> Result<()> {
+    use lotus_windows::update::{boot_payload, failed_startup};
+
+    let launcher = launcher_path(executable);
     if !host::selected_by_policy(&launcher) {
         return Err("No matching desktop choice".into());
     }
@@ -205,10 +218,9 @@ fn start(executable: &Path, rehearsal: bool) -> Result<()> {
     let (mode, _profile) = if rehearsal {
         (Mode::Rehearsal, None)
     } else {
-        let identity = lotus_windows::update::installed_root(executable)
-            .map(|root| root.join("lotus-shell.exe"));
+        let identity = launcher_path(executable);
         let claim = permission::claim_profile().and_then(|lease| {
-            let launcher = identity.as_deref().unwrap_or(executable);
+            let launcher = identity.as_path();
             // Another session may have promoted a release between dispatch
             // and acquiring the cross-session profile lease.
             let selected = lotus_windows::update::boot_payload(launcher)?;
@@ -250,10 +262,19 @@ fn supervise(payload: &Path) -> Result<()> {
         });
     match result {
         Ok(status) if status.success() => Ok(()),
-        Ok(_) => return_to_windows(),
+        Ok(_) => recover_supervisor_exit(),
         Err(error) => {
             lotus_windows::diagnostics::record_error("shell.supervisor_start", &error);
-            return_to_windows()
+            recover_supervisor_exit()
         }
     }
+}
+
+// The fixed launcher and the orphaned dock can both observe the same loss.
+// Serialize recovery with a new supervisor without consulting a newer receipt.
+fn recover_supervisor_exit() -> Result<()> {
+    let Some(_owner) = SingleInstance::acquire_supervisor()? else {
+        return Ok(());
+    };
+    recover_desktop()
 }
