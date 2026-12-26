@@ -120,7 +120,7 @@ impl super::SwitcherRuntime {
             let (presentation, animating) = if let Some(scene) = scene {
                 self.motion.present_at(
                     scene,
-                    EmbeddedIcon::FluentDismiss,
+                    EmbeddedIcon::Dismiss,
                     now,
                     lotus_windows::window::reduced_motion(),
                 )

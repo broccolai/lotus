@@ -59,7 +59,6 @@ pub(super) struct PresentationRenderer {
     write_factory: IDWriteFactory,
     edit_scroll: f32,
     pub(super) edit_geometry: Option<(D2D_RECT_F, D2D_RECT_F)>,
-    modern_symbol_font: bool,
     interface_font: InterfaceFont,
     system_interface_font: Option<Vec<u16>>,
     bundled_family_name: Vec<u16>,
@@ -93,8 +92,6 @@ impl PresentationRenderer {
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         let write_factory5: IDWriteFactory5 = write_factory.cast()?;
         let bundled_fonts = BundledFontCollection::create(&write_factory5)?;
-        let modern_symbol_font =
-            system_font_family_exists(&write_factory, w!("Segoe Fluent Icons"))?;
         Ok(Self {
             factory,
             _device: device,
@@ -103,7 +100,6 @@ impl PresentationRenderer {
             write_factory,
             edit_scroll: 0.0,
             edit_geometry: None,
-            modern_symbol_font,
             interface_font: InterfaceFont::default(),
             system_interface_font: None,
             bundled_family_name: utf16_z(FAMILY),
@@ -507,10 +503,6 @@ impl PresentationRenderer {
         }
         let (family, collection): (PCWSTR, Option<&IDWriteFontCollection>) =
             match (style.family, &self.system_interface_font) {
-                (FontFamily::SystemSymbols, _) if self.modern_symbol_font => {
-                    (w!("Segoe Fluent Icons"), None)
-                }
-                (FontFamily::SystemSymbols, _) => (w!("Segoe MDL2 Assets"), None),
                 (FontFamily::Interface, Some(name)) => (PCWSTR(name.as_ptr()), None),
                 (
                     FontFamily::Brand

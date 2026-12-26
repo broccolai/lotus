@@ -85,6 +85,10 @@ impl PopupLayout {
         self.current != self.target
     }
 
+    pub(super) fn finish(&mut self) {
+        self.progress.snap(1.0);
+    }
+
     pub(super) fn advance(
         &mut self,
         now: Instant,

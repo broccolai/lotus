@@ -7,8 +7,9 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, OBJID_WINDOW,
-    PostThreadMessageW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MOVESIZEEND, OBJID_WINDOW, PostThreadMessageW, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS,
 };
 use windows::core::Error;
 
@@ -21,7 +22,8 @@ pub(super) const RECONCILE_INTERVAL_MS: u32 = 1_000;
 pub(super) const SHUTDOWN_MESSAGE: u32 = REFRESH_MESSAGE + 1;
 pub(super) const IMMEDIATE_RECONCILE_MESSAGE: u32 = REFRESH_MESSAGE + 2;
 
-const TRACKED_EVENTS: [u32; 6] = [
+const TRACKED_EVENTS: [u32; 7] = [
+    EVENT_SYSTEM_MOVESIZEEND,
     EVENT_SYSTEM_FOREGROUND,
     EVENT_OBJECT_DESTROY,
     EVENT_OBJECT_SHOW,
@@ -128,6 +130,20 @@ unsafe extern "system" fn win_event_callback(
         || hwnd.0.is_null()
         || (event != EVENT_SYSTEM_FOREGROUND && object_id != OBJID_WINDOW.0)
     {
+        return;
+    }
+
+    if event == EVENT_SYSTEM_MOVESIZEEND {
+        let time = generation_tick(event_time, unsafe { GetTickCount64() });
+        if let Ok(id) = u64::try_from(hwnd.0.addr())
+            && let Ok(mut registry) = super::TRACKED_WINDOWS.lock()
+            && let Some(entry) = registry.windows.get_mut(&WindowId::new(id))
+            && time >= entry.observed_at
+        {
+            entry.moved = true;
+            drop(registry);
+            super::request_button_sync();
+        }
         return;
     }
 

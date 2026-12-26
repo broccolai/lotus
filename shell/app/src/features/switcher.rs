@@ -15,7 +15,7 @@ use lotus_switcher::scene::SwitcherMotion;
 use lotus_ui::frame::ScheduledSurface;
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_ui::theme::Theme;
-use lotus_windows::applications::activation::foreground_window;
+use lotus_windows::applications::activation::foreground_task;
 use lotus_windows::assets::icon_hydrator::{HydratedSwitcherIcon, SwitcherIconClient};
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::graphics::surface::HiddenSurfaceTrim;
@@ -60,9 +60,6 @@ impl SwitcherRuntime {
         icon_hydrator: SwitcherIconClient,
         applications: Arc<ApplicationView>,
     ) -> Self {
-        if settings.use_acrylic {
-            clear_switcher_accent(&window);
-        }
         Self {
             window,
             reveal_at: None,
@@ -189,7 +186,7 @@ impl SwitcherRuntime {
         preserve_input: bool,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
-        self.present_session(foreground_window(), preserve_input, graphics)
+        self.present_session(foreground_task(), preserve_input, graphics)
             .inspect_err(|_| self.hide())
     }
 

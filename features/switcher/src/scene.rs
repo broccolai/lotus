@@ -498,15 +498,16 @@ impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
         );
         let content_start = presentation.primitives.len();
         self.present_artwork(presentation, item, icon_bounds);
+        let label_inset = self.scaled(6.0).min(bounds.width() * 0.5);
         presentation.push(PresentationPrimitive::Text {
             value: item.item.title.clone(),
             bounds: PresentationRect::new(
-                bounds.left,
+                bounds.left + label_inset,
                 icon_bounds.bottom - self.scaled(4.0),
-                bounds.right,
+                bounds.right - label_inset,
                 bounds.bottom,
             ),
-            style: centered_text(13.0, FontWeight::Normal),
+            style: centered_text(self.scaled(13.0), FontWeight::Normal),
             color: theme.text,
         });
         presentation.translate_y_from(content_start, offset);
@@ -530,7 +531,7 @@ impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
                     .to_uppercase()
                     .to_string(),
                 bounds,
-                style: centered_text(26.0, FontWeight::Semibold),
+                style: centered_text(self.scaled(26.0), FontWeight::Semibold),
                 color: self.theme().accent,
             });
             return;

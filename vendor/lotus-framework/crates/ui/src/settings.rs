@@ -265,6 +265,24 @@ pub fn preference_line<'a, M: 'a>(
     )
 }
 
+/// Keep labels readable at minimum window width. The trailing control can
+/// shrink below its preferred width without moving its right edge.
+pub fn flexible_row<'a, M: 'a>(
+    icon: Icon,
+    label: &str,
+    label_width: u32,
+    control: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    layout::control_row(
+        row![
+            container(layout::icon_label(icon, theme::body(label))).width(label_width),
+            container(control).width(Fill).align_x(iced::Right),
+        ]
+        .align_y(Center)
+        .spacing(GAP),
+    )
+}
+
 /// Match the settings gallery's edges and scroll viewport across preference pages.
 pub fn preferences<'a, M: 'a>(
     groups: impl IntoIterator<Item = Element<'a, M>>,
@@ -273,7 +291,7 @@ pub fn preferences<'a, M: 'a>(
         .padding([0.0, GAP])
         .width(Fill)
         .max_width(864);
-    layout::scroll(container(content).center_x(Fill), None)
+    layout::preference_scroll(container(content).center_x(Fill).into())
 }
 
 /// The group owns both outer insets. Only add space between the line and its details.

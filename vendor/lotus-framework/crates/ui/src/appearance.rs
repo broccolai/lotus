@@ -346,8 +346,10 @@ fn theme_card_grid<M: Clone + 'static>(
 ) -> Element<'static, M> {
     let presets: Vec<_> = presets.into_iter().collect();
     responsive(move |space| {
-        let columns = if space.width < 400.0 {
+        let columns = if space.width < 340.0 {
             2
+        } else if space.width < 460.0 {
+            3
         } else if space.width < 580.0 {
             4
         } else {
@@ -588,10 +590,23 @@ fn backgrounds(
             window.material,
             Event::Material,
         );
-        rows.push(settings::preference_line(Icon::Layers, "Material", choice));
+        rows.push(settings::flexible_row(
+            Icon::Layers,
+            "Material",
+            144,
+            choice,
+        ));
         rows.push(opacity_row(Surface::Window, window.opacity, enabled));
         if !window.translucency_available {
-            rows.push(theme::caption("Translucency is unavailable").into());
+            rows.push(
+                container(theme::caption("Translucency is unavailable"))
+                    .padding(
+                        iced::Padding::ZERO.left(
+                            theme::GAP * 2.0 + crate::icons::GlyphSize::Standard.dips(),
+                        ),
+                    )
+                    .into(),
+            );
         }
     }
     if let Some(overlay) = overlay {
@@ -619,7 +634,7 @@ fn opacity_row(
         Surface::Window => Icon::Sidebar,
         Surface::Overlay => Icon::Overlay,
     };
-    settings::preference_line(icon, label, controls)
+    settings::flexible_row(icon, label, 144, controls)
 }
 
 fn hex(Rgb(red, green, blue): Rgb) -> String {

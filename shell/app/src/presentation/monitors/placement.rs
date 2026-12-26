@@ -52,7 +52,7 @@ impl WindowPlacements {
     pub(crate) fn sync(&mut self, tracker: &WindowTracker, topology: u64) {
         let revisions = (
             topology,
-            tracker.window_revision(),
+            tracker.presentation_revision(),
             tracker.foreground_revision(),
         );
         if self.revisions == Some(revisions) {
@@ -73,6 +73,7 @@ impl WindowPlacements {
             self.foreground = foreground_window();
         }
 
+        let moved = tracker.take_completed_moves();
         let mut records = BTreeMap::new();
         for window in tracker.current_windows() {
             if window.taskbar_suppressed || tracker.fullscreen_window() == Some(window.id) {
@@ -82,13 +83,14 @@ impl WindowPlacements {
             let old = self.records.remove(&key);
             let focus_transition = focus_changed
                 && (Some(window.id) == old_focus || Some(window.id) == self.foreground);
-            let record = if changed || focus_transition || old.is_none() {
-                screens
-                    .capture(key)
-                    .map(|current| Record::observe(old.flatten(), current, screens))
-            } else {
-                old.flatten()
-            };
+            let record =
+                if changed || focus_transition || old.is_none() || moved.contains(&key) {
+                    screens
+                        .capture(key)
+                        .map(|current| Record::observe(old.flatten(), current, screens))
+                } else {
+                    old.flatten()
+                };
             records.insert(key, record);
         }
         self.records = records;

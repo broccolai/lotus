@@ -44,7 +44,7 @@ pub fn return_focus_to_setup(pid: u32) {
     }
 }
 
-pub fn attach(window: &(impl HasWindowHandle + ?Sized), onboarding: bool) -> bool {
+pub fn attach(window: &(impl HasWindowHandle + ?Sized)) -> bool {
     let Ok(handle) = window.window_handle() else {
         return false;
     };
@@ -58,14 +58,12 @@ pub fn attach(window: &(impl HasWindowHandle + ?Sized), onboarding: bool) -> boo
     };
     attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
     attribute(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
-    if onboarding {
-        attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0);
-        // Petal's near-clear native tint leaves the reading pane in charge of colour.
-        let tint = u32::from_le_bytes([0x17, 0x17, 0x1b, 1]);
-        // SAFETY: the window handle remains borrowed throughout this callback.
-        return unsafe { apply_accent(hwnd, Some(tint)) };
-    }
-    attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0)
+    attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0);
+    // Petal's near-clear native tint leaves the reading pane in charge of colour.
+    let tint = u32::from_le_bytes([0x17, 0x17, 0x1b, 1]);
+    // SAFETY: the window handle remains borrowed throughout this callback.
+    (unsafe { apply_accent(hwnd, Some(tint)) })
+        || attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0)
 }
 
 /// Apply a desktop-sampling blur, or clear it when no tint is supplied.

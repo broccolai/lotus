@@ -42,7 +42,7 @@ impl MonitorDock {
         let interaction_revision = model.interaction_revision();
         let hover = lotus_windows::desktop::DragHover::register(window.handle());
         if let Some(target) = &hover {
-            target.update(model.button_slots(&scene));
+            target.update(model.revision(), || model.hover_groups());
         }
         let size = scene.desired_size();
         let physical = NonZeroPhysicalSize::new(size.width(), size.height())
@@ -189,7 +189,7 @@ impl MonitorDock {
         }
         model.mark_replica_display(&mut scene, self.handle());
         if let Some(target) = &self.hover {
-            target.update(model.button_slots(&scene));
+            target.update(model.revision(), || model.hover_groups());
         }
         if scene.interaction().pressed.is_none() {
             self.interaction.release();
@@ -291,6 +291,7 @@ impl MonitorDock {
             &mut self.surface,
             &mut self.presenter,
             &self.scene,
+            self.hover.as_ref(),
         )
     }
 }

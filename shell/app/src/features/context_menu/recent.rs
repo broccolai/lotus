@@ -133,8 +133,8 @@ pub(super) struct Recent {
 }
 
 impl Recent {
-    pub(super) fn pending(&self) -> bool {
-        self.menu.revoked() || (!self.displayed && self.menu.labels().is_some())
+    pub(super) fn pending(&self, pressed: bool) -> bool {
+        self.menu.revoked() || (!pressed && !self.displayed && self.menu.labels().is_some())
     }
 }
 
@@ -170,7 +170,10 @@ impl ContextMenuRuntime {
         dock: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<usize, AppError> {
-        if !self.recent.as_ref().is_some_and(Recent::pending)
+        if !self
+            .recent
+            .as_ref()
+            .is_some_and(|recent| recent.pending(self.surface.pointer_pressed()))
             || self.surface.has_pending_events()
         {
             return Ok(0);

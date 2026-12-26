@@ -40,6 +40,7 @@ pub(crate) struct LauncherRuntime {
     usage_store: UsageHistory,
     assets: LauncherAssets,
     scene: Option<LauncherScene>,
+    result_generation: u64,
     available_size: Option<NonZeroPhysicalSize>,
     presentation: Option<SearchPresentation>,
     theme: Theme,
@@ -74,6 +75,7 @@ impl LauncherRuntime {
             usage_store,
             assets: LauncherAssets::new(icon_hydrator),
             scene: None,
+            result_generation: 0,
             available_size: None,
             presentation: None,
             theme: theme.clone(),
@@ -237,6 +239,7 @@ impl LauncherRuntime {
         self.assets
             .bind(&mut scene, self.controller.results(), &self.settings);
         // Old row coordinates must not carry over to a replacement result list.
+        self.result_generation = self.result_generation.wrapping_add(1);
         self.surface.discard_result_pointer();
         self.scene = Some(scene);
         Ok(())
@@ -246,7 +249,7 @@ impl LauncherRuntime {
         if let Some(calculation) = self.controller.selected_calculation() {
             return vec![LauncherResult::calculator(
                 format!("= {}", calculation.value),
-                DockIcon::Embedded(EmbeddedIcon::FluentCalculator),
+                DockIcon::Embedded(EmbeddedIcon::Calculator),
             )];
         }
         if self.controller.mode() == SearchMode::Commands {
@@ -270,15 +273,19 @@ impl LauncherRuntime {
                     .to_string_lossy();
                 LauncherResult {
                     title: format!("{name}  ·  {parent}"),
-                    icon: Some(DockIcon::Embedded(EmbeddedIcon::FluentOpen)),
+                    icon: Some(DockIcon::Embedded(EmbeddedIcon::File)),
                     kind: lotus_search::scene::LauncherResultKind::File,
                 }
             }))
             .collect()
     }
 
-    pub(crate) fn record_successful_launch(&mut self, entry: &ApplicationEntry) {
-        if self.controller.record_launch(entry) {
+    pub(crate) fn record_successful_launch(
+        &mut self,
+        entry: &ApplicationEntry,
+        query: &str,
+    ) {
+        if self.controller.record_launch(entry, query) {
             self.usage_store.save(self.controller.usage());
         }
     }
@@ -386,16 +393,17 @@ impl LauncherRuntime {
 
 const fn command_icon(command: CommandId) -> DockIcon {
     let asset = match command {
-        CommandId::OpenFiles => EmbeddedIcon::FluentOpen,
-        CommandId::OpenSettings => EmbeddedIcon::FluentSettings,
-        CommandId::OpenNetworkConnections => EmbeddedIcon::FluentNetwork,
-        CommandId::OpenVolumeMixer => EmbeddedIcon::FluentVolume,
-        CommandId::OpenNotificationArea => EmbeddedIcon::FluentTray,
-        CommandId::ShowDesktop | CommandId::TaskManager => EmbeddedIcon::FluentDesktop,
-        CommandId::LockComputer => EmbeddedIcon::FluentLock,
-        CommandId::RestartComputer => EmbeddedIcon::FluentRestart,
-        CommandId::ShutDownComputer => EmbeddedIcon::FluentPower,
-        CommandId::SignOut | CommandId::QuitLotus => EmbeddedIcon::FluentDismiss,
+        CommandId::OpenFiles => EmbeddedIcon::Folder,
+        CommandId::OpenSettings => EmbeddedIcon::Settings,
+        CommandId::OpenNetworkConnections => EmbeddedIcon::Network,
+        CommandId::OpenVolumeMixer => EmbeddedIcon::Mixer,
+        CommandId::OpenNotificationArea => EmbeddedIcon::Tray,
+        CommandId::ShowDesktop | CommandId::TaskManager => EmbeddedIcon::Desktop,
+        CommandId::LockComputer => EmbeddedIcon::Lock,
+        CommandId::RestartComputer => EmbeddedIcon::Restart,
+        CommandId::ShutDownComputer => EmbeddedIcon::Power,
+        CommandId::SignOut => EmbeddedIcon::SignOut,
+        CommandId::QuitLotus => EmbeddedIcon::Dismiss,
     };
     DockIcon::Embedded(asset)
 }

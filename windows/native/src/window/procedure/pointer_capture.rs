@@ -1,8 +1,8 @@
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_RBUTTONDOWN,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
 };
 
 use super::{
@@ -21,7 +21,9 @@ pub(super) fn dispatch(
     let shift = wparam.0 & MK_SHIFT.0 as usize != 0;
     let event = match message {
         WM_MOUSEMOVE => {
-            begin_mouse_leave_tracking(hwnd);
+            if !should_forward_move(hwnd) {
+                return Some(LRESULT(0));
+            }
             let (x, y) = client_point_from_lparam(lparam);
             PointerEvent::Moved { x, y }
         }
@@ -57,13 +59,22 @@ pub(super) fn dispatch(
             };
             let (x, y) = client_point_from_lparam(lparam);
             // Keep the mouse message's modifiers across queued UI work.
-            PointerEvent::LeftButtonReleased {
+            let released = PointerEvent::LeftButtonReleased {
                 x,
                 y,
                 shift_held: shift_at_press || shift,
-            }
+            };
+            finish_press(hwnd, released);
+            return Some(LRESULT(0));
+        }
+        WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_KILLFOCUS if is_context_menu_window(hwnd) => {
+            push_pointer_event(hwnd, PointerEvent::Left);
+            return None;
         }
         WM_CANCELMODE | WM_CAPTURECHANGED => {
+            if message == WM_CANCELMODE && is_context_menu_window(hwnd) {
+                push_pointer_event(hwnd, PointerEvent::Left);
+            }
             cancel_pointer_if_pressed(hwnd);
             return Some(LRESULT(0));
         }
@@ -73,13 +84,23 @@ pub(super) fn dispatch(
     Some(LRESULT(0))
 }
 
-fn begin_mouse_leave_tracking(hwnd: HWND) {
+fn should_forward_move(hwnd: HWND) -> bool {
+    let mut forward = false;
     with_window_state(hwnd, |state| {
-        if state.tracking_mouse_leave.get() {
-            return;
-        }
-        if track_pointer_leave(hwnd) {
-            state.tracking_mouse_leave.set(true);
+        let tracked = state.tracking_mouse_leave.get() || track_pointer_leave(hwnd);
+        state.tracking_mouse_leave.set(tracked);
+        // Untracked hover can stick, but a drag still needs every move.
+        forward = tracked || state.left_press_shift.get().is_some();
+    });
+    forward
+}
+
+fn finish_press(hwnd: HWND, event: PointerEvent) {
+    with_window_state(hwnd, |state| {
+        state.push_pointer(hwnd, event);
+        // Leave can clear a pending click, so deliver it only after the press ends.
+        if !state.tracking_mouse_leave.get() {
+            state.push_pointer(hwnd, PointerEvent::Left);
         }
     });
 }
@@ -90,7 +111,7 @@ fn cancel_pointer_if_pressed(hwnd: HWND) {
         was_pressed = state.left_press_shift.take().is_some();
     });
     if was_pressed {
-        push_pointer_event(hwnd, PointerEvent::Cancelled);
+        finish_press(hwnd, PointerEvent::Cancelled);
     }
     release_pointer(hwnd);
 }

@@ -71,7 +71,7 @@ pub(crate) fn project(
     if settings.show_volume_status {
         items.push(SystemStatusItem::icon(
             SystemStatusKind::Volume,
-            EmbeddedIcon::FluentVolume,
+            EmbeddedIcon::Volume,
         ));
     }
     if settings.show_hdr_status {
@@ -82,16 +82,16 @@ pub(crate) fn project(
     }
     if settings.show_network_status {
         let item = if snapshot.ethernet {
-            SystemStatusItem::symbol(SystemStatusKind::Network, '\u{E839}')
+            SystemStatusItem::icon(SystemStatusKind::Network, EmbeddedIcon::Ethernet)
         } else {
-            SystemStatusItem::icon(SystemStatusKind::Network, EmbeddedIcon::FluentNetwork)
+            SystemStatusItem::icon(SystemStatusKind::Network, EmbeddedIcon::Network)
         };
         items.push(item);
     }
     if settings.show_background_apps_status {
         items.push(SystemStatusItem::icon(
             SystemStatusKind::BackgroundApps,
-            EmbeddedIcon::FluentTray,
+            EmbeddedIcon::Tray,
         ));
     }
     if settings.show_date_time_status {

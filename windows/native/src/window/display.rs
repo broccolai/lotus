@@ -156,7 +156,23 @@ pub(crate) fn secondary_displays() -> Result<Vec<Display>> {
 }
 
 pub(crate) fn all_displays() -> Result<Vec<Display>> {
-    let mut displays = Vec::new();
+    Ok(enumerate_displays()?.displays)
+}
+
+/// Placement recovery must distinguish an unreadable monitor from a disconnected one.
+pub(crate) fn complete_display_snapshot() -> Option<Vec<Display>> {
+    let snapshot = enumerate_displays().ok()?;
+    (!snapshot.incomplete).then_some(snapshot.displays)
+}
+
+#[derive(Default)]
+struct DisplayEnumeration {
+    displays: Vec<Display>,
+    incomplete: bool,
+}
+
+fn enumerate_displays() -> Result<DisplayEnumeration> {
+    let mut displays = DisplayEnumeration::default();
     unsafe {
         EnumDisplayMonitors(
             None,
@@ -175,9 +191,10 @@ unsafe extern "system" fn collect_display(
     _bounds: *mut RECT,
     state: LPARAM,
 ) -> BOOL {
-    let displays = unsafe { &mut *(state.0 as *mut Vec<Display>) };
-    if let Ok(display) = display_info(monitor) {
-        displays.push(display);
+    let snapshot = unsafe { &mut *(state.0 as *mut DisplayEnumeration) };
+    match display_info(monitor) {
+        Ok(display) => snapshot.displays.push(display),
+        Err(_) => snapshot.incomplete = true,
     }
     BOOL(1)
 }

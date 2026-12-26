@@ -8,6 +8,8 @@ use lotus_ui::geometry::{
 use lotus_ui::icon::Icon;
 use lotus_ui::theme::Theme;
 
+mod controls;
+pub use controls::{Control, VolumeAction};
 mod entries;
 mod presentation;
 mod tray;
@@ -21,7 +23,8 @@ const NAVIGATION_SIDE_DIP: u32 = 40;
 const ICON_DIP: u32 = 20;
 const PADDING_DIP: u32 = 4;
 const GAP_DIP: u32 = 4;
-const APP_WIDTH_DIP: u32 = 196;
+const MENU_WIDTH_DIP: u32 = 196;
+const APP_WIDTH_DIP: u32 = 232;
 const APP_ROW_DIP: u32 = 42;
 pub const RECENT_PREFIX: &str = "Recent  ·  ";
 pub const LABEL_SIZE_DIP: f32 = 13.5;
@@ -42,6 +45,30 @@ pub fn order_picker_windows(
     foreground: Option<TrackedWindowKey>,
     recent: &[TrackedWindowKey],
 ) -> Vec<WindowInfo> {
+    picker_order(
+        windows,
+        foreground,
+        recent,
+        WindowInfo::clone,
+        WindowInfo::key,
+    )
+}
+
+pub fn order_picker_keys(
+    windows: &[WindowInfo],
+    foreground: Option<TrackedWindowKey>,
+    recent: &[TrackedWindowKey],
+) -> Vec<TrackedWindowKey> {
+    picker_order(windows, foreground, recent, WindowInfo::key, |key| *key)
+}
+
+fn picker_order<T>(
+    windows: &[WindowInfo],
+    foreground: Option<TrackedWindowKey>,
+    recent: &[TrackedWindowKey],
+    project: impl Fn(&WindowInfo) -> T,
+    key: impl Fn(&T) -> TrackedWindowKey,
+) -> Vec<T> {
     let mut ordered = Vec::with_capacity(windows.len());
     for window in foreground
         .and_then(|key| windows.iter().find(|window| window.key() == key))
@@ -53,11 +80,8 @@ pub fn order_picker_windows(
         )
         .chain(windows.iter())
     {
-        if !ordered
-            .iter()
-            .any(|existing: &WindowInfo| existing.key() == window.key())
-        {
-            ordered.push(window.clone());
+        if !ordered.iter().any(|existing| key(existing) == window.key()) {
+            ordered.push(project(window));
         }
     }
     ordered
@@ -100,6 +124,7 @@ pub enum PowerAction {
 pub enum PopupAction {
     System(SystemAction),
     Power(PowerAction),
+    Control(Control),
     App {
         action: AppMenuAction,
         identity: String,
@@ -116,6 +141,9 @@ pub enum PopupAction {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PopupSymbol {
+    Volume,
+    Muted,
+    Mixer,
     Power,
     Lock,
     Restart,
@@ -199,6 +227,7 @@ pub struct TrayItem<Asset> {
 
 enum PopupKind<Asset> {
     Tray(Vec<TrayItem<Asset>>),
+    Controls(controls::Panel),
     System,
     Power,
     FileLocation(String),
@@ -525,6 +554,7 @@ impl<Asset: Clone> DockPopup<Asset> {
         match self.kind {
             PopupKind::Picker { style, .. } => Some(style),
             PopupKind::Tray(_)
+            | PopupKind::Controls(_)
             | PopupKind::System
             | PopupKind::Power
             | PopupKind::FileLocation(_)
@@ -574,7 +604,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             .or_else(|| self.hovered.map(|(index, _)| index))
             .or_else(|| {
                 (matches!(self.selected, PopupSelection::Default)
-                    && !matches!(self.kind, PopupKind::Power))
+                    && !matches!(self.kind, PopupKind::Power | PopupKind::Controls(_)))
                 .then_some(self.offset)
             })?;
         self.visible_entries()

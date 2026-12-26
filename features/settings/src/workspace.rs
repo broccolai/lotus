@@ -3,7 +3,7 @@ use iced::widget::{Space, button, column, container, mouse_area, row, text};
 use iced::{Center, Element, Fill, Font, Theme, font};
 use lotus_framework_ui::controls::IconButton;
 use lotus_framework_ui::icons::Icon;
-use lotus_framework_ui::{layout, popup, surfaces, theme};
+use lotus_framework_ui::{layout, popup, settings, surfaces, theme};
 use lotus_settings_protocol::DesktopMode;
 
 use super::{ACTIVE_SETTINGS_PAGE, Message, Page, Settings};
@@ -16,33 +16,35 @@ pub(super) fn wordmark(size: f32) -> iced::widget::Text<'static> {
 }
 
 pub(super) fn sidebar(app: &Settings) -> lotus_framework_ui::desktop::Window<'_, Message> {
-    let navigation = iced::widget::responsive(move |size| navigation(app, size.height));
+    let navigation = navigation(app);
     let accent = app.session.as_ref().map_or_else(
         || theme::Preset::Lotus.palette().accent,
         |session| session.draft.accent(),
     );
-    lotus_framework_ui::desktop::Window::sidebar(navigation.into(), 208.0, accent)
+    lotus_framework_ui::desktop::Window::sidebar(navigation, 192.0, accent)
 }
 
 pub(super) fn page(body: Element<'_, Message>) -> Element<'_, Message> {
+    const INSET: f32 = 24.0;
     let drag = mouse_area(Space::new().height(16).width(Fill)).on_press(Message::Drag);
     container(column![drag, body])
-        .padding(iced::Padding::new(0.0).horizontal(24).bottom(16))
+        // Let the scroll area spend part of the page inset on its track.
+        .padding(
+            iced::Padding::ZERO
+                .left(INSET)
+                .right(INSET - layout::SCROLLBAR_GUTTER)
+                .bottom(16),
+        )
         .width(Fill)
         .height(Fill)
         .into()
 }
 
-fn navigation(app: &Settings, height: f32) -> Element<'static, Message> {
-    let compact = height < 540.0;
+fn navigation(app: &Settings) -> Element<'static, Message> {
     let header = mouse_area(
-        container(wordmark(22.0))
-            .center_y(if compact {
-                44
-            } else {
-                52
-            })
-            .padding([0, 20])
+        container(wordmark(20.0))
+            .center_y(32)
+            .padding([0, 8])
             .width(Fill),
     )
     .on_press(Message::Drag);
@@ -50,30 +52,50 @@ fn navigation(app: &Settings, height: f32) -> Element<'static, Message> {
         .hint("Close")
         .view();
     let enabled = !app.support.restart_required();
-    let update_available = app
-        .updates
-        .as_ref()
-        .is_some_and(super::updates::Updates::available);
-    let entry = |page| destination(page, app.page, enabled, height, update_available);
+    let entry = |page: Page, icon: Icon| {
+        // Recovery is part of About. The discard dialog returns to the active row.
+        let selected =
+            page == app.page || (page == Page::About && app.page == Page::Support);
+        let update = page == Page::About
+            && app
+                .updates
+                .as_ref()
+                .is_some_and(super::updates::Updates::available);
+        settings::Destination {
+            id: Some(if selected {
+                ACTIVE_SETTINGS_PAGE
+            } else {
+                page.title()
+            }),
+            label: if update {
+                "Update available"
+            } else {
+                page.title()
+            },
+            selected,
+            on_select: enabled.then_some(Message::Page(page)),
+        }
+        .rail_control(if update {
+            Icon::Import
+        } else {
+            icon
+        })
+    };
     column![
         row![header, close].align_y(Center),
-        Space::new().height(if compact {
-            0
-        } else {
-            20
-        }),
-        entry(Page::General),
-        entry(Page::Appearance),
-        entry(Page::Apps),
-        container(layout::separator()).padding([8, 16]),
-        entry(Page::Taskbar),
-        entry(Page::Status),
-        entry(Page::Search),
+        Space::new().height(12),
+        entry(Page::General, Icon::Settings),
+        entry(Page::Appearance, Icon::Palette),
+        entry(Page::Apps, crate::icons::TRAY),
+        container(layout::separator()).padding(8),
+        entry(Page::Taskbar, Icon::Monitor),
+        entry(Page::Status, Icon::Bell),
+        entry(Page::Search, Icon::Search),
+        entry(Page::About, Icon::Info),
         mouse_area(Space::new().height(Fill).width(Fill)).on_press(Message::Drag),
-        entry(Page::About),
     ]
     .spacing(4)
-    .padding(16)
+    .padding(iced::Padding::from(16).top(24))
     .height(Fill)
     .into()
 }
@@ -95,84 +117,6 @@ pub(super) fn footer_action(
         .into()
 }
 
-fn destination(
-    page: Page,
-    active: Page,
-    enabled: bool,
-    height: f32,
-    update_available: bool,
-) -> Element<'static, Message> {
-    let selected = page == active || (page == Page::About && active == Page::Support);
-    let marker = container(Space::new().width(3).height(20)).style(move |theme: &Theme| {
-        if selected {
-            container::Style::default()
-                .background(theme.palette().text)
-                .border(iced::border::rounded(2))
-        } else {
-            container::Style::default()
-        }
-    });
-    let invite = page == Page::About && update_available;
-    let content = if page == Page::About {
-        let label: Element<'static, Message> = if invite {
-            row![Icon::Import.glyph(), theme::body("update available")]
-                .spacing(8)
-                .align_y(Center)
-                .into()
-        } else {
-            theme::body("about").into()
-        };
-        row![
-            marker,
-            container(label).center_x(Fill),
-            Space::new().width(3)
-        ]
-    } else {
-        row![marker, theme::body(page.title().to_lowercase())].spacing(13)
-    };
-    let item = button(container(content.align_y(Center)).center_y(Fill))
-        .width(Fill)
-        .height(if height < 540.0 {
-            36
-        } else {
-            44
-        })
-        .padding([0, 4])
-        .on_press_maybe(enabled.then_some(Message::Page(page)))
-        .style(move |theme, state| {
-            let opacity = match state {
-                button::Status::Pressed => 0.18,
-                button::Status::Hovered if selected || invite => 0.16,
-                _ if selected => 0.12,
-                _ if invite => 0.08,
-                button::Status::Hovered => 0.07,
-                _ => 0.0,
-            };
-            let ink = theme.palette().text;
-            button::Style {
-                background: Some(iced::Color::WHITE.scale_alpha(opacity * 2.5).into()),
-                text_color: ink.scale_alpha(if state == button::Status::Disabled {
-                    0.5
-                } else {
-                    1.0
-                }),
-                border: iced::border::rounded(6),
-                ..Default::default()
-            }
-        });
-    if !enabled {
-        return item.into();
-    }
-    // Every destination is a keyboard target. The discard dialog returns
-    // focus to the current one, including About while viewing recovery.
-    let id = if selected {
-        ACTIVE_SETTINGS_PAGE
-    } else {
-        page.title()
-    };
-    popup::trigger_control(id, item, Message::Page(page))
-}
-
 /// Match the centered content and side insets of `settings::preferences`
 /// for controls that stay outside the scrolling viewport.
 pub(super) fn fixed_strip<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
@@ -183,6 +127,7 @@ pub(super) fn fixed_strip<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Elem
             .padding([0, 8]),
     )
     .center_x(Fill)
+    .padding(iced::Padding::ZERO.right(layout::SCROLLBAR_GUTTER))
     .into()
 }
 
@@ -192,7 +137,7 @@ pub(super) fn section<'a, M: 'a>(
 ) -> Element<'a, M> {
     column![
         lotus_framework_ui::workspace::heading(title, None, None),
-        lotus_framework_ui::settings::preference_group(items)
+        settings::preference_group(items)
     ]
     .spacing(8)
     .into()
@@ -287,6 +232,7 @@ pub(super) fn identity(
         gap(6),
         tools,
     ]
+    .padding(iced::Padding::ZERO.right(layout::SCROLLBAR_GUTTER))
     .align_x(Center)
     .width(Fill)
     .height(Fill)

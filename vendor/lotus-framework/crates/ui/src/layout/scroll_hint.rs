@@ -25,15 +25,9 @@ pub(crate) struct Area<'a, M> {
 }
 
 impl<'a, M: 'a> Area<'a, M> {
-    pub(super) fn new(content: impl Into<Element<'a, M>>, spacing: Option<f32>) -> Self {
+    pub(super) fn new(content: impl Into<Element<'a, M>>, hit_width: f32) -> Self {
         // Leave track clicks, grabbing, scroll offsets and focus to Iced. The
         // narrow visual thumb never changes the hit area or content width.
-        // Edge-to-edge lists have no spare gutter next to row actions.
-        let hit_width = if spacing.is_some() {
-            SCROLLBAR_WIDTH
-        } else {
-            SCROLLBAR_GAP
-        };
         let bar = scrollable::Scrollbar::default()
             .width(hit_width)
             .scroller_width(ACTIVE_WIDTH);
@@ -48,12 +42,12 @@ impl<'a, M: 'a> Area<'a, M> {
                 style.vertical_rail.scroller.border = iced::Border::default();
                 style
             });
-        let scroll = if let Some(gap) = spacing {
-            scroll.spacing(gap)
-        } else {
-            scroll
-        };
         Self { scroll, hit_width }
+    }
+
+    pub(super) fn spacing(mut self, gap: f32) -> Self {
+        self.scroll = self.scroll.spacing(gap);
+        self
     }
 
     pub(crate) fn id(self, id: impl Into<widget::Id>) -> Self {

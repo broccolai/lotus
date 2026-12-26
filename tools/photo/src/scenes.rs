@@ -92,7 +92,7 @@ fn search(
     scene.set_footer_time("9:41 AM");
     let size = scene.desired_size();
     Ok(RenderedScene {
-        presentation: scene.render_presentation(EmbeddedIcon::FluentSearch),
+        presentation: scene.render_presentation(EmbeddedIcon::Search),
         size: surface(size.width(), size.height())?,
     })
 }
@@ -120,7 +120,7 @@ fn switcher(
         .ok_or(SceneError::InvalidScene("switcher selected index or DPI"))?;
     let size = scene.desired_size();
     Ok(RenderedScene {
-        presentation: scene.presentation(EmbeddedIcon::FluentDismiss),
+        presentation: scene.presentation(EmbeddedIcon::Dismiss),
         size: surface(size.width(), size.height())?,
     })
 }

@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use lotus_windows::applications::activation::foreground_window;
+use lotus_windows::applications::activation::foreground_task;
 use lotus_windows::applications::window_tracker::{WindowTracker, WindowTrackerEvent};
 use lotus_windows::diagnostics::responsiveness::{METRICS, TrackerUiPhase};
 use lotus_windows::graphics::DeviceState;
@@ -151,7 +151,7 @@ pub(super) fn drain_tracker_snapshot(
         } else if titles_only {
             context.dock_model.refresh_titles(windows);
         }
-        let foreground = foreground_window();
+        let foreground = foreground_task();
         context.dock_model.record_foreground(foreground);
         context
             .shell

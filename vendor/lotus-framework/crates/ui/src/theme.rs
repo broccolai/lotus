@@ -206,7 +206,7 @@ pub(crate) fn reading_background(theme: &Theme) -> Color {
 
 pub(crate) fn workspace_color(background: Rgb) -> Color {
     if background == Preset::Smoked.palette().background {
-        Color::from_rgb8(27, 26, 27)
+        Color::from_rgb8(25, 24, 25)
     } else {
         color(background)
     }
@@ -214,15 +214,15 @@ pub(crate) fn workspace_color(background: Rgb) -> Color {
 
 /// Only the Smoked workspace gets the neutral glass treatment. Floating
 /// controls and custom colours retain their own palette and opacity.
-pub(crate) fn workspace_glass(theme: &Theme) -> (Color, Option<Color>) {
+pub(crate) fn workspace_glass(theme: &Theme) -> Color {
     use iced::theme::Base as _;
 
     if theme.name() != Preset::Smoked.name() {
-        return (reading_background(theme), None);
+        return reading_background(theme);
     }
     let mut base = workspace_color(Preset::Smoked.palette().background);
-    // The default 52% setting yields a 78% reading pane. Solid stays solid.
-    base.a = 1.0 - (1.0 - theme.palette().background.a) * (0.22 / 0.48);
-    let shade = Color::from_rgb8(19, 18, 19).scale_alpha(1.0 / 3.0);
-    (base, Some(shade))
+    // Match the average transmission of the previous shaded pane at every
+    // window opacity. Solid windows still block the backdrop completely.
+    base.a = 1.0 - (1.0 - theme.palette().background.a) * (0.22 / 0.48) * (5.0 / 6.0);
+    base
 }

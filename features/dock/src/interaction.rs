@@ -104,15 +104,15 @@ impl DockInteraction {
         x: i32,
         y: i32,
     ) -> bool {
-        if let Some(candidate) = &mut self.candidate {
-            // A vertical excursion disarms the click without lifting the icon.
-            candidate.crossed_vertical |=
-                candidate.origin_y.abs_diff(y) >= self.threshold.vertical;
-        }
-        self.track_drag(scene, x) | scene.set_hovered(target)
+        self.track_drag(scene, x, y) | scene.set_hovered(target)
     }
 
-    fn track_drag<Asset: Clone>(&mut self, scene: &mut DockScene<Asset>, x: i32) -> bool {
+    fn track_drag<Asset: Clone>(
+        &mut self,
+        scene: &mut DockScene<Asset>,
+        x: i32,
+        y: i32,
+    ) -> bool {
         let pressed = scene.interaction().pressed;
         if let Some(drag) = scene.drag() {
             return if pressed == Some(DockHitTarget::Item(drag.source_index)) {
@@ -121,7 +121,7 @@ impl DockInteraction {
                 self.cancel(scene)
             };
         }
-        let Some(candidate) = self.candidate else {
+        let Some(candidate) = &mut self.candidate else {
             return false;
         };
         // A geometry refresh can invalidate the press independently of the model.
@@ -129,12 +129,15 @@ impl DockInteraction {
             return self.cancel(scene);
         }
         if candidate.origin_x.abs_diff(x) < self.threshold.horizontal {
+            // A vertical excursion disarms the click without lifting the icon.
+            candidate.crossed_vertical |=
+                candidate.origin_y.abs_diff(y) >= self.threshold.vertical;
             return false;
         }
-        self.candidate = None;
         if !scene.begin_drag(candidate.source_index, candidate.origin_x) {
             return self.cancel(scene);
         }
+        self.candidate = None;
         scene.update_drag(x);
         true
     }
@@ -178,10 +181,11 @@ impl DockInteraction {
         scene: &mut DockScene<Asset>,
         released_over: Option<DockHitTarget>,
         x: i32,
+        y: i32,
     ) -> DockInteractionOutcome {
         // Capture can deliver button-up outside the dock, or before a move
-        // reaches us. Use that final x with the same placement as the preview.
-        let mut changed = self.track_drag(scene, x);
+        // reaches us. Apply both thresholds to the final position.
+        let mut changed = self.track_drag(scene, x, y);
         let pressed = scene.interaction().pressed;
         changed |= scene.set_pressed(None) | scene.set_hovered(released_over);
         let candidate = self.candidate.take();

@@ -11,111 +11,50 @@ use crate::diagnostics::responsiveness::CacheClass;
 use crate::graphics::resource_cache::BoundedResourceCache;
 
 const LOTUS_PIXEL_SVG: &[u8] = include_bytes!("../../assets/ui/lotus-pixel.svg");
-const FLUENT_CALCULATOR_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/calculator-24-regular.svg");
-const FLUENT_POWER_SVG: &[u8] = include_bytes!("../../assets/fluent/power-24-regular.svg");
-const FLUENT_VOLUME_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/speaker-2-24-regular.svg");
-const FLUENT_NETWORK_SVG: &[u8] = include_bytes!("../../assets/fluent/wifi-24-regular.svg");
-const FLUENT_SETTINGS_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/settings-24-regular.svg");
-const FLUENT_TRAY_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/chevron-up-24-regular.svg");
-const FLUENT_DISMISS_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/dismiss-24-regular.svg");
-const FLUENT_DESKTOP_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/desktop-24-regular.svg");
-const FLUENT_LOCK_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/lock-closed-24-regular.svg");
-const FLUENT_RESTART_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/arrow-clockwise-24-regular.svg");
-const FLUENT_SEARCH_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/search-24-regular.svg");
-const FLUENT_MUSIC_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/music-note-24-regular.svg");
-const FLUENT_PREVIOUS_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/previous-24-regular.svg");
-const FLUENT_PLAY_SVG: &[u8] = include_bytes!("../../assets/fluent/play-24-regular.svg");
-const FLUENT_PAUSE_SVG: &[u8] = include_bytes!("../../assets/fluent/pause-24-regular.svg");
-const FLUENT_NEXT_SVG: &[u8] = include_bytes!("../../assets/fluent/next-24-regular.svg");
-const FLUENT_OPEN_SVG: &[u8] = include_bytes!("../../assets/fluent/open-24-regular.svg");
-const FLUENT_PIN_SVG: &[u8] = include_bytes!("../../assets/fluent/pin-24-regular.svg");
-const FLUENT_PIN_OFF_SVG: &[u8] =
-    include_bytes!("../../assets/fluent/pin-off-24-regular.svg");
 const MAX_RASTER_DIMENSION: u32 = 4_096;
 const SVG_RASTER_CACHE_BYTES: usize = 2 * 1024 * 1024;
-const EMBEDDED_ICONS: [EmbeddedIcon; 20] = [
-    EmbeddedIcon::LotusPixel,
-    EmbeddedIcon::FluentCalculator,
-    EmbeddedIcon::FluentPower,
-    EmbeddedIcon::FluentVolume,
-    EmbeddedIcon::FluentNetwork,
-    EmbeddedIcon::FluentSettings,
-    EmbeddedIcon::FluentTray,
-    EmbeddedIcon::FluentDismiss,
-    EmbeddedIcon::FluentDesktop,
-    EmbeddedIcon::FluentLock,
-    EmbeddedIcon::FluentRestart,
-    EmbeddedIcon::FluentSearch,
-    EmbeddedIcon::FluentMusic,
-    EmbeddedIcon::FluentPrevious,
-    EmbeddedIcon::FluentPlay,
-    EmbeddedIcon::FluentPause,
-    EmbeddedIcon::FluentNext,
-    EmbeddedIcon::FluentOpen,
-    EmbeddedIcon::FluentPin,
-    EmbeddedIcon::FluentPinOff,
+
+macro_rules! solid {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            "../../../../presentation/assets/iconaut/",
+            $name,
+            ".svg"
+        ))
+    };
+}
+
+const EMBEDDED_ICONS: &[(EmbeddedIcon, &[u8])] = &[
+    (EmbeddedIcon::LotusPixel, LOTUS_PIXEL_SVG),
+    (EmbeddedIcon::Calculator, solid!("calculator")),
+    (EmbeddedIcon::Power, solid!("power")),
+    (EmbeddedIcon::Volume, solid!("volume")),
+    (EmbeddedIcon::Muted, solid!("volume-mute")),
+    (EmbeddedIcon::Mixer, solid!("sliders")),
+    (EmbeddedIcon::Network, solid!("wifi")),
+    (EmbeddedIcon::Ethernet, solid!("router")),
+    (EmbeddedIcon::Settings, solid!("settings")),
+    (EmbeddedIcon::Tray, solid!("layout-grid")),
+    (EmbeddedIcon::Dismiss, solid!("close")),
+    (EmbeddedIcon::Desktop, solid!("desktop")),
+    (EmbeddedIcon::Lock, solid!("lock")),
+    (EmbeddedIcon::Restart, solid!("refresh")),
+    (EmbeddedIcon::Search, solid!("search")),
+    (EmbeddedIcon::Music, solid!("music")),
+    (EmbeddedIcon::Previous, solid!("skip-back")),
+    (EmbeddedIcon::Play, solid!("play")),
+    (EmbeddedIcon::Pause, solid!("pause")),
+    (EmbeddedIcon::Next, solid!("skip-forward")),
+    (EmbeddedIcon::Open, solid!("external-link")),
+    (EmbeddedIcon::Pin, solid!("pin")),
+    (EmbeddedIcon::PinOff, solid!("pin-off")),
+    (EmbeddedIcon::Image, solid!("image")),
+    (EmbeddedIcon::SignOut, solid!("log-out")),
+    (EmbeddedIcon::Folder, solid!("folder")),
+    (EmbeddedIcon::ChevronLeft, solid!("chevron-left")),
+    (EmbeddedIcon::ChevronRight, solid!("chevron-right")),
+    (EmbeddedIcon::File, solid!("file")),
 ];
-
-const fn source(icon: EmbeddedIcon) -> &'static [u8] {
-    match icon {
-        EmbeddedIcon::LotusPixel => LOTUS_PIXEL_SVG,
-        EmbeddedIcon::FluentCalculator => FLUENT_CALCULATOR_SVG,
-        EmbeddedIcon::FluentPower => FLUENT_POWER_SVG,
-        EmbeddedIcon::FluentVolume => FLUENT_VOLUME_SVG,
-        EmbeddedIcon::FluentNetwork => FLUENT_NETWORK_SVG,
-        EmbeddedIcon::FluentSettings => FLUENT_SETTINGS_SVG,
-        EmbeddedIcon::FluentTray => FLUENT_TRAY_SVG,
-        EmbeddedIcon::FluentDismiss => FLUENT_DISMISS_SVG,
-        EmbeddedIcon::FluentDesktop => FLUENT_DESKTOP_SVG,
-        EmbeddedIcon::FluentLock => FLUENT_LOCK_SVG,
-        EmbeddedIcon::FluentRestart => FLUENT_RESTART_SVG,
-        EmbeddedIcon::FluentSearch => FLUENT_SEARCH_SVG,
-        EmbeddedIcon::FluentMusic => FLUENT_MUSIC_SVG,
-        EmbeddedIcon::FluentPrevious => FLUENT_PREVIOUS_SVG,
-        EmbeddedIcon::FluentPlay => FLUENT_PLAY_SVG,
-        EmbeddedIcon::FluentPause => FLUENT_PAUSE_SVG,
-        EmbeddedIcon::FluentNext => FLUENT_NEXT_SVG,
-        EmbeddedIcon::FluentOpen => FLUENT_OPEN_SVG,
-        EmbeddedIcon::FluentPin => FLUENT_PIN_SVG,
-        EmbeddedIcon::FluentPinOff => FLUENT_PIN_OFF_SVG,
-    }
-}
-
-const fn is_interface_symbol(icon: EmbeddedIcon) -> bool {
-    matches!(
-        icon,
-        EmbeddedIcon::FluentCalculator
-            | EmbeddedIcon::FluentPower
-            | EmbeddedIcon::FluentVolume
-            | EmbeddedIcon::FluentNetwork
-            | EmbeddedIcon::FluentSettings
-            | EmbeddedIcon::FluentTray
-            | EmbeddedIcon::FluentDismiss
-            | EmbeddedIcon::FluentDesktop
-            | EmbeddedIcon::FluentLock
-            | EmbeddedIcon::FluentRestart
-            | EmbeddedIcon::FluentSearch
-            | EmbeddedIcon::FluentMusic
-            | EmbeddedIcon::FluentPrevious
-            | EmbeddedIcon::FluentPlay
-            | EmbeddedIcon::FluentPause
-            | EmbeddedIcon::FluentNext
-            | EmbeddedIcon::FluentOpen
-            | EmbeddedIcon::FluentPin
-            | EmbeddedIcon::FluentPinOff
-    )
-}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct RasterSize {
@@ -192,10 +131,10 @@ pub(super) struct EmbeddedIconCache {
 impl EmbeddedIconCache {
     pub(super) fn create() -> Result<Self, AssetError> {
         let mut trees = HashMap::new();
-        for asset in EMBEDDED_ICONS {
+        for &(asset, source) in EMBEDDED_ICONS {
             trees.insert(
                 asset,
-                usvg::Tree::from_data(source(asset), &usvg::Options::default())?,
+                usvg::Tree::from_data(source, &usvg::Options::default())?,
             );
         }
         Ok(Self {
@@ -214,7 +153,7 @@ impl EmbeddedIconCache {
         size: RasterSize,
         tint: IconTint,
     ) -> Result<&RasterImage, AssetError> {
-        let tint = is_interface_symbol(asset).then_some(tint);
+        let tint = (asset != EmbeddedIcon::LotusPixel).then_some(tint);
         let key = (asset, size, tint);
         if let Some(raster) = self.rasters.get(&key) {
             self.transient_raster = None;

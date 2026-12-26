@@ -24,7 +24,7 @@ use crate::presentation::visuals::ContextMenuScene;
 pub(super) struct ContextMenuSurface {
     window: ContextMenuWindow,
     surface: Option<ScheduledSurface<ContextMenuCompositionSurfaceState>>,
-    thumbnails: DwmThumbnailHost,
+    pub(super) thumbnails: DwmThumbnailHost,
     trim: HiddenSurfaceTrim,
     layout: Option<PopupLayout>,
 }
@@ -100,6 +100,26 @@ impl ContextMenuSurface {
         }
         self.layout = layout;
         scene.set_viewport(desired);
+        Ok(())
+    }
+
+    pub(super) fn pointer_pressed(&self) -> bool {
+        self.window.pointer_pressed()
+    }
+
+    pub(super) fn finish_resize(
+        &mut self,
+        scene: &mut ContextMenuScene,
+    ) -> Result<(), AppError> {
+        if let Some(layout) = &mut self.layout
+            && layout.resizing()
+            && !self.window.pointer_pressed()
+        {
+            layout.finish();
+            layout.advance(Instant::now(), &mut self.window, scene)?;
+            let size = layout.current;
+            self.resize_to_scene(size)?;
+        }
         Ok(())
     }
 
@@ -240,15 +260,20 @@ impl ContextMenuSurface {
 
 const fn popup_asset(symbol: PopupSymbol) -> EmbeddedIcon {
     match symbol {
-        PopupSymbol::Power => EmbeddedIcon::FluentPower,
-        PopupSymbol::Lock => EmbeddedIcon::FluentLock,
-        PopupSymbol::Restart => EmbeddedIcon::FluentRestart,
-        PopupSymbol::Settings => EmbeddedIcon::FluentSettings,
-        PopupSymbol::Quit | PopupSymbol::Close => EmbeddedIcon::FluentDismiss,
-        PopupSymbol::Open | PopupSymbol::Image => EmbeddedIcon::FluentOpen,
-        PopupSymbol::Pin => EmbeddedIcon::FluentPin,
-        PopupSymbol::Unpin => EmbeddedIcon::FluentPinOff,
-        PopupSymbol::Previous => EmbeddedIcon::FluentPrevious,
-        PopupSymbol::Next => EmbeddedIcon::FluentNext,
+        PopupSymbol::Power => EmbeddedIcon::Power,
+        PopupSymbol::Lock => EmbeddedIcon::Lock,
+        PopupSymbol::Restart => EmbeddedIcon::Restart,
+        PopupSymbol::Settings => EmbeddedIcon::Settings,
+        PopupSymbol::Quit => EmbeddedIcon::SignOut,
+        PopupSymbol::Close => EmbeddedIcon::Dismiss,
+        PopupSymbol::Volume => EmbeddedIcon::Volume,
+        PopupSymbol::Muted => EmbeddedIcon::Muted,
+        PopupSymbol::Mixer => EmbeddedIcon::Mixer,
+        PopupSymbol::Open => EmbeddedIcon::Open,
+        PopupSymbol::Image => EmbeddedIcon::Image,
+        PopupSymbol::Pin => EmbeddedIcon::Pin,
+        PopupSymbol::Unpin => EmbeddedIcon::PinOff,
+        PopupSymbol::Previous => EmbeddedIcon::ChevronLeft,
+        PopupSymbol::Next => EmbeddedIcon::ChevronRight,
     }
 }

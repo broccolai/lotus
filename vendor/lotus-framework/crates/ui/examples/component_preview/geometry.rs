@@ -369,11 +369,26 @@ fn balanced_rows(preview: &Preview) -> io::Result<()> {
             Some(()),
         );
         let node = preview.measure(card, available);
-        let (top, _, caption, bottom) = vertical_pair("palette card", &node)?;
-        near("palette caption target", caption.size().height, CONTROL)?;
-        let clearance = (CONTROL - theme::TextRole::Caption.metrics().1) / 2.0;
+        // The selected marker overlays the sample, outside the caption row.
+        let card = if selected {
+            let [card, _marker] = slots("selected palette", &node)?;
+            card
+        } else {
+            &node
+        };
+        let (top, sample, caption, bottom) = vertical_pair("palette card", card)?;
+        near(
+            "palette caption height",
+            caption.size().height,
+            theme::TextRole::Caption.metrics().1,
+        )?;
+        near(
+            "palette caption gap",
+            caption.bounds().y - sample.bounds().y - sample.size().height,
+            GAP,
+        )?;
         near("palette top inset", top, 12.0)?;
-        near("palette caption inset", bottom + clearance, top)?;
+        near("palette caption inset", bottom, top)?;
 
         let row = layout::progress_row(
             layout::ProgressRow::<()> {

@@ -7,10 +7,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetWindowRect, HTCLIENT, MA_NOACTIVATE, PostMessageW, SPI_SETWORKAREA,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY,
-    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE,
+    DestroyWindow, GetWindowRect, HTCLIENT, MA_NOACTIVATE, PostMessageW,
+    SPI_SETCLIENTAREAANIMATION, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE,
 };
 
 use super::{
@@ -61,6 +61,13 @@ pub(super) fn dispatch(
         WM_DISPLAYCHANGE if is_dock_window(hwnd) => {
             request_display_refresh(hwnd, message);
             Some(LRESULT(0))
+        }
+        WM_SETTINGCHANGE
+            if wparam.0 == SPI_SETCLIENTAREAANIMATION.0 as usize
+                && is_dock_window(hwnd) =>
+        {
+            push_event(hwnd, super::DockEvent::AnimationFrame);
+            None
         }
         WM_SETTINGCHANGE
             if wparam.0 == SPI_SETWORKAREA.0 as usize && is_dock_window(hwnd) =>

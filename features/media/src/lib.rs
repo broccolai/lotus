@@ -87,11 +87,12 @@ impl MediaWidgetLayout {
 
         let artwork_bounds = physical_rect(padding, top, artwork, artwork);
         let metadata_left = padding.saturating_add(artwork).saturating_add(gap);
+        let text_inset = padding.min(height.saturating_sub(scale.physical(30)) / 2);
         let metadata_bounds = physical_rect(
             metadata_left,
-            padding,
+            text_inset,
             metadata.unwrap_or_default(),
-            height.saturating_sub(padding.saturating_mul(2)),
+            height.saturating_sub(text_inset * 2),
         );
         let previous_left = metadata.map_or(metadata_left, |metadata| {
             metadata_left.saturating_add(metadata).saturating_add(gap)

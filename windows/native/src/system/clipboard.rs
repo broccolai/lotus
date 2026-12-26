@@ -21,9 +21,11 @@ pub enum ClipboardError {
     InvalidUnicode,
     #[error("clipboard Unicode text allocation has an invalid byte length")]
     InvalidAllocation,
+    #[error("clipboard text exceeds the requested limit or is unterminated")]
+    TextTooLong,
 }
 
-pub fn read_text() -> Result<String, ClipboardError> {
+pub fn read_text(max_units: usize) -> Result<String, ClipboardError> {
     unsafe { OpenClipboard(None).map_err(NativeError::from)? };
     let _clipboard = OpenClipboardGuard;
     let handle = unsafe { GetClipboardData(CF_UNICODETEXT).map_err(NativeError::from)? };
@@ -38,7 +40,7 @@ pub fn read_text() -> Result<String, ClipboardError> {
         return Err(ClipboardError::InvalidAllocation);
     }
     let units = unsafe { std::slice::from_raw_parts(pointer, bytes / size_of::<u16>()) };
-    decode_unicode_text(units)
+    decode_unicode_text(&units[..units.len().min(max_units.saturating_add(1))])
 }
 
 pub fn write_text(owner: WindowHandle, text: &str) -> Result<(), ClipboardError> {
@@ -73,7 +75,7 @@ fn decode_unicode_text(units: &[u16]) -> Result<String, ClipboardError> {
     let end = units
         .iter()
         .position(|unit| *unit == 0)
-        .unwrap_or(units.len());
+        .ok_or(ClipboardError::TextTooLong)?;
     String::from_utf16(&units[..end]).map_err(|_| ClipboardError::InvalidUnicode)
 }
 

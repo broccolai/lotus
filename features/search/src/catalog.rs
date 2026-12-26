@@ -64,8 +64,9 @@ impl SearchCatalog {
         for candidate in &mut self.entries {
             candidate.usage = usage.rank(&candidate.entry);
         }
-        self.default_order
-            .sort_unstable_by_key(|&index| (Reverse(self.entries[index].usage), index));
+        self.default_order.sort_unstable_by_key(|&index| {
+            (Reverse(self.entries[index].usage.weight("")), index)
+        });
     }
 
     pub(crate) fn entry(&self, ordinal: usize) -> &ApplicationEntry {
@@ -102,9 +103,19 @@ impl SearchCatalog {
             ranked.retain(|(_, score)| !score.fuzzy);
         }
         ranked.sort_by(|(left, left_score), (right, right_score)| {
-            Reverse(left_score.quality)
-                .cmp(&Reverse(right_score.quality))
-                .then_with(|| Reverse(left.usage).cmp(&Reverse(right.usage)))
+            let priority = |candidate: &CatalogEntry, score: &MatchScore| {
+                let (learned, frequency, recent) =
+                    candidate.usage.weight(&normalized_query);
+                Reverse((
+                    score.quality == i32::MAX,
+                    learned,
+                    score.quality,
+                    frequency,
+                    recent,
+                ))
+            };
+            priority(left, left_score)
+                .cmp(&priority(right, right_score))
                 .then_with(|| Reverse(left.entry.source).cmp(&Reverse(right.entry.source)))
                 .then_with(|| left_score.penalty.cmp(&right_score.penalty))
                 .then_with(|| left.sort_name.cmp(&right.sort_name))
@@ -243,7 +254,7 @@ fn as_score_index(index: usize) -> i32 {
     i32::try_from(index).unwrap_or(i32::MAX)
 }
 
-fn normalize(value: &str) -> String {
+pub(super) fn normalize(value: &str) -> String {
     let mut normalized = String::with_capacity(value.len());
     let mut pending_space = false;
 
@@ -277,4 +288,38 @@ pub(crate) fn application_identity(entry: &ApplicationEntry) -> String {
 
 pub(crate) fn normalize_target(value: &str) -> String {
     normalized_launch_target(value).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_follow_successful_choices_but_exact_names_still_win() {
+        let editor = ApplicationEntry::new("Code Editor", "editor.exe", None);
+        let studio = ApplicationEntry::new("Studio Code", "studio.exe", None);
+        let mut history = SearchUsage::from_json(
+            r#"{"entries":[{"target":"editor.exe","launches":99,"lastUsed":1}]}"#,
+        )
+        .unwrap();
+        let first = |history: &SearchUsage, query: &str, exact: bool| {
+            let mut entries = vec![editor.clone(), studio.clone()];
+            if exact {
+                entries.push(ApplicationEntry::new("Co", "co.exe", None));
+            }
+            let mut catalog = SearchCatalog::new(entries);
+            catalog.update_usage(history);
+            catalog.ranked_indices(query)[0]
+        };
+        assert_eq!(first(&history, "co", false), 0);
+        history.record_launch(&studio, "CO");
+        let mut history = SearchUsage::from_json(&history.to_json().unwrap()).unwrap();
+        assert_eq!(first(&history, "co", false), 1);
+        assert_eq!(first(&history, "cod", false), 0);
+        assert_eq!(first(&history, "co", true), 2);
+        history.record_launch(&editor, "co");
+        assert_eq!(first(&history, "co", false), 0);
+        history.record_launch(&editor, "unrelated");
+        assert!(!history.to_json().unwrap().contains("unrelated"));
+    }
 }

@@ -35,6 +35,8 @@ const PREVIEW_ROW_HEIGHT: f32 = 52.0;
 // Keep the same 20-DIP gutter. The pointer gets more of it than the artwork.
 const SCROLLBAR_WIDTH: f32 = GAP + UNIT;
 const SCROLLBAR_GAP: f32 = GAP;
+/// Width reserved for the scrollbar and gap on all preference pages.
+pub const SCROLLBAR_GUTTER: f32 = SCROLLBAR_WIDTH + SCROLLBAR_GAP;
 
 pub(crate) const SELECTION_INSET: f32 = GAP;
 
@@ -866,11 +868,21 @@ pub fn scroll<'a, M: 'a>(
 pub(crate) fn scrollable_area<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
 ) -> scroll_hint::Area<'a, M> {
-    scroll_hint::Area::new(content, Some(SCROLLBAR_GAP))
+    scroll_hint::Area::new(content, SCROLLBAR_WIDTH).spacing(SCROLLBAR_GAP)
+}
+
+/// Keep the content aligned with fixed controls whether or not it overflows.
+pub(crate) fn preference_scroll<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
+    let body = container(content)
+        .width(Fill)
+        .padding(Padding::ZERO.right(SCROLLBAR_GUTTER));
+    scroll_hint::Area::new(body, SCROLLBAR_WIDTH)
+        .height(Fill)
+        .into()
 }
 
 pub(crate) fn edge_scrollable_area<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
 ) -> scroll_hint::Area<'a, M> {
-    scroll_hint::Area::new(content, None)
+    scroll_hint::Area::new(content, SCROLLBAR_GAP)
 }

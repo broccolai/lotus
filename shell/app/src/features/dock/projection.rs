@@ -3,7 +3,6 @@ use lotus_core::dock::DockItem;
 use lotus_core::settings::{DockSettings, DockZone};
 use lotus_media::{MediaSessionId, MediaSnapshot};
 use lotus_ui::embedded_icon::EmbeddedIcon;
-use lotus_ui::icon::RasterIcon;
 
 use super::SceneDockItem;
 use crate::error::AppError;
@@ -32,7 +31,7 @@ pub(super) fn group_activity(
 
 pub(super) fn scene_items(
     items: &[DockItem],
-    icons: &[Option<RasterIcon>],
+    icons: &[Option<DockIcon>],
     settings: &DockSettings,
     activity: &Activities,
 ) -> Vec<SceneDockItem> {
@@ -44,10 +43,7 @@ pub(super) fn scene_items(
         .zip(icons)
         .enumerate()
         .filter_map(|(source_index, (source, icon))| {
-            let mut item = SceneDockItem::with_source_index(
-                source_index,
-                DockIcon::Raster(icon.clone()?),
-            );
+            let mut item = SceneDockItem::with_source_index(source_index, icon.clone()?);
             item.set_identity(source.id.as_str());
             item.activity = group_activity(source, activity, settings.show_app_badges);
             item.set_running(source.is_running() && settings.show_running_indicators);
@@ -72,10 +68,10 @@ pub(super) fn media_item(
         controls: snapshot.controls,
         playback: snapshot.playback,
         symbols: MediaSymbols {
-            previous: EmbeddedIcon::FluentPrevious,
-            play: EmbeddedIcon::FluentPlay,
-            pause: EmbeddedIcon::FluentPause,
-            next: EmbeddedIcon::FluentNext,
+            previous: EmbeddedIcon::Previous,
+            play: EmbeddedIcon::Play,
+            pause: EmbeddedIcon::Pause,
+            next: EmbeddedIcon::Next,
         },
     }
 }

@@ -184,7 +184,7 @@ impl LauncherSurface {
 
     pub(super) fn focus_if_visible(&mut self) {
         if self.visible && !self.child_popup_open {
-            let _ = self.window.focus();
+            self.window.retry_focus();
         }
     }
 
@@ -243,7 +243,7 @@ impl LauncherSurface {
             }
             let motion =
                 presentation.map(|motion| motion.sample(scene, now, reduced_motion));
-            let content = scene.render_presentation(EmbeddedIcon::FluentSearch);
+            let content = scene.render_presentation(EmbeddedIcon::Search);
             let result = surface.render_scene(
                 &content,
                 1.0,

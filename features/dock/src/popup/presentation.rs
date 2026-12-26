@@ -45,6 +45,9 @@ impl<Asset: Clone> DockPopup<Asset> {
                 color: theme.text,
             });
         }
+        if let super::PopupKind::Controls(volume) = &self.kind {
+            self.present_volume(&mut presentation, volume);
+        }
         let icon_size = self.scale.physical(super::ICON_DIP);
         let fallback_size = self.scale.physical(42);
         for (_, entry) in self.visible_entries() {
@@ -78,6 +81,17 @@ impl<Asset: Clone> DockPopup<Asset> {
         // Picker opening and recent documents can also set selection. Only the
         // tray uses explicit selection exclusively for keyboard navigation.
         let selected = entry.highlighted && self.selected.index().is_some();
+        if matches!(
+            entry.action,
+            super::PopupAction::Control(super::Control::Mixer)
+        ) && !entry.highlighted
+        {
+            presentation.push(PresentationPrimitive::FillRoundedRect {
+                bounds,
+                radius,
+                color: theme.control,
+            });
+        }
         if entry.highlighted {
             presentation.push(PresentationPrimitive::FillRoundedRect {
                 bounds,
@@ -106,7 +120,10 @@ impl<Asset: Clone> DockPopup<Asset> {
             });
         }
 
-        let artwork_size = if entry.preview.is_some() {
+        let control = matches!(entry.action, super::PopupAction::Control(_));
+        let artwork_size = if control {
+            self.scale.physical(18)
+        } else if entry.preview.is_some() {
             fallback_size
         } else {
             icon_size
@@ -123,7 +140,7 @@ impl<Asset: Clone> DockPopup<Asset> {
             sampling: ImageSampling::Smooth,
             radius: 0.0,
         });
-        if !tray {
+        if !tray && !control {
             self.present_label(presentation, entry);
         }
         self.present_close(presentation, entry, icon_size, asset_for);
@@ -233,7 +250,7 @@ impl<Asset: Clone> DockPopup<Asset> {
         });
     }
 
-    fn scale_f32(&self, dips: f32) -> f32 {
+    pub(super) fn scale_f32(&self, dips: f32) -> f32 {
         as_f32(self.dpi()) * dips / 96.0
     }
 }
@@ -294,6 +311,6 @@ fn presentation_rect(bounds: PhysicalRect) -> PresentationRect {
     clippy::cast_precision_loss,
     reason = "popup dimensions remain below f32 exact range"
 )]
-const fn as_f32(value: u32) -> f32 {
+pub(super) const fn as_f32(value: u32) -> f32 {
     value as f32
 }

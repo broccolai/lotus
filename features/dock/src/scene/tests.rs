@@ -20,6 +20,34 @@ fn frame(scene: &DockScene<char>, presenter: &mut DockPresenter, now: Instant) -
 }
 
 #[test]
+fn skipped_paint_never_exposes_unpresented_buttons() {
+    let mut scene = DockScene::new(
+        96,
+        DockMetrics::defaults(),
+        DockIcon::Embedded('*'),
+        items("abc"),
+    )
+    .unwrap();
+    let mut presenter = DockPresenter::default();
+    let now = Instant::now();
+    frame(&scene, &mut presenter, now);
+    let old = scene.painted_icon_left(1).unwrap();
+    let size = scene.desired_size();
+    let _ = presenter.prepare_at(&scene, size.width(), size.height(), now);
+    assert_eq!(scene.painted_icon_left(1), Some(old));
+    scene.replace_items(items("de"));
+    assert_eq!(scene.hit_test(old, 24), None);
+    let size = scene.desired_size();
+    let _ = presenter.prepare_at(&scene, size.width(), size.height(), now);
+    assert_eq!(scene.painted_icon_left(0), None);
+    scene.painted_buttons(|_, _| panic!("unpresented drag target"));
+    let (_, _, hits) =
+        presenter.prepare_at(&scene, size.width(), size.height(), now + EXIT_DURATION);
+    scene.commit_frame(hits);
+    assert!(scene.painted_icon_left(0).is_some());
+}
+
+#[test]
 fn interrupted_close_keeps_the_visible_identity_and_popup_center() {
     for anchor in [DockAnchor::Left, DockAnchor::Center, DockAnchor::Right] {
         let mut scene = DockScene::new(

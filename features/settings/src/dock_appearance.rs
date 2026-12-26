@@ -17,7 +17,10 @@ const OPACITY_MIN: f32 = 8.0;
 const OPACITY_MAX: f32 = 95.0;
 const RADIUS_MAX: u16 = 48;
 const THEME_TRIGGER: &str = "dock-custom-theme";
-const FOREGROUNDS: [(u32, &str); 2] = [(0xf7_f8fb, "Light"), (0x1d_2026, "Dark")];
+const FOREGROUNDS: [(u32, &str, &str); 2] = [
+    (0xf7_f8fb, "Light", "dock-text-light"),
+    (0x1d_2026, "Dark", "dock-text-dark"),
+];
 
 #[derive(Clone, Debug)]
 pub enum Edit {
@@ -226,19 +229,22 @@ impl Draft {
             view,
             Edit::Appearance,
             [
-                settings::preference_line(
+                settings::flexible_row(
                     Icon::Palette,
                     "Text & icons",
+                    144,
                     settings::preference_control(self.foreground_choices()),
                 ),
-                settings::preference_line(
+                settings::flexible_row(
                     Icon::Edit,
                     "Interface font",
+                    144,
                     settings::preference_control(font),
                 ),
-                settings::preference_line(
+                settings::flexible_row(
                     Icon::Fit,
                     "Corner radius",
+                    144,
                     self.radius_control(),
                 ),
             ],
@@ -254,11 +260,13 @@ impl Draft {
         let choices = FOREGROUNDS;
         let custom = !choices
             .iter()
-            .any(|(raw, _)| Rgb::from_hex(*raw) == current);
-        let options = choices.map(|(raw, name)| {
+            .any(|(raw, ..)| Rgb::from_hex(*raw) == current);
+        let options = choices.map(|(raw, name, id)| {
             let value = Rgb::from_hex(raw);
             let choose = Edit::Foreground(ColorEvent::Choose(value));
-            let control = swatch(value, current == value, false, choose);
+            let control = popup::Anchor::new(id).control(choose, |action| {
+                swatch(value, current == value, false, action)
+            });
             container(surfaces::help(
                 control,
                 name.to_owned(),

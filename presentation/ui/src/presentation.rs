@@ -53,7 +53,6 @@ pub enum FontFamily {
     #[default]
     Interface,
     DefaultInterface,
-    SystemSymbols,
     Brand,
 }
 

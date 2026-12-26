@@ -22,7 +22,7 @@ use windows::core::PCWSTR;
 use super::window_tracker::{
     taskbar_suppressed, tracked_window_thread, with_live_tracked_window,
 };
-use crate::window::display::{Display, ScreenArea, all_displays};
+use crate::window::display::{Display, ScreenArea, complete_display_snapshot};
 
 #[derive(Clone, Eq, PartialEq)]
 struct Workspace {
@@ -45,7 +45,7 @@ impl Workspaces {
     /// Cache only across tracker updates within a single topology generation.
     pub fn read() -> Option<Self> {
         let mut screens: Vec<Workspace> = Vec::new();
-        for display in all_displays().ok()? {
+        for display in complete_display_snapshot()? {
             let device = device_path(display)?;
             if screens.iter().any(|screen| screen.device == device)
                 || !contains(display.bounds, display.work_area)

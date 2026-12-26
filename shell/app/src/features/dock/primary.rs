@@ -112,6 +112,7 @@ impl PrimaryDock {
             &mut self.surface,
             &mut self.presenter,
             model.scene(),
+            self.window.drag_hover(),
         )?;
         self.presentation_ready = !self.surface.is_dirty();
         Ok(())

@@ -34,7 +34,7 @@ impl HitRegion {
 
 impl<Asset> DockLayout<Asset> {
     // Keep the same priority as drawing, skipping items in their exit animation.
-    fn hit_regions(&self) -> Vec<HitRegion> {
+    pub(super) fn hit_regions(&self) -> Vec<HitRegion> {
         let mut regions =
             Vec::with_capacity(self.items.len() + self.status_items.len() + 6);
         if self.launcher_button_visible {
@@ -89,20 +89,28 @@ pub(super) struct PointerTarget {
 }
 
 impl<Asset: Clone> DockScene<Asset> {
-    // Input uses the last sampled frame, even between two animation ticks.
-    // Before first paint or after invalidation, fall back to the model slots.
+    // Only a presented frame may publish targets. An invalidated scene has
+    // no clickable items until its next successful paint.
     fn hit_regions(&self) -> std::cell::Ref<'_, [HitRegion]> {
-        if self.hit_regions.borrow().is_none() {
-            let size = self.desired_size();
-            self.cache_frame(&self.layout(size.width(), size.height()));
-        }
         std::cell::Ref::map(self.hit_regions.borrow(), |regions| {
             regions.as_deref().unwrap_or_default()
         })
     }
 
-    pub(super) fn cache_frame(&self, layout: &DockLayout<Asset>) {
-        self.hit_regions.replace(Some(layout.hit_regions()));
+    pub fn commit_frame(&self, hits: super::FrameHits) {
+        self.hit_regions.replace(Some(hits.0));
+    }
+
+    pub fn painted_buttons(&self, mut visit: impl FnMut(usize, PixelRect)) {
+        if let Some(regions) = self.hit_regions.borrow().as_ref() {
+            for region in regions {
+                if let (DockHitTarget::Item(index), HitBounds::Single(bounds)) =
+                    (region.target, region.bounds)
+                {
+                    visit(index, bounds);
+                }
+            }
+        }
     }
 
     pub(super) fn painted_icon_left(&self, source: usize) -> Option<u32> {

@@ -1,10 +1,10 @@
 use super::{
     APP_ROW_DIP, APP_WIDTH_DIP, COMPACT_ROW_DIP, COMPACT_WIDTH_DIP, DockPopup, GAP_DIP,
-    MAX_COMPACT_ROWS, MAX_THUMBNAIL_CARDS, NonZeroPhysicalSize, PADDING_DIP, POWER_ROW_DIP,
-    POWER_WIDTH_DIP, PhysicalRect, PhysicalUnsignedPoint, PickerWindow, PopupAction,
-    PopupEntry, PopupIcon, PopupKind, PopupSymbol, THUMBNAIL_CARD_HEIGHT_DIP,
-    THUMBNAIL_CARD_WIDTH_DIP, THUMBNAIL_HEADER_DIP, WindowPickerStyle, physical_rect,
-    power_entries, system_entries,
+    MAX_COMPACT_ROWS, MAX_THUMBNAIL_CARDS, MENU_WIDTH_DIP, NonZeroPhysicalSize,
+    PADDING_DIP, POWER_ROW_DIP, POWER_WIDTH_DIP, PhysicalRect, PhysicalUnsignedPoint,
+    PickerWindow, PopupAction, PopupEntry, PopupIcon, PopupKind, PopupSymbol,
+    THUMBNAIL_CARD_HEIGHT_DIP, THUMBNAIL_CARD_WIDTH_DIP, THUMBNAIL_HEADER_DIP,
+    WindowPickerStyle, physical_rect, power_entries, system_entries,
 };
 
 struct PickerPage {
@@ -26,13 +26,17 @@ impl<Asset: Clone> DockPopup<Asset> {
     fn menu_width(&self) -> u32 {
         if self.has_recent_rows() {
             COMPACT_WIDTH_DIP
-        } else {
+        } else if matches!(self.kind, PopupKind::App { .. }) {
+            // Allow for Restore to previous display and Shift-modified close labels.
             APP_WIDTH_DIP
+        } else {
+            MENU_WIDTH_DIP
         }
     }
 
     pub fn desired_size(&self) -> NonZeroPhysicalSize {
         match &self.kind {
+            PopupKind::Controls(_) => self.controls_size(),
             PopupKind::Tray(items) => self.tray_grid(items.len()).size,
             PopupKind::System | PopupKind::FileLocation(_) | PopupKind::App { .. } => {
                 self.vertical_size(self.menu_width(), APP_ROW_DIP, self.entry_count())
@@ -91,6 +95,7 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub fn entries(&self) -> Vec<PopupEntry<Asset>> {
         match &self.kind {
+            PopupKind::Controls(panel) => self.control_entries(panel),
             PopupKind::Tray(items) => self.tray_entries(items),
             PopupKind::System => system_entries()
                 .into_iter()
@@ -165,6 +170,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub(super) fn entry_count(&self) -> usize {
         match &self.kind {
             PopupKind::Tray(items) => items.len(),
+            PopupKind::Controls(_) => super::controls::CONTROLS.len(),
             PopupKind::System => system_entries().len(),
             PopupKind::Power => power_entries().len(),
             PopupKind::FileLocation(_) => 1,
@@ -224,7 +230,9 @@ impl<Asset: Clone> DockPopup<Asset> {
                         let close_size = self.scale.physical(24);
                         let close = physical_rect(
                             bounds.max_x().saturating_sub(close_size + inset),
-                            bounds.min_y().saturating_add(inset),
+                            bounds
+                                .min_y()
+                                .saturating_add(header.saturating_sub(close_size) / 2),
                             close_size,
                             close_size,
                         );
@@ -337,14 +345,15 @@ impl<Asset: Clone> DockPopup<Asset> {
         row_dips: u32,
         count: usize,
     ) -> NonZeroPhysicalSize {
-        let count = u32::try_from(count).unwrap_or(u32::MAX);
-        NonZeroPhysicalSize::new(
-            self.scale.physical(width_dips),
-            self.scale.physical(
-                PADDING_DIP * 2 + row_dips * count + GAP_DIP * count.saturating_sub(1),
-            ),
-        )
-        .expect("popup dimensions are nonzero")
+        // Use the same rounded stride as hit testing so prepending recent rows
+        // leaves the original commands anchored to the bottom of the viewport.
+        let padding = self.scale.physical(PADDING_DIP);
+        let bottom = match count.checked_sub(1) {
+            Some(last) => self.vertical_row(last, width_dips, row_dips).max_y(),
+            None => padding,
+        };
+        NonZeroPhysicalSize::new(self.scale.physical(width_dips), bottom + padding)
+            .expect("popup dimensions are nonzero")
     }
 
     pub(super) fn highlighted(&self, index: usize) -> bool {

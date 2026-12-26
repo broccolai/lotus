@@ -2,7 +2,7 @@
 
 use iced::Element;
 use lotus_framework_ui::icons::{Icon, Tabler};
-use lotus_framework_ui::{fields, layout, settings, theme};
+use lotus_framework_ui::{fields, settings};
 use lotus_settings_protocol::{DockZone, SearchOptions, StatusOptions, TaskbarOptions};
 
 use super::workspace::{section, switch};
@@ -212,16 +212,21 @@ pub fn status(value: StatusOptions) -> Element<'static, StatusEdit> {
                     Edit::ShowStatus,
                 ),
                 position(value.system_status_zone, Edit::StatusPosition),
-                switch(Icon::Bell, "Volume", value.show_volume_status, Edit::Volume),
+                switch(
+                    crate::icons::VOLUME,
+                    "Volume",
+                    value.show_volume_status,
+                    Edit::Volume,
+                ),
                 switch(Icon::Dimming, "HDR", value.show_hdr_status, Edit::Hdr),
                 switch(
-                    Icon::Monitor,
+                    crate::icons::NETWORK,
                     "Network",
                     value.show_network_status,
                     Edit::Network,
                 ),
                 switch(
-                    Icon::Layers,
+                    crate::icons::TRAY,
                     "Background apps",
                     value.show_background_apps_status,
                     Edit::BackgroundApps,
@@ -255,7 +260,7 @@ pub fn status(value: StatusOptions) -> Element<'static, StatusEdit> {
             "Media",
             [
                 switch(
-                    Icon::Overlay,
+                    crate::icons::MEDIA,
                     "Show media controls",
                     value.show_media_controls,
                     Edit::ShowMedia,
@@ -305,7 +310,7 @@ pub fn search(
                 Edit::Enabled,
             ),
             switch(
-                Icon::Shell,
+                crate::icons::WINDOWS,
                 "Open with the Windows key",
                 value.search_open_with_windows_key,
                 Edit::WindowsKey,
@@ -327,7 +332,7 @@ fn position<M: Clone + 'static>(
     value: DockZone,
     on_select: fn(DockZone) -> M,
 ) -> Element<'static, M> {
-    flexible_row(
+    settings::flexible_row(
         Icon::Location,
         "Position",
         104,
@@ -378,26 +383,5 @@ fn integer<M: Clone + 'static>(
         }),
     );
     let readout = settings::range_readout(slider, format!("{value}{unit}"));
-    flexible_row(icon, label, 160, readout)
-}
-
-// Keep labels readable at minimum window width. The trailing control can
-// shrink below its preferred width without moving its right edge.
-fn flexible_row<M: 'static>(
-    icon: Icon,
-    label: &str,
-    label_width: u32,
-    control: Element<'static, M>,
-) -> Element<'static, M> {
-    layout::control_row(
-        iced::widget::row![
-            iced::widget::container(layout::icon_label(icon, theme::body(label)))
-                .width(label_width),
-            iced::widget::container(control)
-                .width(iced::Fill)
-                .align_x(iced::Right),
-        ]
-        .align_y(iced::Center)
-        .spacing(8),
-    )
+    settings::flexible_row(icon, label, 160, readout)
 }

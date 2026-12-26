@@ -2,11 +2,11 @@
 //! resolves `TaskbandHWND` before posting progress or sending a borrowed icon.
 use std::collections::HashMap;
 
-use lotus_core::window::{TrackedWindowKey, WindowInfo};
+use lotus_core::window::{TrackedWindowKey, WindowId, WindowInfo};
 use lotus_dock::activity::{Activity, Progress, State};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, HICON, InSendMessage, PostMessageW, WM_NULL, WM_USER,
+    HICON, InSendMessage, PostMessageW, WM_NULL, WM_USER,
 };
 
 use crate::applications::window_tracker::{
@@ -204,6 +204,11 @@ impl Buttons {
         let Some(id) = window_address(address) else {
             return;
         };
+        let id = if attention.is_some() {
+            crate::applications::window_tracker::task_window_id(WindowId::new(id)).get()
+        } else {
+            id
+        };
         let Some((&key, button)) =
             self.windows.iter_mut().find(|(key, _)| key.id.get() == id)
         else {
@@ -213,7 +218,7 @@ impl Buttons {
             return;
         }
         let current = &mut button.activity;
-        let Some(hwnd) = with_live_tracked_window(key, |hwnd| {
+        let Some(_) = with_live_tracked_window(key, |hwnd| {
             (!taskbar_suppressed(hwnd)).then_some(hwnd)
         })
         .flatten() else {
@@ -270,8 +275,8 @@ impl Buttons {
                 next.overlay = Some((self.sequence, icon));
             }
             _ => {
-                next.attention =
-                    attention == Some(true) && unsafe { GetForegroundWindow() } != hwnd;
+                next.attention = attention == Some(true)
+                    && crate::applications::activation::foreground_task() != Some(key.id);
             }
         }
         // Icon conversion can outlive the original window or button.

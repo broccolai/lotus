@@ -35,7 +35,7 @@ impl Request {
 
     fn resolve(&self) -> Option<String> {
         match &self.operation {
-            Operation::Paste => read_text().ok(),
+            Operation::Paste => read_text(lotus_search::MAX_QUERY_UTF16).ok(),
             Operation::Location { entry, .. } => {
                 application_file_location(&entry.launch_target, &entry.icon_source)
                     .map(|path| path.to_string_lossy().into_owned())

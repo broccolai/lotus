@@ -182,7 +182,7 @@ fn dock_event(
             let had_drag = scene.drag().is_some();
             let started = Instant::now();
             let target = hit_test(scene, x, y, operation);
-            let outcome = interaction.pointer_released(scene, target, x);
+            let outcome = interaction.pointer_released(scene, target, x, y);
             if had_drag {
                 METRICS.record_layout(LayoutOperation::DockDrag, started.elapsed());
             }

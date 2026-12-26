@@ -14,7 +14,7 @@ pub const CURRENT_APPEARANCE_VERSION: u32 = 3;
 pub const CURRENT_ONBOARDING_VERSION: u32 = 1;
 pub const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 1;
 
-const DEFAULT_BACKGROUND_OPACITY: f64 = 0.56;
+pub(super) const DEFAULT_BACKGROUND_OPACITY: f64 = 0.52;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -420,18 +420,15 @@ impl ApplicationIconOverride {
 
     #[must_use]
     pub fn matches_identity(&self, candidate: &ApplicationIdentity) -> bool {
-        if self
-            .application_identity()
-            .match_strength(candidate)
-            .is_match()
-        {
+        let strength = self.application_identity().match_strength(candidate);
+        if strength >= ApplicationMatchStrength::StableId {
             return true;
         }
-
+        // A shared executable name cannot override a specific app selection.
         candidate.reliable_registered_id().is_none()
-            && !candidate
-                .stable_id()
-                .is_some_and(is_reliable_application_identity)
+            && candidate.stable_id().is_none_or(|id| {
+                !is_reliable_application_identity(id) && !id.contains(['\\', '/'])
+            })
             && self.legacy_identity().match_strength(candidate).is_match()
     }
 

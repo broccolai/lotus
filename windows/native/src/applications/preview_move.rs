@@ -131,10 +131,12 @@ impl ThumbnailDrag {
         // A release can be a few pixels ahead of the last mouse move. Use the
         // exact last shown rectangle, but never transfer it to another display.
         let shown = preview.target;
-        if self
-            .target(screen)
-            .is_none_or(|now| now.display != shown.display || now.dpi != shown.dpi)
-            || Source::read(self.key) != self.source
+        if self.target(screen).is_none_or(|now| {
+            now.display != shown.display
+                || now.dpi != shown.dpi
+                || now.area.left.abs_diff(shown.area.left) > self.threshold.0
+                || now.area.top.abs_diff(shown.area.top) > self.threshold.1
+        }) || Source::read(self.key) != self.source
         {
             return false;
         }

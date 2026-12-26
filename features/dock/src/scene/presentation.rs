@@ -42,6 +42,18 @@ impl DockPresenter {
         height: u32,
         now: Instant,
     ) -> (Presentation<Asset>, bool) {
+        let (output, animating, hits) = self.prepare_at(scene, width, height, now);
+        scene.commit_frame(hits);
+        (output, animating)
+    }
+
+    pub fn prepare_at<Asset: Clone>(
+        &mut self,
+        scene: &DockScene<Asset>,
+        width: u32,
+        height: u32,
+        now: Instant,
+    ) -> (Presentation<Asset>, bool, super::FrameHits) {
         // Changing DPI or adding a media/status segment replaces the coordinate
         // system. Only changes to the app strip share the previous window anchor.
         let (fixed_width, full_width) = scene.strip_widths();
@@ -68,7 +80,7 @@ impl DockPresenter {
         let mascot_visual = self
             .mascot
             .sample(&mut frame, scene, DockHitTarget::Jirachi);
-        scene.cache_frame(&layout);
+        let hits = super::FrameHits(layout.hit_regions());
         let mut output = Presentation::new(scene.theme().canvas.with_alpha(0.0));
 
         output.push(fill(
@@ -112,6 +124,7 @@ impl DockPresenter {
         (
             output.with_interface_font(scene.theme().interface_font.clone()),
             frame.animating,
+            hits,
         )
     }
 
@@ -341,38 +354,29 @@ fn present_media<Asset: Clone>(
         sampling: ImageSampling::Smooth,
         radius: scaled(scene.theme().radii.control, scene.dpi()),
     });
-    let midpoint = media
-        .metadata
-        .top
-        .saturating_add(media.metadata.height.saturating_mul(11) / 20);
-    let title = PixelRect {
-        left: media.metadata.left,
-        top: media.metadata.top,
-        width: media.metadata.width,
-        height: midpoint.saturating_sub(media.metadata.top),
-    };
-    let artist = PixelRect {
-        left: media.metadata.left,
-        top: midpoint,
-        width: media.metadata.width,
-        height: media
-            .metadata
-            .top
-            .saturating_add(media.metadata.height)
-            .saturating_sub(midpoint),
-    };
-    output.push(PresentationPrimitive::Text {
-        value: media.title.clone(),
-        bounds: rect(title),
-        style: text_style(scaled(12.5, scene.dpi()), FontWeight::Normal),
-        color: scene.theme().text.with_alpha(metadata_opacity),
-    });
-    output.push(PresentationPrimitive::Text {
-        value: media.artist.clone(),
-        bounds: rect(artist),
-        style: text_style(scaled(10.5, scene.dpi()), FontWeight::Normal),
-        color: scene.theme().text_muted.with_alpha(metadata_opacity),
-    });
+    if media.metadata.width > 0 {
+        let mut title = media.metadata;
+        if !media.artist.is_empty() {
+            title.height = title.height.saturating_mul(11) / 20;
+            let artist = PixelRect {
+                top: title.top.saturating_add(title.height),
+                height: media.metadata.height - title.height,
+                ..media.metadata
+            };
+            output.push(PresentationPrimitive::Text {
+                value: media.artist.clone(),
+                bounds: rect(artist),
+                style: text_style(scaled(10.5, scene.dpi()), FontWeight::Normal),
+                color: scene.theme().text_muted.with_alpha(metadata_opacity),
+            });
+        }
+        output.push(PresentationPrimitive::Text {
+            value: media.title.clone(),
+            bounds: rect(title),
+            style: text_style(scaled(12.5, scene.dpi()), FontWeight::Normal),
+            color: scene.theme().text.with_alpha(metadata_opacity),
+        });
+    }
     for control in &media.controls {
         let opacity = if control.enabled {
             target_opacity(scene.interaction(), DockHitTarget::Media(control.target))
@@ -400,8 +404,7 @@ fn present_status<Asset: Clone>(
             target_opacity(scene.interaction(), DockHitTarget::SystemStatus(item.kind));
         if let Some(icon) = &item.icon {
             if item.kind == SystemStatusKind::BackgroundApps {
-                present_tray_button(output, icon.bounds, scene, opacity);
-                continue;
+                present_tray_background(output, icon.bounds, scene);
             }
             output.push(PresentationPrimitive::Icon {
                 icon: icon.icon.clone(),
@@ -420,28 +423,14 @@ fn present_status<Asset: Clone>(
                 style: text_style(scaled(10.5, scene.dpi()), FontWeight::Semibold),
                 color: scene.theme().text.with_alpha(opacity),
             });
-        } else {
-            output.push(PresentationPrimitive::Text {
-                value: item.primary_text.clone(),
-                bounds: rect(item.hit_bounds),
-                style: TextStyle {
-                    size: scaled(18.0, scene.dpi()),
-                    family: FontFamily::SystemSymbols,
-                    weight: FontWeight::Normal,
-                    horizontal: HorizontalAlignment::Center,
-                    vertical: VerticalAlignment::Center,
-                },
-                color: scene.theme().text.with_alpha(opacity),
-            });
         }
     }
 }
 
-fn present_tray_button<Asset: Clone>(
+fn present_tray_background<Asset: Clone>(
     output: &mut Presentation<Asset>,
     bounds: PixelRect,
     scene: &DockScene<Asset>,
-    opacity: f32,
 ) {
     let target = DockHitTarget::SystemStatus(SystemStatusKind::BackgroundApps);
     let pressed = scene.interaction().pressed == Some(target);
@@ -460,20 +449,6 @@ fn present_tray_button<Asset: Clone>(
                 0.10
             }),
         ));
-    }
-    // Echo the panel grid at status-icon weight, snapped to physical pixels.
-    let edge = scaled(5.5, scene.dpi()).round();
-    let gap = scaled(2.0, scene.dpi()).round();
-    for dx in [-edge - gap / 2.0, gap / 2.0] {
-        for dy in [-edge - gap / 2.0, gap / 2.0] {
-            let x = (cx + dx).round();
-            let y = (cy + dy).round();
-            output.push(fill(
-                PresentationRect::new(x, y, x + edge, y + edge),
-                edge * 0.32,
-                theme.text.with_alpha(opacity),
-            ));
-        }
     }
 }
 

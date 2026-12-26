@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use lotus_core::window::TrackedWindowKey;
 use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_STYLE, GetWindowLongW, IsIconic, IsWindowVisible, SW_MINIMIZE,
     SW_RESTORE, ShowWindowAsync, WS_MINIMIZEBOX,
@@ -77,7 +78,15 @@ impl ShowDesktop {
         for key in journal.drain(..).rev() {
             // A closed or recycled HWND must never inherit the prior window's restore.
             with_live_tracked_window(key, |hwnd| unsafe {
-                if IsWindowVisible(hwnd).as_bool() && IsIconic(hwnd).as_bool() {
+                if !IsWindowVisible(hwnd).as_bool() || !IsIconic(hwnd).as_bool() {
+                    return;
+                }
+                // A window can move to another virtual desktop after minimization.
+                let mut cloaked = 0_u32;
+                if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4)
+                    .is_ok()
+                    && cloaked == 0
+                {
                     let _ = ShowWindowAsync(hwnd, SW_RESTORE);
                 }
             });

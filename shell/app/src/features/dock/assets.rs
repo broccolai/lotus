@@ -4,6 +4,7 @@ use lotus_core::application::ApplicationCatalogSnapshot;
 use lotus_core::dock::DockItem;
 use lotus_core::settings::DockSettings;
 use lotus_media::MediaSnapshot;
+use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::icon::RasterIcon;
 use lotus_windows::assets::icon_hydrator::{
     DockIconClient, DockIconRequest, HydratedDockIcon,
@@ -41,10 +42,18 @@ impl DockAssets {
         items: &[DockItem],
         settings: &DockSettings,
         pixel_size: u32,
-    ) -> Vec<Option<RasterIcon>> {
+    ) -> Vec<Option<DockIcon>> {
         items
             .iter()
-            .map(|item| self.hydrated_icon(item, settings, pixel_size))
+            .map(|item| {
+                let result = self.current_icon(item, settings, pixel_size)?;
+                Some(
+                    result
+                        .icon
+                        .clone()
+                        .map_or(DockIcon::Embedded(EmbeddedIcon::Open), DockIcon::Raster),
+                )
+            })
             .collect()
     }
 
@@ -54,11 +63,18 @@ impl DockAssets {
         settings: &DockSettings,
         pixel_size: u32,
     ) -> Option<RasterIcon> {
-        let icon = self.hydrated_icons.get(&item.id)?;
-        if !same_subject(item, settings, &icon.request, pixel_size) {
-            return None;
-        }
-        icon.icon.clone()
+        self.current_icon(item, settings, pixel_size)?.icon.clone()
+    }
+
+    fn current_icon(
+        &self,
+        item: &DockItem,
+        settings: &DockSettings,
+        pixel_size: u32,
+    ) -> Option<&HydratedDockIcon> {
+        self.hydrated_icons
+            .get(&item.id)
+            .filter(|icon| same_subject(item, settings, &icon.request, pixel_size))
     }
 
     pub(super) fn drain(
@@ -71,7 +87,7 @@ impl DockAssets {
         let mut changed = false;
         for result in results {
             let id = &result.request.identity;
-            if result.icon.is_none() || self.hydrated_icons.get(id) == Some(&result) {
+            if self.hydrated_icons.get(id) == Some(&result) {
                 continue;
             }
             if items
@@ -107,9 +123,7 @@ impl DockAssets {
         let requests = items
             .iter()
             .filter_map(|item| {
-                let missing = self.hydrated_icons.get(&item.id).is_none_or(|icon| {
-                    !same_subject(item, settings, &icon.request, pixel_size)
-                });
+                let missing = self.current_icon(item, settings, pixel_size).is_none();
                 missing.then(|| DockIconRequest {
                     application_key: item.application_key.clone(),
                     identity: item.id.clone(),
@@ -206,6 +220,13 @@ mod tests {
             incarnation: 3,
         });
         let mut assets = DockAssets::default();
+        let mut missing = current.clone();
+        missing.icon = None;
+        assert!(assets.drain(&items, &settings, 1, [missing]));
+        assert!(matches!(
+            assets.prepare_icons(&items, &settings, 1)[0],
+            Some(DockIcon::Embedded(_))
+        ));
         assert!(assets.drain(&items, &settings, 1, [current.clone()]));
         assert!(!assets.drain(&items, &settings, 1, [stale]));
         assert_eq!(assets.hydrated_icon(pin, &settings, 1), current.icon);

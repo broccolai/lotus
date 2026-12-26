@@ -113,7 +113,10 @@ impl Dock {
 
     pub(super) fn stop(&mut self, next: Next) {
         if let Phase::Stopping(_, pending) = &mut self.phase {
-            if matches!(next, Next::Quit) {
+            if matches!(next, Next::Quit)
+                || (matches!(pending, Next::Restart { .. })
+                    && matches!(next, Next::Restart { settings: true }))
+            {
                 *pending = next;
             }
             return;

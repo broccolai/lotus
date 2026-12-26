@@ -63,7 +63,7 @@ impl ShellRuntime {
         backdrop::apply_context_menu_settings(context_menu_window.handle(), &applied);
         let context_menu = ContextMenuRuntime::new(context_menu_window, &theme)?;
         let switcher_window = dock.create_switcher_window()?;
-        backdrop::apply_popup_settings(switcher_window.handle(), &applied);
+        backdrop::initialize_popup(switcher_window.handle());
         let switcher = SwitcherRuntime::new(
             switcher_window,
             Rc::clone(&applied),

@@ -73,7 +73,18 @@ impl ShellRuntime {
     ) -> Result<usize, AppError> {
         let events = self.launcher.drain_events_up_to(limit);
         let drained = events.drained_count();
+        let generation = self.launcher.result_generation;
         for event in events {
+            // A query edit invalidates pointer events already drained from the native queue.
+            if generation != self.launcher.result_generation
+                && matches!(
+                    event,
+                    super::SearchEvent::Pointer(_)
+                        | super::SearchEvent::ContextMenuRequested(_)
+                )
+            {
+                continue;
+            }
             if let Err(error) = self.dispatch_launcher_event(event, dock, graphics)
                 && !error.defer_for_graphics_recovery(graphics)
             {
@@ -151,8 +162,9 @@ impl ShellRuntime {
     pub(crate) fn record_successful_launcher_launch(
         &mut self,
         entry: &lotus_core::application::ApplicationEntry,
+        query: &str,
     ) {
-        self.launcher.record_successful_launch(entry);
+        self.launcher.record_successful_launch(entry, query);
     }
 
     fn execute_search_submission(
@@ -175,8 +187,8 @@ impl ShellRuntime {
                 }
             }
             SearchSubmission::File(path) => self.launcher.files.open(path),
-            SearchSubmission::Application(entry) => {
-                crate::applications::launch::launch_search(entry);
+            SearchSubmission::Application(entry, query) => {
+                crate::applications::launch::launch_search(entry, query);
             }
         }
         Ok(())

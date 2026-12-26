@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use lotus_core::dock::DockItem;
-use lotus_core::window::{TrackedWindowKey, WindowInfo};
-use lotus_dock::popup::order_picker_windows;
+use lotus_core::window::TrackedWindowKey;
+use lotus_dock::popup::order_picker_keys;
 use lotus_windows::WindowHandle;
 
 const WHEEL_DELTA: i32 = 120;
@@ -54,10 +54,7 @@ impl WindowCycle {
         if changed || (expired && active.is_none()) {
             self.owner = Some(owner);
             self.group.clone_from(&item.id);
-            self.order = order_picker_windows(&item.windows, active, recent)
-                .iter()
-                .map(WindowInfo::key)
-                .collect();
+            self.order = order_picker_keys(&item.windows, active, recent);
         }
         if steps == 0 || self.order.len() < 2 {
             return None;

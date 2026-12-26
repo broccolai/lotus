@@ -71,7 +71,9 @@ impl ContextMenuRuntime {
         else {
             return;
         };
-        if let Some(target) = PeekTarget::capture(self.handle(), source, image) {
+        if self.surface.thumbnails.presented(source, image)
+            && let Some(target) = PeekTarget::capture(self.handle(), source, image)
+        {
             self.peek = Peek::Waiting {
                 target,
                 deadline: Instant::now() + hover_delay(),
@@ -83,6 +85,10 @@ impl ContextMenuRuntime {
     pub(super) fn reconcile_peek(&mut self) {
         if let Some(target) = self.peek.target()
             && (!self.scene.picker_previews().contains(&target.image())
+                || !self
+                    .surface
+                    .thumbnails
+                    .presented(target.image().0, target.image().1)
                 || !target.current())
         {
             self.cancel_peek();
@@ -94,6 +100,10 @@ impl ContextMenuRuntime {
             .peek_deadline()
             .is_some_and(|deadline| Instant::now() >= deadline)
             && let Peek::Waiting { target, .. } = std::mem::take(&mut self.peek)
+            && self
+                .surface
+                .thumbnails
+                .presented(target.image().0, target.image().1)
             && let Some(window) = target.show()
         {
             self.peek = Peek::Showing {

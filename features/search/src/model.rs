@@ -145,15 +145,16 @@ impl LauncherModel {
 
     pub fn submission(&self) -> Option<SearchSubmission> {
         Some(match self.results.selected()? {
-            Row::Application(index) => {
-                SearchSubmission::Application(self.catalog.entry(*index).clone())
-            }
+            Row::Application(index) => SearchSubmission::Application(
+                self.catalog.entry(*index).clone(),
+                self.query.clone(),
+            ),
             Row::File(index) => SearchSubmission::File(self.files[*index].clone()),
         })
     }
 
-    pub fn record_launch(&mut self, entry: &ApplicationEntry) -> bool {
-        let changed = self.usage.record_launch(entry);
+    pub fn record_launch(&mut self, entry: &ApplicationEntry, query: &str) -> bool {
+        let changed = self.usage.record_launch(entry, query);
         if changed {
             // Completions can arrive after Search has reopened. Update the
             // next ranking without changing the rows already on screen.
@@ -174,6 +175,18 @@ impl LauncherModel {
     pub fn insert_text(&mut self, text: &str) -> bool {
         let range = self.query_selection().unwrap_or(self.cursor..self.cursor);
         if range.is_empty() && text.is_empty() {
+            return false;
+        }
+        let retained = self
+            .query
+            .chars()
+            .take(range.start)
+            .chain(self.query.chars().skip(range.end))
+            .map(char::len_utf16)
+            .sum::<usize>();
+        if text.encode_utf16().take(crate::MAX_QUERY_UTF16 + 1).count() + retained
+            > crate::MAX_QUERY_UTF16
+        {
             return false;
         }
         self.replace_query_range(range, text);

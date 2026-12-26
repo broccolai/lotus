@@ -42,6 +42,12 @@ impl DwmThumbnailHost {
         }
     }
 
+    pub fn presented(&self, key: TrackedWindowKey, bounds: PhysicalRect) -> bool {
+        self.thumbnails.get(&key).is_some_and(|entry| {
+            entry.registration.is_some() && entry.bounds == Some(bounds)
+        })
+    }
+
     pub fn clear(&mut self) {
         self.thumbnails.clear();
     }
@@ -51,6 +57,7 @@ impl DwmThumbnailHost {
 struct DwmThumbnail {
     registration: Option<RegisteredThumbnail>,
     failures: u8,
+    bounds: Option<PhysicalRect>,
 }
 
 impl DwmThumbnail {
@@ -77,6 +84,7 @@ impl DwmThumbnail {
         });
         self.registration = registration.filter(|handle| handle.update(source, bounds));
         if self.registration.is_some() {
+            self.bounds = Some(bounds);
             self.failures = 0;
         } else {
             self.failures += 1;

@@ -6,7 +6,7 @@ use lotus_dock::popup::order_picker_windows;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_windows::WindowHandle;
 use lotus_windows::applications::activation::{
-    ActivationError, foreground_window, task_foreground,
+    ActivationError, foreground_task, task_foreground,
 };
 use lotus_windows::diagnostics::responsiveness::LayoutOperation;
 use lotus_windows::system::dialog::show_error;
@@ -86,10 +86,7 @@ impl DockRuntime {
         let icon = self
             .assets
             .hydrated_icon(item, &self.settings, size)
-            .map_or(
-                DockIcon::Embedded(EmbeddedIcon::FluentOpen),
-                DockIcon::Raster,
-            );
+            .map_or(DockIcon::Embedded(EmbeddedIcon::Open), DockIcon::Raster);
         ordered
             .into_iter()
             .map(|window| {
@@ -230,7 +227,7 @@ impl DockRuntime {
             return false;
         };
         let foreground = || {
-            task_foreground(item, foreground_window())
+            task_foreground(item, foreground_task())
                 .and_then(|id| item.windows.iter().find(|w| w.id == id))
                 .map(WindowInfo::key)
         };
@@ -267,7 +264,7 @@ impl DockRuntime {
     }
 
     pub(crate) fn activate_item(&mut self, source_index: usize, owner: WindowHandle) {
-        let foreground = foreground_window();
+        let foreground = foreground_task();
         let Some(item) = self.model.items().get(source_index) else {
             return;
         };

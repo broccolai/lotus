@@ -116,9 +116,9 @@ fn render(
 fn sample_apps(size: u32) -> Vec<SceneDockItem> {
     let mut icons = NativeIconCache::default();
     [
-        (SystemIcon::Explorer, EmbeddedIcon::FluentOpen),
-        (SystemIcon::Notepad, EmbeddedIcon::FluentSettings),
-        (SystemIcon::TaskManager, EmbeddedIcon::FluentDesktop),
+        (SystemIcon::Explorer, EmbeddedIcon::Folder),
+        (SystemIcon::Notepad, EmbeddedIcon::Settings),
+        (SystemIcon::TaskManager, EmbeddedIcon::Desktop),
     ]
     .into_iter()
     .enumerate()

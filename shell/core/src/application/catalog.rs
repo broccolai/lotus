@@ -197,15 +197,28 @@ impl ApplicationCatalogSnapshot {
         if let Some(key) = self.key_from_lookup(signature) {
             return key;
         }
+        let fallback = ApplicationKey::from_launch_fallback(launch);
         // An alias must never redirect a specific invocation to a different profile.
         if launch.arguments.is_none() && matches!(signature, Lookup::Missing) {
             for alias in &pin.match_executables {
-                if let Some(index) = self.alias_index(alias) {
+                let Some(name) = normalized_executable_name(alias) else {
+                    continue;
+                };
+                // Preserve the installation path when checking the executable's own alias.
+                let executable = match &fallback {
+                    ApplicationKey::ExecutablePath(path)
+                        if normalized_executable_name(path).as_ref() == Some(&name) =>
+                    {
+                        path
+                    }
+                    _ => &name,
+                };
+                if let Some((index, _)) = self.executable_match(executable).unique() {
                     return self.applications[index].key.clone();
                 }
             }
         }
-        ApplicationKey::from_launch_fallback(launch)
+        fallback
     }
 
     fn key_from_lookup(&self, result: Lookup) -> Option<ApplicationKey> {

@@ -1,7 +1,7 @@
 pub(crate) mod worker;
 
 use lotus_core::dock::DockItem;
-use lotus_windows::applications::activation::foreground_window;
+use lotus_windows::applications::activation::foreground_task;
 use lotus_windows::applications::window_tracker::WindowTracker;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::input::InputDelivery;
@@ -61,7 +61,7 @@ impl ShellRuntime {
         while let Some(event) = batch.next_delivery() {
             match event {
                 InputDelivery::BeginSwitcher(direction, shortcut) => {
-                    let foreground = foreground_window();
+                    let foreground = foreground_task();
                     if let Err(error) = self.switcher.begin(
                         direction,
                         foreground,

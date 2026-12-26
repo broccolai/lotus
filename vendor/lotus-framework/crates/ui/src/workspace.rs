@@ -535,28 +535,39 @@ pub struct Destination<'a, M> {
     pub on_select: Option<M>,
 }
 
+#[derive(Clone, Copy)]
+enum DestinationSurface {
+    Pane,
+    Canvas(Option<Color>),
+    Rail,
+}
+
 impl<'a, M: Clone + 'a> Destination<'a, M> {
     pub(crate) fn control(self, height: f32) -> Element<'a, M> {
-        self.button(height, false, None, None)
+        self.button(height, DestinationSurface::Pane, None)
     }
 
     pub(crate) fn canvas_control(self) -> Element<'a, M> {
-        self.button(CONTROL, true, None, None)
+        self.button(CONTROL, DestinationSurface::Canvas(None), None)
     }
 
     pub(crate) fn canvas_control_with_ink(self, ink: Color) -> Element<'a, M> {
-        self.button(CONTROL, true, Some(ink), None)
+        self.button(CONTROL, DestinationSurface::Canvas(Some(ink)), None)
     }
 
     pub(crate) fn icon_control(self, icon: Icon) -> Element<'a, M> {
-        self.button(CONTROL, true, None, Some(icon))
+        self.button(CONTROL, DestinationSurface::Canvas(None), Some(icon))
+    }
+
+    /// A labelled destination on the tinted frame of a standalone sidebar.
+    pub fn rail_control(self, icon: Icon) -> Element<'a, M> {
+        self.button(CONTROL, DestinationSurface::Rail, Some(icon))
     }
 
     fn button(
         self,
         height: f32,
-        accent: bool,
-        canvas_ink: Option<Color>,
+        surface: DestinationSurface,
         icon: Option<Icon>,
     ) -> Element<'a, M> {
         let text = theme::body(self.label).width(Fill);
@@ -569,8 +580,14 @@ impl<'a, M: Clone + 'a> Destination<'a, M> {
             .width(Fill)
             .height(height)
             .padding([0.0, layout::SELECTION_INSET])
-            .style(move |theme, status| {
-                if accent {
+            .style(move |theme, status| match surface {
+                DestinationSurface::Pane => {
+                    controls::selection_style(self.selected, theme, status)
+                }
+                DestinationSurface::Rail => {
+                    crate::desktop::rail_destination(self.selected, theme, status)
+                }
+                DestinationSurface::Canvas(canvas_ink) => {
                     let mut style = controls::button_style(
                         controls::ButtonStyle::AccentSelection(self.selected),
                         theme,
@@ -589,13 +606,14 @@ impl<'a, M: Clone + 'a> Destination<'a, M> {
                         }
                     }
                     style
-                } else {
-                    controls::selection_style(self.selected, theme, status)
                 }
             });
         match (self.id, self.on_select) {
             (Some(id), Some(message)) => {
-                let outline = canvas_ink.filter(|_| !self.selected);
+                let outline = match surface {
+                    DestinationSurface::Canvas(ink) if !self.selected => ink,
+                    _ => None,
+                };
                 focus::popup_trigger(
                     button.on_press(message.clone()).into(),
                     message,

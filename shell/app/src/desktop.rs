@@ -104,6 +104,17 @@ impl ShellRuntime {
         shift_held: bool,
         graphics: &mut DeviceState,
     ) -> Result<SystemActionOutcome, AppError> {
+        if kind == SystemStatusKind::Volume
+            && !shift_held
+            && let Some(tray) = self.desktop.tray()
+        {
+            self.context_menu.open_controls(
+                NotificationArea::dock_anchor(owner)?,
+                tray,
+                graphics,
+            )?;
+            return Ok(SystemActionOutcome::default());
+        }
         let action = match kind {
             SystemStatusKind::BackgroundApps => {
                 if let DesktopServices::Shell { tray, .. } = &self.desktop {

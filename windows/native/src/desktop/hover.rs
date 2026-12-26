@@ -6,7 +6,7 @@
     reason = "windows-core COM implementation macro"
 )]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,10 @@ type Slots = Vec<(TrackedWindowKey, PixelRect)>;
 
 pub struct DragHover {
     window: HWND,
+    groups: RefCell<Vec<Vec<TrackedWindowKey>>>,
+    revision: Cell<Option<u64>>,
     slots: Rc<RefCell<Slots>>,
+    pointer: Rc<Cell<Option<POINTL>>>,
 }
 
 impl DragHover {
@@ -45,7 +48,9 @@ impl DragHover {
         }
         let window = owner.raw();
         let slots = Rc::new(RefCell::new(Vec::new()));
+        let pointer = Rc::new(Cell::new(None));
         let target: IDropTarget = Target {
+            pointer: pointer.clone(),
             window,
             slots: slots.clone(),
         }
@@ -59,11 +64,77 @@ impl DragHover {
                 return None;
             }
         }
-        Some(Self { window, slots })
+        Some(Self {
+            window,
+            slots,
+            pointer,
+            groups: RefCell::default(),
+            revision: Cell::new(None),
+        })
     }
 
-    pub fn update(&self, slots: Slots) {
-        self.slots.replace(slots);
+    pub fn update(
+        &self,
+        revision: u64,
+        resolve: impl FnOnce() -> Vec<Vec<TrackedWindowKey>>,
+    ) {
+        if self.revision.replace(Some(revision)) == Some(revision) {
+            return;
+        }
+        let groups = resolve();
+        if *self.groups.borrow() == groups {
+            return;
+        }
+        let previous = self.groups.replace(groups);
+        // MRU changes need no repaint. Keep the last painted bounds only when
+        // the exact same windows still belong to the same source indices.
+        let groups = self.groups.borrow();
+        let mut slots = self.slots.borrow_mut();
+        if previous.len() != groups.len()
+            || previous.iter().zip(groups.iter()).any(|(old, new)| {
+                old.len() != new.len() || old.iter().any(|key| !new.contains(key))
+            })
+        {
+            slots.clear();
+            cancel(self.window);
+            return;
+        }
+        for group in groups.iter().filter(|g| g.len() > 1) {
+            if let Some(start) = slots.iter().position(|(key, _)| group.contains(key)) {
+                for ((key, _), next) in slots[start..].iter_mut().zip(group) {
+                    *key = *next;
+                }
+            }
+        }
+        drop(slots);
+        self.refresh_dwell();
+    }
+
+    pub fn present<Asset: Clone>(&self, scene: &lotus_dock::scene::DockScene<Asset>) {
+        {
+            let groups = self.groups.borrow();
+            let mut slots = self.slots.borrow_mut();
+            slots.clear();
+            scene.painted_buttons(|index, bounds| {
+                if let Some(keys) = groups.get(index) {
+                    slots.extend(keys.iter().map(|key| (*key, bounds)));
+                }
+            });
+        }
+        self.refresh_dwell();
+    }
+
+    fn refresh_dwell(&self) {
+        // A stationary OLE drag need not receive another DragOver. Re-arm
+        // against the actual painted target, never activate inside a paint.
+        if let Some(point) = self.pointer.get() {
+            Target {
+                window: self.window,
+                slots: self.slots.clone(),
+                pointer: self.pointer.clone(),
+            }
+            .hover(point, false);
+        }
     }
 }
 
@@ -81,6 +152,7 @@ impl Drop for DragHover {
 
 #[implement(IDropTarget, Agile = false)]
 struct Target {
+    pointer: Rc<Cell<Option<POINTL>>>,
     window: HWND,
     slots: Rc<RefCell<Slots>>,
 }
@@ -168,7 +240,8 @@ fn candidate(
 }
 
 impl Target {
-    fn hover(&self, pt: POINTL) {
+    fn hover(&self, pt: POINTL, allow_activation: bool) {
+        self.pointer.set(Some(pt));
         let point = POINT { x: pt.x, y: pt.y };
         let Some(key) = candidate(self.window, &self.slots.borrow(), point) else {
             cancel(self.window);
@@ -192,7 +265,7 @@ impl Target {
             });
             false
         });
-        if due {
+        if due && allow_activation {
             activate(self.window, point);
         }
     }
@@ -257,7 +330,7 @@ impl IDropTarget_Impl for Target_Impl {
     ) -> Result<()> {
         decline(effect)?;
         cancel(self.window);
-        self.hover(*pt);
+        self.hover(*pt, true);
         Ok(())
     }
 
@@ -268,11 +341,12 @@ impl IDropTarget_Impl for Target_Impl {
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
         decline(effect)?;
-        self.hover(*pt);
+        self.hover(*pt, true);
         Ok(())
     }
 
     fn DragLeave(&self) -> Result<()> {
+        self.pointer.set(None);
         cancel(self.window);
         Ok(())
     }
@@ -284,6 +358,7 @@ impl IDropTarget_Impl for Target_Impl {
         _: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
+        self.pointer.set(None);
         cancel(self.window);
         decline(effect)
     }

@@ -178,7 +178,7 @@ impl Theme {
         self.chrome_overlay = self
             .canvas
             .blend(white, 0.035)
-            .with_alpha(opacity.clamp(0.08, 0.95));
+            .with_alpha(opacity.clamp(0.08, 1.0));
         self
     }
 

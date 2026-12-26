@@ -5,6 +5,7 @@ mod apps;
 mod connection;
 mod dock_appearance;
 mod general;
+mod icons;
 mod install;
 mod setup;
 mod shell_settings;
@@ -97,7 +98,7 @@ struct Session {
 enum Pending {
     Save,
     PickMascot,
-    Apps,
+    Apps { mutating: bool },
     Update,
     Support(SupportAction),
     Setup,
@@ -180,7 +181,12 @@ impl Session {
     }
 
     fn send_apps(&mut self, request: AppRequest) -> Task<Message> {
-        self.pending = Some(Pending::Apps);
+        self.pending = Some(Pending::Apps {
+            mutating: matches!(
+                request,
+                AppRequest::ChooseIcon(_) | AppRequest::RestoreIcon(_) | AppRequest::Revert
+            ),
+        });
         send(Request::Apps(request))
     }
 }
@@ -197,6 +203,7 @@ struct Settings {
     support: support::State,
     setup: Option<setup::FirstRun>,
     confirm_close: Option<window::Id>,
+    deferred_close: Option<window::Id>,
 }
 
 impl Settings {
@@ -210,9 +217,8 @@ impl Settings {
             Message::FromDock(reply) => return self.receive(reply),
             Message::SendFailed => return self.receive(None),
             Message::Opened(id) => {
-                let onboarding = first_run_window();
-                return window::run(id, move |window| {
-                    Message::Backdrop(lotus_window_material::attach(window, onboarding))
+                return window::run(id, |window| {
+                    Message::Backdrop(lotus_window_material::attach(window))
                 });
             }
             Message::Backdrop(available) => self.backdrop = available,
@@ -222,7 +228,10 @@ impl Settings {
                     .and_then(|id| Task::done(Message::CloseWindow(id)));
             }
             Message::CloseWindow(id) => return self.request_close(id),
-            Message::CancelClose => self.confirm_close = None,
+            Message::CancelClose => {
+                self.confirm_close = None;
+                return self.search_apps();
+            }
             Message::DiscardAndClose => {
                 return self
                     .confirm_close
@@ -306,6 +315,13 @@ impl Settings {
             return Task::none();
         }
         if let Some(session) = &self.session {
+            if matches!(
+                session.pending,
+                Some(Pending::PickMascot | Pending::Apps { mutating: true })
+            ) {
+                self.deferred_close = Some(id);
+                return Task::none();
+            }
             if matches!(session.pending, Some(Pending::Save | Pending::Setup)) {
                 return Task::none();
             }
@@ -387,6 +403,7 @@ impl Settings {
                 setup,
             }) => {
                 self.confirm_close = None;
+                self.deferred_close = None;
                 self.version = version;
                 let mut session = Session::new(settings);
                 if matches!(updates, UpdateState::Preparing { .. }) {
@@ -444,12 +461,12 @@ impl Settings {
             }
             Some(Reply::Apps(page)) => {
                 if let Some(session) = &mut self.session
-                    && session.pending == Some(Pending::Apps)
+                    && matches!(session.pending, Some(Pending::Apps { .. }))
                 {
                     session.apps.receive(page);
                     session.pending = None;
                 }
-                return self.search_apps();
+                return self.finish_request();
             }
             Some(Reply::OpenApp(key)) => {
                 if self.confirm_close.is_some() {
@@ -492,6 +509,13 @@ impl Settings {
         }
         if let Some(session) = &mut self.session {
             session.pending = None;
+        }
+        self.finish_request()
+    }
+
+    fn finish_request(&mut self) -> Task<Message> {
+        if let Some(id) = self.deferred_close.take() {
+            return self.request_close(id);
         }
         self.search_apps()
     }
@@ -628,6 +652,7 @@ fn first_run_window() -> bool {
 }
 
 fn main() -> iced::Result {
+    lotus_framework_ui::icons::set_icon_source(icons::source);
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--installer")) {
         return install::run();
     }

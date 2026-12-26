@@ -243,6 +243,15 @@ fn visible_window(hwnd: HWND) -> Option<WindowKind> {
 }
 
 fn eligible_window(hwnd: HWND) -> Option<WindowKind> {
+    classify_window(hwnd, false)
+}
+
+// Owned playback windows can cover a monitor without owning a taskbar button.
+pub(super) fn foreground_candidate(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd) }.as_bool() && classify_window(hwnd, true).is_some()
+}
+
+fn classify_window(hwnd: HWND, allow_owned: bool) -> Option<WindowKind> {
     let (root, has_owner, extended_style) = unsafe {
         (
             GetAncestor(hwnd, GA_ROOT),
@@ -256,7 +265,7 @@ fn eligible_window(hwnd: HWND) -> Option<WindowKind> {
     let is_app_window = extended_style & app_window != 0;
     // Taskbar.dll's ShouldAddWindowToTrayHelper checks the tool bit even
     // when APPWINDOW lets an owned window qualify for its own button.
-    if root != hwnd || is_tool_window || (has_owner && !is_app_window) {
+    if root != hwnd || is_tool_window || (has_owner && !is_app_window && !allow_owned) {
         return None;
     }
     let class = window_class(hwnd);

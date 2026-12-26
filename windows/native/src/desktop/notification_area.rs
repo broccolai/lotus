@@ -3,7 +3,7 @@ mod minimize;
 mod readiness;
 mod registry;
 mod taskbar;
-mod volume;
+pub mod volume;
 mod wire;
 
 use std::cell::{Cell, RefCell};
@@ -106,6 +106,13 @@ impl Item {
 }
 
 impl NotificationArea {
+    pub fn volume_request(
+        &self,
+        action: Option<lotus_dock::popup::VolumeAction>,
+    ) -> volume::Reply {
+        self.window.state().volume.request(action)
+    }
+
     pub fn create() -> Result<Self, NativeError> {
         let instance = current_instance()?;
         let class = WNDCLASSW {

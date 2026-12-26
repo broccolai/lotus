@@ -24,6 +24,9 @@ impl ShellRuntime {
         dock_model: &mut DockRuntime,
     ) -> Result<(), AppError> {
         match action {
+            PopupAction::Control(control) => {
+                self.execute_control(control);
+            }
             PopupAction::Tray {
                 token,
                 icon_bounds,

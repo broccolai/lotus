@@ -46,11 +46,9 @@ impl InputActionBatch {
     pub(super) fn drain(
         receiver: &mpsc::Receiver<InputAction>,
         shared: &Arc<Shared>,
+        depth: u32,
     ) -> Self {
-        let mut actions = receiver.try_iter().collect::<Vec<_>>();
-        // Close the race with producers that observed an already pending wake.
-        shared.wake_pending.store(false, Ordering::Release);
-        actions.extend(receiver.try_iter());
+        let actions = receiver.try_iter().take(depth as usize).collect::<Vec<_>>();
         mailbox::subtract_depth(&shared.mailbox_depth, actions.len());
         let cancelled = shared.cancelled_sequence.swap(0, Ordering::AcqRel) != 0;
 
@@ -83,11 +81,10 @@ fn resolve(shared: &Shared, action: InputAction) -> Option<InputDelivery<'_>> {
             prepare(shared, sequence, captured_at)?,
         )),
         InputAction::AltTabCyclesPending { sequence } => {
-            if !claim_sequence(shared, sequence) {
-                return None;
-            }
+            // Retired sequences must also release their coalescing slot.
             let delta = mailbox::take_cycles(shared, sequence);
-            (delta != 0).then_some(InputDelivery::CycleSwitcher(delta))
+            (delta != 0 && claim_sequence(shared, sequence))
+                .then_some(InputDelivery::CycleSwitcher(delta))
         }
         InputAction::AltTabCommit {
             sequence,

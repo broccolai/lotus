@@ -101,6 +101,10 @@ pub enum ActivationCompletion {
     Requested,
 }
 
+pub fn foreground_task() -> Option<WindowId> {
+    foreground_window().map(super::window_tracker::task_window_id)
+}
+
 pub fn foreground_window() -> Option<WindowId> {
     let window = unsafe { GetForegroundWindow() };
     let address = window.0.addr();

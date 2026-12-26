@@ -9,6 +9,7 @@ pub mod host;
 mod notification_area;
 mod show_desktop;
 pub use notification_area::NotificationArea;
+pub use notification_area::volume::Reply as VolumeReply;
 mod shortcuts;
 pub(crate) use shortcuts::post_shortcut;
 pub use shortcuts::{DesktopAction, desktop_action};

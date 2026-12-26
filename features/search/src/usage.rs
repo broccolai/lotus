@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use lotus_core::application::ApplicationEntry;
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::normalize_target;
+use crate::catalog::{normalize, normalize_target};
 
 mod store;
 mod writer;
@@ -27,6 +27,8 @@ struct SearchUsageEntry {
     arguments: Option<String>,
     launches: u32,
     last_used: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shortcuts: Vec<String>,
 }
 
 impl SearchUsage {
@@ -38,11 +40,22 @@ impl SearchUsage {
         serde_json::to_string_pretty(self)
     }
 
-    pub fn record_launch(&mut self, entry: &ApplicationEntry) -> bool {
+    pub fn record_launch(&mut self, entry: &ApplicationEntry, query: &str) -> bool {
         let target = normalize_target(&entry.launch_target);
         let arguments = normalized_arguments(entry.arguments.as_deref());
         if target.is_empty() {
             return false;
+        }
+        // Only retain short fragments already present in the application name.
+        let query = normalize(query);
+        let shortcut = (!query.is_empty()
+            && query.chars().count() <= 16
+            && normalize(&entry.name).contains(&query))
+        .then_some(query);
+        if let Some(key) = &shortcut {
+            for previous in &mut self.entries {
+                previous.shortcuts.retain(|s| s != key);
+            }
         }
         self.sequence = self.sequence.saturating_add(1);
         if let Some(entry) = self
@@ -52,6 +65,10 @@ impl SearchUsage {
         {
             entry.launches = entry.launches.saturating_add(1);
             entry.last_used = self.sequence;
+            if let Some(key) = shortcut {
+                entry.shortcuts.insert(0, key);
+                entry.shortcuts.truncate(4);
+            }
             return true;
         }
         if self.entries.len() >= MAX_USAGE_ENTRIES
@@ -66,6 +83,7 @@ impl SearchUsage {
         self.entries.push(SearchUsageEntry {
             target,
             arguments,
+            shortcuts: shortcut.into_iter().collect(),
             launches: 1,
             last_used: self.sequence,
         });
@@ -82,7 +100,9 @@ impl SearchUsage {
             .iter()
             .find(|entry| entry.target == target && entry.arguments == arguments)
             .map_or(UsageRank::default(), |entry| UsageRank {
-                launches: entry.launches,
+                launches: entry.launches.min(32)
+                    >> (self.sequence.saturating_sub(entry.last_used) / 16).min(6),
+                shortcuts: entry.shortcuts.clone(),
                 last_used: entry.last_used,
             })
     }
@@ -106,6 +126,7 @@ impl SearchUsage {
                 .or_insert(SearchUsageEntry {
                     target,
                     arguments,
+                    shortcuts: entry.shortcuts.into_iter().take(4).collect(),
                     launches: entry.launches,
                     last_used: entry.last_used,
                 });
@@ -134,10 +155,21 @@ impl SearchUsage {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct UsageRank {
     launches: u32,
     last_used: u64,
+    shortcuts: Vec<String>,
+}
+
+impl UsageRank {
+    pub fn weight(&self, query: &str) -> (bool, u32, u64) {
+        (
+            !query.is_empty() && self.shortcuts.iter().any(|s| s == query),
+            self.launches,
+            self.last_used,
+        )
+    }
 }
 
 fn normalized_arguments(arguments: Option<&str>) -> Option<String> {

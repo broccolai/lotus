@@ -7,6 +7,7 @@ use crate::theme;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Icon {
+    Svg(&'static [u8]),
     Add,
     Palette,
     Database,
@@ -148,6 +149,14 @@ impl GlyphTone {
     }
 }
 
+type IconSource = fn(Icon) -> Option<&'static [u8]>;
+static SOURCE: std::sync::OnceLock<IconSource> = std::sync::OnceLock::new();
+
+/// Install the application's icon family before constructing any views.
+pub fn set_icon_source(source: IconSource) {
+    let _ = SOURCE.set(source);
+}
+
 impl Icon {
     pub fn glyph<'a, M: 'a>(self) -> Element<'a, M> {
         self.glyph_with(GlyphSize::Standard, GlyphTone::Text)
@@ -195,13 +204,19 @@ impl Icon {
 
     /// Reuse a library glyph in a native brand or illustration slot.
     pub fn handle(self) -> svg::Handle {
-        svg::Handle::from_memory(self.bytes())
+        svg::Handle::from_memory(
+            SOURCE
+                .get()
+                .and_then(|source| source(self))
+                .unwrap_or_else(|| self.bytes()),
+        )
     }
 
     // Optical corrections live in SVG viewBoxes. Keep the declared slot fixed
     // across sizes and states, including the outline and filled variants.
     fn bytes(self) -> &'static [u8] {
         match self {
+            Self::Svg(bytes) => bytes,
             Self::Palette => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.5-3.4 2 2 0 0 1 1.5-3.4h2a3 3 0 0 0 3-3C21 6.8 17 3 12 3Z"/><path stroke-width="3" d="M7.5 12h.01M10 8h.01M15 8h.01"/></svg>"#,
             Self::Database => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 4 16 4 16 0v-13M4 12c0 4 16 4 16 0"/></svg>"#,
             Self::Info => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5m0-3.5h.01"/></svg>"#,

@@ -38,7 +38,7 @@ impl Prompt {
             Event::Open(id) => Task::batch([
                 window::gain_focus(id),
                 window::run(id, |window| {
-                    Event::Material(lotus_window_material::attach(window, true))
+                    Event::Material(lotus_window_material::attach(window))
                 }),
             ]),
             Event::Material(available) => {
@@ -98,11 +98,11 @@ impl Prompt {
 }
 
 pub(super) fn onboarding_theme(backdrop: bool) -> Theme {
-    // Petal's Smoked reading pane at its default opacity, without the edge shade.
+    // A standalone prompt has no frame. Match the Smoked pane at 52% window opacity.
     theme::custom_appearance(
-        theme::CustomTheme::new(theme::Rgb(27, 26, 27), theme::Rgb(245, 165, 165)),
+        theme::CustomTheme::new(theme::Rgb(25, 24, 25), theme::Rgb(245, 165, 165)),
         if backdrop {
-            theme::WindowMaterial::Translucent(0.78)
+            theme::WindowMaterial::Translucent(0.816_666_66)
         } else {
             theme::WindowMaterial::Opaque
         },

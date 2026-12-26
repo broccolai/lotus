@@ -80,7 +80,7 @@ impl RecentMenu {
                 if unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }.is_err() {
                     return;
                 }
-                let _sta = Apartment;
+                let apartment = Apartment;
                 let Some(documents) =
                     RecentDocuments::query(&app_id, || worker.strong_count() != 0)
                 else {
@@ -107,7 +107,14 @@ impl RecentMenu {
                 loop {
                     match commands.recv_timeout(Duration::from_millis(500)) {
                         Ok(index) => {
-                            let _ = documents.open(index);
+                            if documents.open(index).is_none() {
+                                drop(apartment);
+                                // The dialog also logs its text. Keep document data private.
+                                crate::system::dialog::show_unowned_error(
+                                    "Lotus",
+                                    "Lotus could not open this recent document.",
+                                );
+                            }
                             return;
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,

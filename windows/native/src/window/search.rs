@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use lotus_ui::geometry::{DpiScale, NonZeroPhysicalSize};
 use windows::Win32::Foundation::{E_INVALIDARG, HWND};
@@ -63,6 +64,7 @@ pub struct SearchWindow {
     window: TransientWindow,
     outside_click: Option<OutsideClickObserver>,
     outside_click_allowed: bool,
+    focus_until: Option<Instant>,
     _class: Rc<WindowClass>,
 }
 
@@ -88,6 +90,7 @@ impl SearchWindow {
             window: TransientWindow::new(window),
             outside_click: None,
             outside_click_allowed: true,
+            focus_until: None,
             _class: class,
         })
     }
@@ -122,7 +125,7 @@ impl SearchWindow {
         self.window.prepare_topmost(x, y, size.width, size.height)?;
         super::procedure::apply_rounded_region(self.hwnd(), 0);
         super::procedure::start_search_clock_timer(self.hwnd())?;
-        super::procedure::start_search_focus_timer(self.hwnd())?;
+        self.start_focus_retry()?;
         if self.outside_click_allowed && self.outside_click.is_none() {
             self.outside_click =
                 OutsideClickObserver::start(self.hwnd(), OUTSIDE_CLICK_MESSAGE).ok();
@@ -145,16 +148,27 @@ impl SearchWindow {
         Ok(())
     }
 
-    pub fn focus(&self) -> bool {
-        let focused = claim_keyboard_focus(self.hwnd()).is_owned();
-        if focused {
-            super::procedure::stop_search_focus_timer(self.hwnd());
+    fn start_focus_retry(&mut self) -> Result<()> {
+        super::procedure::start_search_focus_timer(self.hwnd())?;
+        self.focus_until = Some(Instant::now() + Duration::from_millis(250));
+        Ok(())
+    }
+
+    fn stop_focus_retry(&mut self) {
+        self.focus_until = None;
+        super::procedure::stop_search_focus_timer(self.hwnd());
+    }
+
+    pub fn retry_focus(&mut self) {
+        if let Some(deadline) = self.focus_until
+            && (Instant::now() >= deadline || claim_keyboard_focus(self.hwnd()).is_owned())
+        {
+            self.stop_focus_retry();
         }
-        focused
     }
 
     pub fn suspend_for_child_popup(&mut self) {
-        super::procedure::stop_search_focus_timer(self.hwnd());
+        self.stop_focus_retry();
         self.outside_click = None;
         self.window.state().advance_interaction();
     }
@@ -162,7 +176,7 @@ impl SearchWindow {
     pub fn resume_after_child_popup(&mut self, restore_focus: bool) {
         self.window.state().advance_interaction();
         if restore_focus {
-            let _ = super::procedure::start_search_focus_timer(self.hwnd());
+            let _ = self.start_focus_retry();
         }
         if self.outside_click_allowed && self.outside_click.is_none() {
             self.outside_click =
@@ -172,7 +186,7 @@ impl SearchWindow {
 
     pub fn hide(&mut self) {
         super::procedure::stop_search_clock_timer(self.hwnd());
-        super::procedure::stop_search_focus_timer(self.hwnd());
+        self.stop_focus_retry();
         self.outside_click = None;
         self.window.hide();
     }

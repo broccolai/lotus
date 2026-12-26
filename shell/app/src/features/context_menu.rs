@@ -1,4 +1,5 @@
 mod actions;
+mod controls;
 mod peek;
 mod popups;
 mod preview_move;
@@ -33,6 +34,7 @@ pub(crate) struct ContextMenuRuntime {
     theme: Theme,
     session: Option<PopupSession>,
     recent: Option<recent::Recent>,
+    volume: Option<lotus_windows::desktop::VolumeReply>,
     generation: u64,
     tray_press: Option<TrayPress>,
 }
@@ -79,7 +81,14 @@ pub(crate) enum ContextMenuEventOutcome {
 impl ContextMenuRuntime {
     pub(crate) fn has_pending_events(&self) -> bool {
         self.surface.has_pending_events()
-            || self.recent.as_ref().is_some_and(recent::Recent::pending)
+            || self
+                .volume
+                .as_ref()
+                .is_some_and(|slot| slot.get().is_some())
+            || self
+                .recent
+                .as_ref()
+                .is_some_and(|recent| recent.pending(self.surface.pointer_pressed()))
     }
 
     pub(crate) const fn is_visible(&self) -> bool {
@@ -105,6 +114,7 @@ impl ContextMenuRuntime {
             theme: theme.clone(),
             session: None,
             recent: None,
+            volume: None,
             generation: 0,
             tray_press: None,
         })
@@ -154,7 +164,7 @@ impl ContextMenuRuntime {
         use lotus_ui::embedded_icon::EmbeddedIcon;
         use lotus_ui::icon::Icon;
 
-        let fallback = Icon::Embedded(EmbeddedIcon::FluentTray);
+        let fallback = Icon::Embedded(EmbeddedIcon::Tray);
         let items = area
             .items(reveal)
             .into_iter()
@@ -343,6 +353,7 @@ impl ContextMenuRuntime {
             graphics,
             false,
         )?;
+        self.volume = None;
         self.scene = scene;
         self.generation = self.generation.wrapping_add(1);
         self.tray_press = None;
@@ -355,6 +366,7 @@ impl ContextMenuRuntime {
     fn cancel_picker_input(&mut self) {
         self.preview_move.cancel();
         self.cancel_peek();
+        self.scene.end_volume_drag(None);
         self.picker_press = None;
     }
     pub(crate) fn hide(&mut self) -> Option<PopupOwner> {
@@ -363,6 +375,7 @@ impl ContextMenuRuntime {
         self.tray_press = None;
         self.surface.hide();
         self.recent = None;
+        self.volume = None;
         if self.scene.clear_recent() {
             // Do not reuse a composition buffer containing private labels.
             self.surface.discard();
@@ -390,7 +403,13 @@ impl ContextMenuRuntime {
     pub(crate) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
         self.advance_peek();
         let visible = self.is_visible();
-        self.surface.render_frame(pass, &mut self.scene, visible)
+        let result = self.surface.render_frame(pass, &mut self.scene, visible);
+        if result.is_err() {
+            self.cancel_peek();
+        } else {
+            self.reconcile_peek();
+        }
+        result
     }
 
     pub(crate) fn resize(&mut self, width: u32, height: u32) -> Result<(), AppError> {
@@ -412,12 +431,17 @@ impl ContextMenuRuntime {
     ) -> Option<PopupAction> {
         let press = self.tray_press.take();
         let picker_press = self.picker_press.take();
+        if let Some(action) = self.scene.end_volume_drag((!secondary).then_some(client.x)) {
+            return Some(action);
+        }
         if !secondary && self.scene.pointer_scroll(client.x, client.y) {
             self.invalidate();
             return None;
         }
         let mut action = self.scene.pointer_action(client.x, client.y)?;
-        if self.picker_identity().is_some() && picker_press.as_ref() != Some(&action) {
+        if (self.picker_identity().is_some() || matches!(action, PopupAction::Control(_)))
+            && picker_press.as_ref() != Some(&action)
+        {
             return None;
         }
         if let PopupAction::Tray { token, gesture, .. } = &mut action {
@@ -457,13 +481,12 @@ impl ContextMenuRuntime {
         ) {
             self.invalidate();
         }
-        if self.picker_identity().is_none() {
-            return;
-        }
-        if self.surface.resizing() || self.preview_move_active() {
-            self.cancel_peek();
-        } else {
-            self.peek_event(&event);
+        if self.picker_identity().is_some() {
+            if self.surface.resizing() || self.preview_move_active() {
+                self.cancel_peek();
+            } else {
+                self.peek_event(&event);
+            }
         }
         match event {
             ContextMenuEvent::PointerPressed {
@@ -491,6 +514,9 @@ impl ContextMenuRuntime {
         }
         let action = match event {
             ContextMenuEvent::PointerPressed { x, y, secondary } => {
+                if !secondary && self.scene.begin_volume_drag(x, y) {
+                    self.invalidate();
+                }
                 self.tray_press = self
                     .scene
                     .tray_token_at(x, y)
@@ -498,7 +524,7 @@ impl ContextMenuRuntime {
                 None
             }
             ContextMenuEvent::PointerMoved { x, y } => {
-                if self.scene.pointer_move(x, y) {
+                if self.scene.drag_volume(x) || self.scene.pointer_move(x, y) {
                     self.invalidate();
                 }
                 None
@@ -523,6 +549,10 @@ impl ContextMenuRuntime {
             }
             ContextMenuEvent::SelectionRequested => self.scene.selected_action(),
             ContextMenuEvent::MoveSelection(direction) => {
+                if self.surface.resizing() {
+                    self.surface.finish_resize(&mut self.scene)?;
+                    self.invalidate();
+                }
                 self.tray_press = None;
                 if self
                     .scene
@@ -534,10 +564,17 @@ impl ContextMenuRuntime {
             }
             ContextMenuEvent::Scroll(direction) => {
                 self.tray_press = None;
-                if self.scene.scroll(direction == SelectionDirection::Next) {
-                    self.invalidate();
+                if let Some(step) = self
+                    .scene
+                    .volume_step(direction == SelectionDirection::Previous)
+                {
+                    Some(step)
+                } else {
+                    if self.scene.scroll(direction == SelectionDirection::Next) {
+                        self.invalidate();
+                    }
+                    None
                 }
-                None
             }
             ContextMenuEvent::ShiftChanged(held) => {
                 if self.scene.set_shift_held(held) {
@@ -562,6 +599,7 @@ impl ContextMenuRuntime {
                 None
             }
             ContextMenuEvent::DpiChanged { dpi } => {
+                self.scene.end_volume_drag(None);
                 self.tray_press = None;
                 if self.scene.dpi() != dpi
                     && let Some(session) = &self.session
@@ -595,6 +633,7 @@ impl ContextMenuRuntime {
         let closed_owner = if matches!(
             action,
             PopupAction::System(ContextMenuAction::RequestShutdown)
+                | PopupAction::Control(lotus_dock::popup::Control::Volume(_))
                 | PopupAction::Tray { .. }
                 | PopupAction::App {
                     action: lotus_dock::popup::AppMenuAction::Recent { .. },

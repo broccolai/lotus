@@ -31,11 +31,9 @@ impl ShellRuntime {
     ) -> Result<(), AppError> {
         // OLE registration belongs to the dock even when the tray is absent
         // or its button revision is unchanged.
-        let hover_slots = dock.drag_hover().map(|hover| {
-            let slots = dock_model.button_slots(dock_model.scene());
-            hover.update(slots.clone());
-            slots
-        });
+        if let Some(hover) = dock.drag_hover() {
+            hover.update(dock_model.revision(), || dock_model.hover_groups());
+        }
         if let Some(tray) = self.desktop.tray() {
             // Button lifetime follows tracked windows. Artwork can temporarily
             // disappear while regrouping, changing DPI or hydrating a new icon.
@@ -45,7 +43,7 @@ impl ShellRuntime {
                 .filter(|_| self.applied.show_app_dock)
                 .flat_map(|app| app.windows.iter());
             tray.sync_buttons(dock.handle(), dock_model.revision(), windows, || {
-                hover_slots.unwrap_or_else(|| dock_model.button_slots(dock_model.scene()))
+                dock_model.button_slots(dock_model.scene())
             });
         }
         self.monitors

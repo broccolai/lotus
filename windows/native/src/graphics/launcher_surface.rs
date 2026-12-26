@@ -17,6 +17,7 @@ pub struct LauncherCompositionSurface {
     core: CompositionSurfaceCore,
     renderer: PresentationRenderer,
     scale: IDCompositionScaleTransform,
+    identity_size: Option<SurfaceSize>,
     effect: IDCompositionEffectGroup,
 }
 
@@ -39,6 +40,7 @@ impl LauncherCompositionSurface {
             core,
             renderer,
             scale,
+            identity_size: None,
             effect,
         })
     }
@@ -54,16 +56,25 @@ impl LauncherCompositionSurface {
         opacity: f32,
         needs_animation: bool,
     ) -> Result<FrameResult, PresentationRendererError> {
-        let center_x = as_f32(self.core.size().width()) * 0.5;
-        let center_y = as_f32(self.core.size().height()) * 0.08;
-        unsafe {
-            self.scale.SetCenterX2(center_x)?;
-            self.scale.SetCenterY2(center_y)?;
-            self.scale.SetScaleX2(scale)?;
-            self.scale.SetScaleY2(scale)?;
-            self.effect.SetOpacity2(opacity)?;
-            self.core.composition_device().Commit()?;
+        let size = self.core.size();
+        let center_x = as_f32(size.width()) * 0.5;
+        let center_y = as_f32(size.height()) * 0.08;
+        let identity = scale.to_bits() == 1.0_f32.to_bits();
+        // Reapply the pivot on resize and whenever returning from a non-unit scale.
+        // Invalidate before any fallible write so a partial update is retried.
+        if !identity || self.identity_size != Some(size) {
+            self.identity_size = None;
+            unsafe {
+                self.scale.SetCenterX2(center_x)?;
+                self.scale.SetCenterY2(center_y)?;
+                self.scale.SetScaleX2(scale)?;
+                self.scale.SetScaleY2(scale)?;
+            }
         }
+        unsafe { self.effect.SetOpacity2(opacity)? };
+        self.core.commit()?;
+        self.identity_size = identity.then_some(size);
+
         let frame = self
             .core
             .render(&mut self.renderer, presentation, needs_animation)?;

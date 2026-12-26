@@ -1,7 +1,7 @@
 use lotus_core::window::WindowInfo;
 use lotus_dock::popup::AppMenuAction;
 use lotus_windows::WindowHandle;
-use lotus_windows::applications::activation::foreground_window;
+use lotus_windows::applications::activation::foreground_task;
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::window::{DismissReason, PopupAlignment, SignedPoint};
 
@@ -22,8 +22,12 @@ impl ShellRuntime {
         dock_model: &mut DockRuntime,
         limit: usize,
     ) -> Result<usize, AppError> {
-        let events = self.context_menu.drain_events_up_to(limit);
-        let drained = events.drained_count();
+        let volume = usize::from(self.context_menu.poll_volume());
+        if volume == limit {
+            return Ok(volume);
+        }
+        let events = self.context_menu.drain_events_up_to(limit - volume);
+        let drained = events.drained_count() + volume;
         for event in events {
             let result = match self.context_menu.handle_event(event, graphics) {
                 Ok(ContextMenuEventOutcome::Dismissed {
@@ -151,7 +155,7 @@ impl ShellRuntime {
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
         let foreground =
-            foreground_window().and_then(|id| dock_model.tracked_key_for_window_id(id));
+            foreground_task().and_then(|id| dock_model.tracked_key_for_window_id(id));
         let entries = dock_model.picker_windows(source_index, foreground);
         let Some(item) = dock_model.item(source_index) else {
             return Ok(());
@@ -180,7 +184,7 @@ impl ShellRuntime {
             return Ok(());
         };
         let foreground =
-            foreground_window().and_then(|id| dock_model.tracked_key_for_window_id(id));
+            foreground_task().and_then(|id| dock_model.tracked_key_for_window_id(id));
         let windows = dock_model.picker_windows(source_index, foreground);
         if windows.is_empty() {
             lotus_windows::diagnostics::record_diagnostic(

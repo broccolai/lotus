@@ -19,10 +19,10 @@ impl Settings {
                 status::Notice::new(Kind::Waiting, "Choosing dock image…").view()
             }
             Some(Pending::Update) => status::Notice::new(Kind::Waiting, "Updating…").view(),
-            Some(Pending::Apps) if self.page == Page::Apps => {
+            Some(Pending::Apps { .. }) if self.page == Page::Apps => {
                 session.apps.view(true).map(Message::Apps)
             }
-            Some(Pending::Apps) => {
+            Some(Pending::Apps { .. }) => {
                 status::Notice::new(Kind::Waiting, "Loading app icons…").view()
             }
             Some(Pending::Support(_) | Pending::Setup) => {
@@ -64,7 +64,7 @@ impl Settings {
         // Preference pages own their scroll viewport, including the app list while loading.
         let body = match session.pending {
             None => body,
-            Some(Pending::Apps) if self.page == Page::Apps => body,
+            Some(Pending::Apps { .. }) if self.page == Page::Apps => body,
             _ => settings::preferences([body]),
         };
         let footer =
@@ -102,7 +102,7 @@ impl Settings {
                     Some(
                         Pending::Save
                         | Pending::PickMascot
-                        | Pending::Apps
+                        | Pending::Apps { .. }
                         | Pending::Support(_)
                         | Pending::Setup,
                     ) => None,

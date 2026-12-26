@@ -26,7 +26,7 @@ fn minimized_state(hwnd: HWND) -> Option<RestoreState> {
     let mut cloaked = 0_u32;
     unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4) }
         .ok()?;
-    if cloaked != 0 {
+    if cloaked != 0 || super::window_tracker::taskbar_suppressed(hwnd) {
         return None;
     }
 
@@ -46,14 +46,15 @@ fn minimized_state(hwnd: HWND) -> Option<RestoreState> {
 }
 
 pub fn restore_secondary(key: TrackedWindowKey) -> Result<(), ActivationError> {
+    let command = match state(key) {
+        Some(RestoreState::Normal) => SW_SHOWNOACTIVATE,
+        Some(RestoreState::Maximized) => SW_RESTORE,
+        None => return Ok(()),
+    };
     let accepted = with_live_tracked_window(key, |hwnd| {
-        let command = match minimized_state(hwnd)? {
-            RestoreState::Normal => SW_SHOWNOACTIVATE,
-            RestoreState::Maximized => SW_RESTORE,
-        };
-        Some(unsafe { ShowWindowAsync(hwnd, command) }.as_bool())
+        unsafe { ShowWindowAsync(hwnd, command) }.as_bool()
     });
-    if accepted == Some(Some(false)) {
+    if accepted == Some(false) {
         return Err(ActivationError::PresentationDenied {
             window: key,
             operation: "group restore",

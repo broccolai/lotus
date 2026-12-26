@@ -12,6 +12,8 @@ mod departure;
 mod display_indicator;
 mod layout;
 mod pointer;
+
+pub struct FrameHits(Vec<pointer::HitRegion>);
 mod presentation;
 #[cfg(test)]
 mod tests;
@@ -94,15 +96,6 @@ impl<Asset> SystemStatusItem<Asset> {
             kind,
             icon: Some(DockIcon::Embedded(icon)),
             primary_text: String::new(),
-            secondary_text: String::new(),
-        }
-    }
-
-    pub fn symbol(kind: SystemStatusKind, symbol: char) -> Self {
-        Self {
-            kind,
-            icon: None,
-            primary_text: symbol.into(),
             secondary_text: String::new(),
         }
     }

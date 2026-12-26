@@ -40,11 +40,11 @@ pub struct SearchController {
 enum ActiveResults {
     Applications,
     Commands(ResultList<CommandEntry>),
-    Calculator(Calculation),
+    Calculator(Option<Calculation>),
 }
 
 pub enum SearchSubmission {
-    Application(ApplicationEntry),
+    Application(ApplicationEntry, String),
     File(PathBuf),
     Command(CommandId),
     Calculation(String),
@@ -190,7 +190,7 @@ impl SearchController {
         match &self.active {
             ActiveResults::Applications => self.model.selected_index(),
             ActiveResults::Commands(commands) => commands.selected_index(),
-            ActiveResults::Calculator(_) => (self.model.result_limit() != 0).then_some(0),
+            ActiveResults::Calculator(_) => self.selected_calculation().map(|_| 0),
         }
     }
 
@@ -206,14 +206,14 @@ impl SearchController {
         match &self.active {
             ActiveResults::Applications => self.model.total_results(),
             ActiveResults::Commands(commands) => commands.total(),
-            ActiveResults::Calculator(_) => 1,
+            ActiveResults::Calculator(value) => usize::from(value.is_some()),
         }
     }
 
     pub fn selected_calculation(&self) -> Option<&Calculation> {
         match &self.active {
             ActiveResults::Calculator(value) if self.model.result_limit() != 0 => {
-                Some(value)
+                value.as_ref()
             }
             _ => None,
         }
@@ -233,8 +233,8 @@ impl SearchController {
         }
     }
 
-    pub fn record_launch(&mut self, entry: &ApplicationEntry) -> bool {
-        self.model.record_launch(entry)
+    pub fn record_launch(&mut self, entry: &ApplicationEntry, query: &str) -> bool {
+        self.model.record_launch(entry, query)
     }
 
     pub fn usage(&self) -> &SearchUsage {
@@ -247,8 +247,10 @@ impl SearchController {
             let mut commands = ResultList::new(self.model.result_limit());
             commands.replace(matching_commands(query, self.command_set));
             ActiveResults::Commands(commands)
+        } else if query.trim_start().starts_with('=') {
+            ActiveResults::Calculator(calculate(query))
         } else if let Some(value) = calculate(query) {
-            ActiveResults::Calculator(value)
+            ActiveResults::Calculator(Some(value))
         } else {
             ActiveResults::Applications
         };
@@ -275,7 +277,7 @@ mod tests {
         search.append_files(vec![file.clone()]);
         assert!(matches!(
             search.submission(),
-            Some(SearchSubmission::Application(_))
+            Some(SearchSubmission::Application(..))
         ));
         search.refresh_catalog(revision(2), SearchCatalog::default);
         assert!(search.submission().is_none());
@@ -297,6 +299,13 @@ mod tests {
             search.submission(),
             Some(SearchSubmission::File(_))
         ));
+        for query in ["=", "=notes", "=1/0"] {
+            search.begin(revision(3), catalog);
+            search.insert_text(query);
+            assert_eq!(search.total_results(), 0);
+            assert!(search.submission().is_none());
+            assert!(search.file_query().is_none());
+        }
         for query in [">settings", "=2+2", "ab"] {
             search.begin(revision(3), catalog);
             search.insert_text(query);

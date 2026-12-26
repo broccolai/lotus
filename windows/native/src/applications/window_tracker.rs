@@ -56,6 +56,7 @@ struct TrackedWindowLifetime {
     key: TrackedWindowKey,
     origin: enumeration::WindowOrigin,
     observed_at: u64,
+    moved: bool,
     seen: bool,
 }
 
@@ -108,6 +109,7 @@ impl TrackedWindowRegistry {
                     key: window.info.key(),
                     origin: window.origin,
                     observed_at: window.observed_at,
+                    moved: false,
                     seen: true,
                 },
             );
@@ -308,6 +310,10 @@ impl IdentityStabilization {
     }
 }
 
+pub(crate) fn task_window_id(id: WindowId) -> WindowId {
+    enumeration::ghost_event_target(id).map_or(id, |(_, original)| original)
+}
+
 impl WindowTracker {
     pub fn is_running(&self) -> bool {
         self.startup.is_none()
@@ -338,6 +344,18 @@ impl WindowTracker {
     pub fn fullscreen_display(&self) -> Option<FullscreenDisplay> {
         foreground::observe_foreground_window(self.own_process_id)
             .and_then(foreground::fullscreen_display)
+    }
+
+    /// Drain completed interactive placements without forcing a dock rebuild.
+    pub fn take_completed_moves(&self) -> Vec<TrackedWindowKey> {
+        let Ok(mut registry) = TRACKED_WINDOWS.lock() else {
+            return Vec::new();
+        };
+        registry
+            .windows
+            .values_mut()
+            .filter_map(|entry| std::mem::take(&mut entry.moved).then_some(entry.key))
+            .collect()
     }
 
     pub const fn presentation_revision(&self) -> u64 {

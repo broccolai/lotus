@@ -31,6 +31,21 @@ fn apply_material(
     settings: &DockSettings,
 ) {
     let tint = settings.use_acrylic.then(|| acrylic_tint(settings));
+    initialize_frame(hwnd, corner);
+    // SAFETY: Lotus owns this live window for the entire settings callback.
+    if !unsafe { apply_accent(hwnd, tint) } {
+        crate::diagnostics::record_message("desktop.backdrop", "Window accent rejected");
+    }
+}
+
+pub fn initialize_popup(window: WindowHandle) {
+    initialize_frame(window.raw(), DWMWCP_ROUND);
+}
+
+fn initialize_frame(
+    hwnd: HWND,
+    corner: windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE,
+) {
     // Match Petal and Settings. The explicit accent owns the blur on every host.
     let backdrop = DWMSBT_NONE;
     let border_color = DWMWA_COLOR_NONE;
@@ -70,10 +85,6 @@ fn apply_material(
             value_size_u32(&border_color),
         );
         let _ = DwmExtendFrameIntoClientArea(hwnd, &raw const margins);
-    }
-    // SAFETY: Lotus owns this live window for the entire settings callback.
-    if !unsafe { apply_accent(hwnd, tint) } {
-        crate::diagnostics::record_message("desktop.backdrop", "Window accent rejected");
     }
 }
 

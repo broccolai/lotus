@@ -264,6 +264,7 @@ impl StatusZone {
             surface,
             &mut self.presenter,
             &self.scene,
+            None,
         )
     }
 

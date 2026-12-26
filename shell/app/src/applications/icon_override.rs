@@ -14,7 +14,24 @@ pub(crate) fn application_icon_path(
         Some(executable_path),
         std::iter::empty(),
     );
-    application_icon_path_for_identity(settings, &identity)
+    if let Some(path) = application_icon_path_for_identity(settings, &identity) {
+        return Some(path);
+    }
+    // Search entries can carry a shortcut path instead of the catalog identity.
+    // Only borrow an executable's icon when there is exactly one candidate.
+    if identity.reliable_registered_id().is_some() || !stable_id?.contains(['\\', '/']) {
+        return None;
+    }
+    let filename = executable_path.file_name()?.to_str()?;
+    let mut candidates = settings
+        .application_icon_overrides
+        .iter()
+        .filter(|entry| entry.matches(None, None, Some(filename)));
+    let only = candidates.next()?;
+    candidates
+        .next()
+        .is_none()
+        .then(|| PathBuf::from(&only.image_path))
 }
 
 pub(crate) fn application_icon_path_for_identity(

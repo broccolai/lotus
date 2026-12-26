@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsIconic, IsZoomed, WS_CAPTION,
 };
 
-use super::enumeration::should_include_window;
+use super::enumeration::{foreground_candidate, should_include_window};
 use crate::window::display::{nearest_display, nearest_display_to_point};
 
 pub(super) fn observe_fullscreen_window(own_process_id: u32) -> Option<WindowId> {
@@ -43,7 +43,7 @@ impl FullscreenDisplay {
 
 pub(super) fn fullscreen_display(id: WindowId) -> Option<FullscreenDisplay> {
     let hwnd = hwnd_from_window_id(id)?;
-    if unsafe { IsIconic(hwnd) }.as_bool() || !should_include_window(hwnd) {
+    if unsafe { IsIconic(hwnd) }.as_bool() || !foreground_candidate(hwnd) {
         return None;
     }
     let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) }.cast_unsigned();
@@ -62,7 +62,7 @@ pub(super) fn observe_foreground_window(own_process_id: u32) -> Option<WindowId>
     let id = window_id(hwnd)?;
     let mut process_id = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut process_id)) };
-    (process_id != 0 && process_id != own_process_id && should_include_window(hwnd))
+    (process_id != 0 && process_id != own_process_id && foreground_candidate(hwnd))
         .then_some(id)
 }
 

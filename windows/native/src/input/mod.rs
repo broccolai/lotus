@@ -127,7 +127,11 @@ impl InputController {
     }
 
     pub fn drain_action_batch(&self) -> Option<InputActionBatch> {
-        if self.shared.mailbox_depth.load(Ordering::Acquire) != 0
+        // Re-arm before sampling depth. Later arrivals post a new wake and
+        // must pass their own foreground-grant check on the next drain.
+        self.shared.wake_pending.swap(false, Ordering::AcqRel);
+        let depth = self.shared.mailbox_depth.load(Ordering::Acquire);
+        if depth != 0
             && !self.shared.fail_open.load(Ordering::Acquire)
             && self.shared.handoff.waiting()
         {
@@ -135,7 +139,7 @@ impl InputController {
         }
         // Fail-open cleanup can still publish a dismissal to a started worker.
         self.is_started()
-            .then(|| InputActionBatch::drain(&self.receiver, &self.shared))
+            .then(|| InputActionBatch::drain(&self.receiver, &self.shared, depth))
     }
 
     pub fn heartbeat(&self) {

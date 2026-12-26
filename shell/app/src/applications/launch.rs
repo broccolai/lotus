@@ -12,7 +12,7 @@ use lotus_windows::system::dialog::show_unowned_error;
 use crate::ShellRuntime;
 
 enum LaunchOrigin {
-    Search(ApplicationEntry),
+    Search(ApplicationEntry, String),
     System(&'static str),
 }
 
@@ -22,7 +22,7 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-pub(crate) fn launch_search(entry: ApplicationEntry) {
+pub(crate) fn launch_search(entry: ApplicationEntry, query: String) {
     let ticket = match launch_target(&entry.launch_target, entry.invocation_arguments()) {
         Ok(ticket) => ticket,
         Err(error) => {
@@ -33,7 +33,7 @@ pub(crate) fn launch_search(entry: ApplicationEntry) {
     PENDING.with(|pending| {
         pending
             .borrow_mut()
-            .insert(ticket, LaunchOrigin::Search(entry))
+            .insert(ticket, LaunchOrigin::Search(entry, query))
     });
 }
 
@@ -58,14 +58,14 @@ pub(crate) fn poll(shell: &mut ShellRuntime) {
             PENDING.with(|pending| pending.borrow_mut().remove(&completion.ticket));
         match completion.result {
             Ok(()) => {
-                if let Some(LaunchOrigin::Search(entry)) = origin {
-                    shell.record_successful_launcher_launch(&entry);
+                if let Some(LaunchOrigin::Search(entry, query)) = origin {
+                    shell.record_successful_launcher_launch(&entry, &query);
                 }
             }
             Err(error) => {
                 lotus_windows::diagnostics::record_error("activation.shell_launch", &error);
                 match origin {
-                    Some(LaunchOrigin::Search(entry)) => {
+                    Some(LaunchOrigin::Search(entry, _)) => {
                         report_failure(&format!("open {}", entry.name), &error);
                     }
                     Some(LaunchOrigin::System(operation)) => {

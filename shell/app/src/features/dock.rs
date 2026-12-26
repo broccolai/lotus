@@ -278,6 +278,19 @@ impl DockRuntime {
         true
     }
 
+    pub(crate) fn hover_groups(&self) -> Vec<Vec<TrackedWindowKey>> {
+        self.items()
+            .iter()
+            .map(|item| {
+                lotus_dock::popup::order_picker_keys(
+                    &item.windows,
+                    None,
+                    self.recent_windows.get(&item.id).map_or(&[], Vec::as_slice),
+                )
+            })
+            .collect()
+    }
+
     pub(crate) fn button_slots(
         &self,
         scene: &DockScene,
@@ -522,7 +535,7 @@ impl DockRuntime {
                     .icon_size_pixels()
                     .saturating_mul(NATIVE_ICON_SAMPLE_SCALE),
             )
-            .unwrap_or(DockIcon::Embedded(EmbeddedIcon::FluentMusic));
+            .unwrap_or(DockIcon::Embedded(EmbeddedIcon::Music));
         projection::media_item(
             snapshot,
             session,

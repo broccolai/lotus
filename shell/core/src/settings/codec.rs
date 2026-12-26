@@ -3,7 +3,7 @@ use thiserror::Error;
 use super::compatibility::decode_compatible_value;
 use super::model::{
     CURRENT_APPEARANCE_VERSION, CURRENT_ONBOARDING_VERSION,
-    CURRENT_SETTINGS_SCHEMA_VERSION, DockSettings,
+    CURRENT_SETTINGS_SCHEMA_VERSION, DEFAULT_BACKGROUND_OPACITY, DockSettings,
 };
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
@@ -79,7 +79,8 @@ pub(super) fn apply_settings_migrations(decoded: &mut DecodedSettings) -> bool {
         settings.vertical_padding = 8;
     }
     if needs_frosted_material_migration {
-        settings.background_opacity = settings.background_opacity.max(0.56);
+        settings.background_opacity =
+            settings.background_opacity.max(DEFAULT_BACKGROUND_OPACITY);
         settings.appearance_version = CURRENT_APPEARANCE_VERSION;
     }
 

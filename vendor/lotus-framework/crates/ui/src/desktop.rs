@@ -180,12 +180,13 @@ impl<'a, M: Clone + 'a> Window<'a, M> {
                 .width(width)
                 .height(Fill)
                 .style(move |_| container::Style::default().color(ink));
-                let pane = container(screen)
-                    .padding(Padding::from(WORKSPACE_FRAME_INSET).left(0))
-                    .width(Fill)
-                    .height(Fill);
+                let pane =
+                    container(stack![grain::rounded(theme::WORKSPACE_RADIUS), screen])
+                        .padding(Padding::from(WORKSPACE_FRAME_INSET).left(0))
+                        .width(Fill)
+                        .height(Fill);
                 let body = stack![
-                    frame::sidebar(width, theme::color(accent)),
+                    frame::accent(width, theme::color(accent)),
                     grain::canvas(width),
                     row![sidebar, pane].height(Fill),
                 ]
@@ -325,6 +326,22 @@ pub(crate) fn frame_paint(accent: Color, opacity: f32) -> Color {
 }
 
 const RAIL_SELECTION_ALPHA: f32 = 0.30;
+
+pub(crate) fn rail_destination(
+    selected: bool,
+    theme: &Theme,
+    status: button::Status,
+) -> button::Style {
+    let state = if selected {
+        RailState::Selected
+    } else {
+        RailState::Resting
+    };
+    button::Style {
+        background: rail_background(state, status, theme.palette().text),
+        ..controls::button_style(ButtonStyle::Selection(selected), theme, status)
+    }
+}
 
 fn rail_background(
     state: RailState,

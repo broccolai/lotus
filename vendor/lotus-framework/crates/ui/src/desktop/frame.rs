@@ -13,25 +13,12 @@ use lotus_framework_core::theme::metrics::WORKSPACE_FRAME_INSET;
 use crate::theme::{self, WORKSPACE_RADIUS};
 
 pub(super) fn accent<'a, M: 'a>(rail: f32, paint: Color) -> Element<'a, M> {
-    Element::new(AccentFrame {
-        rail,
-        paint,
-        sidebar: false,
-    })
-}
-
-pub(super) fn sidebar<'a, M: 'a>(rail: f32, paint: Color) -> Element<'a, M> {
-    Element::new(AccentFrame {
-        rail,
-        paint,
-        sidebar: true,
-    })
+    Element::new(AccentFrame { rail, paint })
 }
 
 struct AccentFrame {
     rail: f32,
     paint: Color,
-    sidebar: bool,
 }
 
 impl<M> Widget<M, Theme, Renderer> for AccentFrame {
@@ -64,13 +51,8 @@ impl<M> Widget<M, Theme, Renderer> for AccentFrame {
         };
         let pane = bounds.shrink(Padding::from(WORKSPACE_FRAME_INSET).left(self.rail));
         let opacity = theme.palette().background.a;
-        let mut accent = super::frame_paint(self.paint, opacity);
-        // Wide navigation shows more of the backdrop, independently of the
-        // content opacity. A solid window must never reveal the desktop.
-        if self.sidebar && opacity < 1.0 {
-            accent.a = 0.72;
-        }
-        let (background, shade) = theme::workspace_glass(theme);
+        let accent = super::frame_paint(self.paint, opacity);
+        let background = theme::workspace_glass(theme);
 
         // Tiny Skia paints a stroke over the fill, which would darken the rail.
         if renderer.name() != "wgpu" || pane.width.min(pane.height) < 2.0 * WORKSPACE_RADIUS
@@ -89,21 +71,6 @@ impl<M> Widget<M, Theme, Renderer> for AccentFrame {
                 ..renderer::Quad::default()
             };
             renderer.with_layer(clip, |renderer| renderer.fill_quad(quad, background));
-        }
-
-        if let Some(shade) = shade
-            && pane.width > 0.0
-            && pane.height > 0.0
-        {
-            let gradient = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-                .add_stop(0.0, shade.scale_alpha(0.0))
-                .add_stop(1.0, shade);
-            let quad = renderer::Quad {
-                bounds: pane,
-                border: Border::default().rounded(WORKSPACE_RADIUS),
-                ..renderer::Quad::default()
-            };
-            renderer.with_layer(clip, |renderer| renderer.fill_quad(quad, gradient));
         }
     }
 }
