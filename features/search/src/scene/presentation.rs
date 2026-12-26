@@ -35,7 +35,11 @@ impl<Asset: Clone> LauncherScene<Asset> {
         self.present_search_mode(&mut presentation, query, search_asset);
         self.present_query(&mut presentation, query);
         self.present_row_states(&mut presentation, &layout);
+        let results = presentation.primitives.len();
         self.present_results(&mut presentation, &layout);
+        if self.results_offset != 0.0 {
+            presentation.translate_y_from(results, self.scale_length(self.results_offset));
+        }
         self.present_footer(&mut presentation, &layout);
         presentation.with_interface_font(theme.interface_font.clone())
     }
@@ -232,6 +236,7 @@ impl<Asset: Clone> LauncherScene<Asset> {
                 self.theme().text_muted,
             ));
         }
+        let footer = presentation.primitives.len();
         presentation.push(fill(
             rect(layout.footer_separator),
             0.0,
@@ -259,6 +264,9 @@ impl<Asset: Clone> LauncherScene<Asset> {
             style: self.text_style(12.5, FontWeight::Normal, HorizontalAlignment::Trailing),
             color: self.theme().text_muted,
         });
+        if self.footer_offset != 0.0 {
+            presentation.translate_y_from(footer, self.scale_length(self.footer_offset));
+        }
     }
 
     fn control_radius(&self) -> f32 {

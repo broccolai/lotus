@@ -1,7 +1,9 @@
 use std::num::NonZeroU32;
+use std::time::{Duration, Instant};
 
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_ui::icon::Icon;
+use lotus_ui::motion::Motion;
 use lotus_ui::theme::Theme;
 
 use crate::controller::{QueryCursor, SearchMode};
@@ -10,8 +12,6 @@ mod layout;
 mod presentation;
 
 pub use layout::{LauncherLayout, LauncherSize, PixelRect};
-
-const COMPLETE_PROGRESS: u16 = 1_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LauncherResultKind {
@@ -83,7 +83,8 @@ pub struct LauncherScene<Asset> {
     first_visible_result: usize,
     total_results: usize,
     footer_time: String,
-    presentation_progress: u16,
+    results_offset: f32,
+    footer_offset: f32,
     theme: Theme,
 }
 
@@ -116,7 +117,8 @@ impl<Asset> LauncherScene<Asset> {
             first_visible_result: 0,
             total_results,
             footer_time: String::new(),
-            presentation_progress: COMPLETE_PROGRESS,
+            results_offset: 0.0,
+            footer_offset: 0.0,
             theme: Theme::default(),
         })
     }
@@ -269,27 +271,49 @@ impl<Asset> LauncherScene<Asset> {
             first_visible.min(self.total_results.saturating_sub(self.results.len()));
     }
 
-    pub fn set_presentation_progress(&mut self, progress: u16) -> bool {
-        let progress = progress.min(COMPLETE_PROGRESS);
-        if self.presentation_progress == progress {
-            return false;
+    fn slots(&self) -> f32 {
+        f32::from(u16::try_from(self.results.len().max(1)).unwrap_or(u16::MAX))
+    }
+}
+
+/// Lives across scene rebuilds, for one visible Search session.
+pub struct SearchPresentation {
+    entry: Motion,
+    slots: Motion,
+}
+
+impl SearchPresentation {
+    pub fn new<Asset>(scene: &LauncherScene<Asset>) -> Self {
+        Self {
+            entry: Motion::new(0.0, Duration::from_millis(140)),
+            slots: Motion::new(scene.slots(), Duration::from_millis(120)),
         }
-        self.presentation_progress = progress;
-        true
     }
 
-    pub const fn needs_animation(&self) -> bool {
-        self.presentation_progress < COMPLETE_PROGRESS
-    }
+    pub fn sample<Asset>(
+        &mut self,
+        scene: &mut LauncherScene<Asset>,
+        now: Instant,
+        reduced_motion: impl FnOnce() -> bool,
+    ) -> LauncherPresentation {
+        let slots = scene.slots();
+        if self.entry.target() < 1.0 || (slots - self.slots.target()).abs() > 0.0 {
+            let reduced = reduced_motion();
+            self.entry.retarget(1.0, now, reduced);
+            self.slots.retarget(slots, now, reduced);
+        }
 
-    pub fn presentation(&self) -> LauncherPresentation {
-        let scale_linear =
-            f32::from(self.presentation_progress) / f32::from(COMPLETE_PROGRESS);
-        let opacity_linear = (scale_linear * (140.0 / 120.0)).min(1.0);
-        let scale_eased = ease_out_cubic(scale_linear);
+        // Keep the editable field, hit rectangles and selection fixed. Resize
+        // the window immediately and let only the footer follow the row count.
+        let remaining = 1.0 - self.entry.sample(now);
+        scene.results_offset = 3.0 * remaining;
+        let delta = self.slots.sample(now) - slots;
+        // Compress large jumps without holding the footer at a hard limit.
+        let follow = 4.0 * delta / (1.0 + delta.abs());
+        scene.footer_offset = scene.results_offset + follow * (1.0 - remaining);
         LauncherPresentation {
-            opacity: ease_out_cubic(opacity_linear),
-            scale: 0.97 + scale_eased * 0.03,
+            opacity: 1.0 - 0.24 * remaining,
+            animating: self.entry.animating(now) || self.slots.animating(now),
         }
     }
 }
@@ -297,9 +321,5 @@ impl<Asset> LauncherScene<Asset> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LauncherPresentation {
     pub opacity: f32,
-    pub scale: f32,
-}
-
-fn ease_out_cubic(value: f32) -> f32 {
-    1.0 - (1.0 - value).powi(3)
+    pub animating: bool,
 }

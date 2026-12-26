@@ -11,9 +11,8 @@ use assets::LauncherAssets;
 use lotus_core::application::ApplicationEntry;
 use lotus_core::settings::{DockSettings, SettingsChanges};
 use lotus_search::command::CommandId;
-use lotus_search::controller::{
-    SearchController, SearchMode, SearchPresentation, SearchSubmission,
-};
+use lotus_search::controller::{SearchController, SearchMode, SearchSubmission};
+use lotus_search::scene::SearchPresentation;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::FramePass;
 use lotus_ui::geometry::NonZeroPhysicalSize;
@@ -42,7 +41,7 @@ pub(crate) struct LauncherRuntime {
     assets: LauncherAssets,
     scene: Option<LauncherScene>,
     available_size: Option<NonZeroPhysicalSize>,
-    presentation: SearchPresentation,
+    presentation: Option<SearchPresentation>,
     theme: Theme,
     settings: Rc<DockSettings>,
 }
@@ -76,7 +75,7 @@ impl LauncherRuntime {
             assets: LauncherAssets::new(icon_hydrator),
             scene: None,
             available_size: None,
-            presentation: SearchPresentation::default(),
+            presentation: None,
             theme: theme.clone(),
             settings,
         }
@@ -104,7 +103,6 @@ impl LauncherRuntime {
         self.files.cancel();
         self.controller
             .begin(catalog.revision(), || catalog.compose());
-        self.presentation.begin();
         let placement = SearchPlacement::for_window(dock.handle())?;
         self.available_size = Some(placement.maximum_size());
         self.rebuild_scene(placement.dpi())?;
@@ -112,6 +110,7 @@ impl LauncherRuntime {
         let scene = self.scene.as_ref().ok_or(AppError::InvalidLauncherScene)?;
         let desired = scene.desired_size();
         self.surface.open(&placement, desired, graphics)?;
+        self.presentation = Some(SearchPresentation::new(scene));
         Ok(())
     }
 
@@ -184,7 +183,7 @@ impl LauncherRuntime {
         if let Some(scene) = &mut self.scene {
             scene.press_result(None);
         }
-        self.presentation.finish();
+        self.presentation = None;
         self.surface.hide();
     }
 
@@ -235,7 +234,6 @@ impl LauncherRuntime {
         );
         scene.set_query_cursor(self.controller.query_cursor());
         let _ = scene.set_footer_time(local_time(self.settings.use_24_hour_time));
-        let _ = scene.set_presentation_progress(self.presentation.progress());
         self.assets
             .bind(&mut scene, self.controller.results(), &self.settings);
         // Old row coordinates must not carry over to a replacement result list.
@@ -282,17 +280,6 @@ impl LauncherRuntime {
     pub(crate) fn record_successful_launch(&mut self, entry: &ApplicationEntry) {
         if self.controller.record_launch(entry) {
             self.usage_store.save(self.controller.usage());
-        }
-    }
-
-    pub(crate) fn advance_animation(&mut self) {
-        if !self.surface.is_animating() {
-            return;
-        }
-
-        self.presentation.advance();
-        if let Some(scene) = &mut self.scene {
-            let _ = scene.set_presentation_progress(self.presentation.progress());
         }
     }
 
@@ -357,10 +344,11 @@ impl LauncherRuntime {
             self.surface.stop_animation();
             return Ok(());
         }
-        let Some(scene) = self.scene.as_ref() else {
+        let Some(scene) = self.scene.as_mut() else {
             return Ok(());
         };
-        self.surface.render_frame(pass, scene)
+        self.surface
+            .render_frame(pass, scene, self.presentation.as_mut())
     }
 
     pub(crate) fn drain_events_up_to(

@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use lotus_core::application::ApplicationEntry;
 use lotus_core::input::{QueryEdit, SelectionMove};
@@ -11,9 +10,6 @@ use crate::command::{
 };
 use crate::model::{LauncherModel, ResultList};
 use crate::usage::SearchUsage;
-
-const ANIMATION_MILLISECONDS: u128 = 140;
-const COMPLETE_PROGRESS: u16 = 1_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SearchMode {
@@ -256,53 +252,6 @@ impl SearchController {
         } else {
             ActiveResults::Applications
         };
-    }
-}
-
-pub struct SearchPresentation {
-    started: Option<Instant>,
-    progress: u16,
-}
-
-impl Default for SearchPresentation {
-    fn default() -> Self {
-        Self {
-            started: None,
-            progress: COMPLETE_PROGRESS,
-        }
-    }
-}
-
-impl SearchPresentation {
-    pub fn begin(&mut self) {
-        self.started = Some(Instant::now());
-        self.progress = 0;
-    }
-
-    pub fn finish(&mut self) {
-        self.started = None;
-        self.progress = COMPLETE_PROGRESS;
-    }
-
-    pub const fn is_animating(&self) -> bool {
-        self.started.is_some()
-    }
-
-    pub const fn progress(&self) -> u16 {
-        self.progress
-    }
-
-    pub fn advance(&mut self) {
-        let Some(started) = self.started else {
-            return;
-        };
-        let elapsed = started.elapsed().as_millis().min(ANIMATION_MILLISECONDS);
-        self.progress =
-            u16::try_from(elapsed * u128::from(COMPLETE_PROGRESS) / ANIMATION_MILLISECONDS)
-                .unwrap_or(COMPLETE_PROGRESS);
-        if self.progress == COMPLETE_PROGRESS {
-            self.started = None;
-        }
     }
 }
 

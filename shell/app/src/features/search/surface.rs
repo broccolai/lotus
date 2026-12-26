@@ -1,14 +1,14 @@
 use std::time::Instant;
 
 use lotus_core::settings::DockSettings;
-use lotus_search::scene::LauncherScene;
+use lotus_search::scene::{LauncherScene, SearchPresentation};
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_windows::graphics::launcher_surface::LauncherCompositionSurfaceState;
 use lotus_windows::graphics::surface::HiddenSurfaceTrim;
 use lotus_windows::graphics::{DeviceRecovery, DeviceState, SurfaceError, SurfaceSize};
 use lotus_windows::window::{
-    DismissRequest, SearchEvent, SearchPlacement, SearchWindow, backdrop,
+    DismissRequest, SearchEvent, SearchPlacement, SearchWindow, backdrop, reduced_motion,
 };
 
 use crate::error::AppError;
@@ -202,12 +202,6 @@ impl LauncherSurface {
         }
     }
 
-    pub(super) fn is_animating(&self) -> bool {
-        self.surface
-            .as_ref()
-            .is_some_and(ScheduledSurface::is_animating)
-    }
-
     pub(super) fn stop_animation(&mut self) {
         if let Some(surface) = &mut self.surface {
             surface.stop_animation();
@@ -232,12 +226,14 @@ impl LauncherSurface {
     pub(super) fn render_frame(
         &mut self,
         pass: &mut FramePass,
-        scene: &LauncherScene<EmbeddedIcon>,
+        scene: &mut LauncherScene<EmbeddedIcon>,
+        presentation: Option<&mut SearchPresentation>,
     ) -> Result<(), AppError> {
         let surface = self
             .surface
             .as_mut()
             .ok_or(AppError::InvalidLauncherScene)?;
+        let now = pass.sampled_at();
         let result = pass.render(surface, |surface| {
             if !self.visible && surface.size() == HiddenSurfaceTrim::warm_size() {
                 let blank = lotus_ui::presentation::Presentation::new(
@@ -245,13 +241,14 @@ impl LauncherSurface {
                 );
                 return frame_outcome(surface.render_scene(&blank, 1.0, 1.0, false));
             }
+            let motion =
+                presentation.map(|motion| motion.sample(scene, now, reduced_motion));
             let content = scene.render_presentation(EmbeddedIcon::FluentSearch);
-            let motion = scene.presentation();
             let result = surface.render_scene(
                 &content,
-                motion.scale,
-                motion.opacity,
-                scene.needs_animation(),
+                1.0,
+                motion.map_or(1.0, |frame| frame.opacity),
+                motion.is_some_and(|frame| frame.animating),
             );
             frame_outcome(result).map(|frame| frame.with_animation_allowed(self.visible))
         });
