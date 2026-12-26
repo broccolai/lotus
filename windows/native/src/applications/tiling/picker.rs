@@ -94,7 +94,7 @@ impl LayoutPicker {
                 .preview
                 .take()
                 .or_else(|| preview::Overlay::create(false))?;
-            preview.show(plan.area.into(), display.dpi().ok()?, self.palette)?;
+            preview.show(plan.area.into(), display.dpi().ok()?, self.palette, None)?;
             self.preview = Some(preview);
             self.panel.raise();
             self.panel.select(index)

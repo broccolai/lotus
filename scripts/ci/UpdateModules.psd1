@@ -20,6 +20,7 @@
         'windows/native/src/applications/tiling'
         'windows/native/src/applications/window_tracker/enumeration'
         'windows/native/src/applications/window_tracker/foreground'
+        'windows/native/src/desktop/host/policy'
         'windows/native/src/window/display'
         'windows/native/src/window/interaction'
         'windows/native/src/window/native'

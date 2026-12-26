@@ -2,6 +2,7 @@
 //! memory DC and DIB only live for the duration of a target change.
 use lotus_core::settings::DockSettings;
 use lotus_core::tiling::Zone;
+use lotus_core::window::TrackedWindowKey;
 use lotus_ui::geometry::DpiScale;
 use tiny_skia::{BlendMode, FillRule, Paint, PathBuilder, PixmapMut, Transform};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
@@ -11,13 +12,16 @@ use windows::Win32::Graphics::Gdi::{
     HDC, HGDIOBJ, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, ShowWindow, ULW_ALPHA,
-    UpdateLayeredWindow, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetForegroundWindow, HWND_TOPMOST, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
+use crate::WindowHandle;
+use crate::window::backdrop;
 use crate::window::display::ScreenArea;
 
 #[derive(Clone, Copy)]
@@ -26,6 +30,7 @@ pub(super) struct Palette {
     pub base: u32,
     pub foreground: u32,
     pub radius: u32,
+    acrylic: Option<u32>,
 }
 
 impl Palette {
@@ -51,6 +56,7 @@ impl Palette {
             base: color(&settings.background_color),
             foreground: color(&settings.foreground_color),
             radius: settings.corner_radius,
+            acrylic: backdrop::preview_tint(settings),
         }
     }
 }
@@ -127,11 +133,12 @@ impl Overlay {
         area: ScreenArea,
         dpi: DpiScale,
         palette: Palette,
+        dragged: Option<TrackedWindowKey>,
     ) -> Option<()> {
         if self.area == Some(area) {
             return Some(());
         }
-        self.draw(area, |image| {
+        paint(self.hwnd, area, |image| {
             let r = dpi.physical(palette.radius);
             let s = dpi.physical(2);
             let w = image.width();
@@ -142,9 +149,46 @@ impl Overlay {
                 [s, s, w - 2 * s, h - 2 * s],
                 r.saturating_sub(s),
                 palette.accent,
-                42,
+                if palette.acrylic.is_some() {
+                    32
+                } else {
+                    42
+                },
             );
-        })
+        })?;
+        if let Some(tint) = palette.acrylic {
+            backdrop::apply_preview_acrylic(
+                WindowHandle::from_raw(self.hwnd),
+                palette.radius,
+                tint,
+            );
+        }
+        // Keep the moving window sharp. The keyboard and hover pickers
+        // preview above the source, which may still occupy the entire zone.
+        let after = match dragged {
+            Some(key) => super::with_live_tracked_window(key, |hwnd| {
+                (unsafe { GetForegroundWindow() } == hwnd).then_some(hwnd)
+            })??,
+            None => HWND_TOPMOST,
+        };
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE
+                    | SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOOWNERZORDER
+                    | SWP_SHOWWINDOW,
+            )
+        }
+        .ok()?;
+        self.area = Some(area);
+        Some(())
     }
 }
 
@@ -263,9 +307,6 @@ impl Picker {
     }
 
     pub fn raise(&self) {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-        };
         let _ = unsafe {
             SetWindowPos(
                 self.overlay.hwnd,

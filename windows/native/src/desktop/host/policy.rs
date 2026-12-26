@@ -72,6 +72,10 @@ pub struct SessionProbe {
 }
 
 impl SessionProbe {
+    pub(crate) fn transparency_enabled() -> bool {
+        Policy::read() == Policy::Enabled
+    }
+
     pub fn begin() -> Self {
         let mut probe = Self {
             start: Instant::now(),

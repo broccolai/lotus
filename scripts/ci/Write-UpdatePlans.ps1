@@ -51,6 +51,8 @@ $dockEdits = @{
     'windows/native/src/applications/activation.rs' = '3688af2719b2051791591ce2927526ac64ff2f9f dd1dd219cb2ed44dd406d0df5216bcd81b0c0ccc'
     'windows/native/src/applications/tiling.rs' = 'a070e01e04f3847f9d15bf0b7e8419bc060bcbfd 27d967c26cac724a586da2c4d2fb488a36e2830f'
     'windows/native/src/applications/tiling/board.rs' = '896dc01fe19988abed4f8925572a58e4f9357b76 3011e4eb1237475d93e1443744e8cd73cab41587'
+    # Only exposes the existing read to the dock. Startup sampling is unchanged.
+    'windows/native/src/desktop/host/policy.rs' = '469bf0ebe51fc85428739b1e9af4871875424feb ffd572c0a801ddd6e9a4ddccb8330811e13b16b7'
     'windows/native/src/window/display.rs' = 'bfa13d92321fd2bb6893139969a25ac9b40d2cbe 8e5ca54082038cefd4659a7925a6816ed11a2c52'
 }
 

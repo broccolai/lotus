@@ -225,7 +225,12 @@ impl Drag {
             return false;
         };
         if preview
-            .show(area, DpiScale::from_system(dpi), self.palette)
+            .show(
+                area,
+                DpiScale::from_system(dpi),
+                self.palette,
+                Some(frame.key),
+            )
             .is_none()
         {
             return false;

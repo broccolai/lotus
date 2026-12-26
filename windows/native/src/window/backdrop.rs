@@ -105,6 +105,21 @@ fn acrylic_tint(settings: &DockSettings) -> u32 {
     (alpha << 24) | (blue << 16) | (green << 8) | red
 }
 
+pub(crate) fn preview_tint(settings: &DockSettings) -> Option<u32> {
+    // Windows can accept an accent but substitute a fully opaque background.
+    // A snap target must leave the windows underneath visible.
+    (settings.use_acrylic && crate::desktop::host::SessionProbe::transparency_enabled())
+        .then(|| acrylic_tint(settings))
+}
+
+pub(crate) fn apply_preview_acrylic(window: WindowHandle, radius: u32, tint: u32) {
+    // SAFETY: The preview owns this window until the gesture ends. Its
+    // translucent fill and outline stand on their own if DWM declines.
+    if unsafe { apply_accent(window.raw(), Some(tint)) } {
+        super::procedure::apply_rounded_region(window.raw(), radius);
+    }
+}
+
 #[allow(
     clippy::cast_possible_truncation,
     reason = "Win32 structure sizes are fixed and far below u32::MAX"
