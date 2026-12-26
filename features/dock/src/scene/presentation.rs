@@ -1,7 +1,7 @@
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use lotus_ui::icon::Icon;
+use lotus_ui::motion::Motion;
 use lotus_ui::presentation::{
     FontFamily, FontWeight, HorizontalAlignment, ImageSampling, Presentation,
     PresentationPrimitive, PresentationRect, TextStyle, VerticalAlignment,
@@ -9,21 +9,20 @@ use lotus_ui::presentation::{
 use lotus_ui::theme::Color;
 
 use super::{
-    DockAnchor, DockDragState, DockHitTarget, DockInteractionState, DockItemIdentity,
+    DockAnchor, DockHitTarget, DockInteractionState, DockItemIdentity, DockLayout,
     DockScene, EXIT_DURATION, LaidOutItem, LaidOutMedia, LaidOutStatusItem, PixelRect,
     SystemStatusKind,
 };
 
 const HOVER_DURATION: Duration = Duration::from_millis(145);
 const PRESS_DURATION: Duration = Duration::from_millis(80);
-const REORDER_DURATION: Duration = Duration::from_millis(180);
-const CHROME_DURATION: Duration = Duration::from_millis(90);
 
 #[derive(Default)]
 pub struct DockPresenter {
-    interaction: InteractionAnimator,
-    reorder: ReorderAnimator,
-    chrome: ChromeAnimator,
+    geometry: Option<(u32, u32, DockAnchor, u32)>,
+    items: Vec<ItemMotion>,
+    mascot: Feedback,
+    chrome: Option<Motion>,
 }
 
 impl DockPresenter {
@@ -43,29 +42,33 @@ impl DockPresenter {
         height: u32,
         now: Instant,
     ) -> (Presentation<Asset>, bool) {
-        let layout = scene.layout(width, height);
-        let (visuals, mascot_visual, interaction_animating) = if scene.drag().is_some() {
-            // Press and hover must not keep animating behind a full-size drag.
-            // Otherwise the first frame after drop inherits a dimmed, shrunken icon.
-            self.interaction = InteractionAnimator::default();
-            (
-                vec![ItemVisual::default(); layout.items.len()],
-                ItemVisual::default(),
-                false,
-            )
-        } else {
-            self.interaction
-                .sample(now, scene.interaction(), &layout.items)
+        // Changing DPI or adding a media/status segment replaces the coordinate
+        // system. Only changes to the app strip share the previous window anchor.
+        let (fixed_width, full_width) = scene.strip_widths();
+        let geometry = (scene.dpi(), height, scene.anchor(), fixed_width);
+        if self.geometry != Some(geometry) {
+            *self = Self {
+                geometry: Some(geometry),
+                ..Self::default()
+            };
+        }
+        let mut frame = Frame {
+            now,
+            reduced: scene.reduced_motion,
+            animating: false,
         };
-        let (offsets, reorder_animating) =
-            self.reorder
-                .sample(now, scene.drag(), &layout.items, (width, height));
-        let (chrome_width, chrome_animating) = self.chrome.sample(now, width, scene.dpi());
-        let exit_animating = layout.items.iter().any(|item| {
-            item.exit_started.is_some_and(|started| {
-                now.saturating_duration_since(started) < EXIT_DURATION
-            })
-        });
+        let target_width = as_f32(full_width);
+        let initial = self.chrome.is_none();
+        let chrome = self
+            .chrome
+            .get_or_insert_with(|| Motion::new(target_width, EXIT_DURATION));
+        let chrome_width = frame.sample(chrome, target_width).clamp(0.0, as_f32(width));
+        let mut layout = scene.frame_layout(width, height, Some(pixel(chrome_width)));
+        let visuals = self.animate_items(scene, &mut layout, &mut frame, initial, width);
+        let mascot_visual = self
+            .mascot
+            .sample(&mut frame, scene, DockHitTarget::Jirachi);
+        scene.cache_frame(&layout);
         let mut output = Presentation::new(scene.theme().canvas.with_alpha(0.0));
 
         output.push(fill(
@@ -73,15 +76,7 @@ impl DockPresenter {
             scaled(scene.theme().radii.window, scene.dpi()),
             scene.theme().chrome_overlay,
         ));
-        present_items(
-            &mut output,
-            scene,
-            &layout.items,
-            visuals,
-            &offsets,
-            now,
-            height,
-        );
+        present_items(&mut output, scene, &layout.items, visuals, height);
         present_divider(
             &mut output,
             layout.launcher_button_visible,
@@ -116,11 +111,98 @@ impl DockPresenter {
 
         (
             output.with_interface_font(scene.theme().interface_font.clone()),
-            interaction_animating
-                || reorder_animating
-                || chrome_animating
-                || exit_animating,
+            frame.animating,
         )
+    }
+
+    fn animate_items<Asset: Clone>(
+        &mut self,
+        scene: &DockScene<Asset>,
+        layout: &mut DockLayout<Asset>,
+        frame: &mut Frame,
+        initial: bool,
+        width: u32,
+    ) -> Vec<ItemVisual> {
+        let placement = scene.drag().and_then(|drag| drag.placement(&layout.items));
+        let anchor = match scene.anchor() {
+            DockAnchor::Left => 0.0,
+            DockAnchor::Center => as_f32(width / 2),
+            DockAnchor::Right => as_f32(width),
+        };
+        // Reuse tracks in model order on ordinary frames. Consume equal identities
+        // in occurrence order when an insertion or removal shifts their indices.
+        let mut visuals = Vec::with_capacity(layout.items.len());
+        let mut lifted = None;
+        for (index, item) in layout.items.iter_mut().enumerate() {
+            let slot = as_f32(item.bounds.left) - anchor;
+            let held = placement.as_ref().is_some_and(|drag| index == drag.source);
+            match self.items[index..]
+                .iter()
+                .position(|old| old.identity == item.identity)
+            {
+                Some(0) => {}
+                Some(offset) => self.items[index..=index + offset].rotate_right(1),
+                None => self
+                    .items
+                    .insert(index, ItemMotion::new(item, slot, initial)),
+            }
+            let motion = &mut self.items[index];
+            let target = match &placement {
+                Some(drag) if held => as_f32(drag.left) - anchor,
+                Some(drag) if index > drag.source && index <= drag.destination => {
+                    slot - as_f32(item.hit_bounds.width)
+                }
+                Some(drag) if index >= drag.destination && index < drag.source => {
+                    slot + as_f32(item.hit_bounds.width)
+                }
+                _ => slot,
+            };
+            let left = if held {
+                motion.left.snap(target);
+                motion.lifted = true;
+                target
+            } else if item.exiting {
+                // The old artwork fades in place and never takes a live slot.
+                let left = motion.left.sample(frame.now);
+                motion.left.snap(left);
+                motion.lifted = false;
+                left
+            } else {
+                let left = frame.sample(&mut motion.left, target);
+                motion.lifted &= placement.is_none() && motion.left.animating(frame.now);
+                left
+            };
+            let spacing = item.bounds.left.saturating_sub(item.hit_bounds.left);
+            item.bounds.left = pixel(left + anchor);
+            item.hit_bounds.left = item.bounds.left.saturating_sub(spacing);
+            let mut visual = motion.feedback.sample(
+                frame,
+                scene,
+                DockHitTarget::Item(item.source_index),
+            );
+            let opacity = frame
+                .sample(&mut motion.opacity, f32::from(!item.exiting))
+                .clamp(0.0, 1.0);
+            // Keep incoming artwork faint until its neighbours have made room.
+            let opacity = opacity * opacity;
+            visual.opacity *= opacity;
+            if opacity < 0.5 {
+                item.hit_bounds.width = 0;
+            }
+            if motion.lifted {
+                lifted = Some(index);
+            }
+            visuals.push(visual);
+        }
+        self.items.truncate(layout.items.len());
+        // Draw and hit-test the grabbed item above its neighbours through release.
+        if let Some(index) = lifted {
+            let item = layout.items.remove(index);
+            layout.items.push(item);
+            let visual = visuals.remove(index);
+            visuals.push(visual);
+        }
+        visuals
     }
 }
 
@@ -129,39 +211,23 @@ fn present_items<Asset: Clone>(
     scene: &DockScene<Asset>,
     items: &[LaidOutItem<Asset>],
     visuals: Vec<ItemVisual>,
-    offsets: &[ReorderOffset],
-    now: Instant,
     height: u32,
 ) {
-    let mut draws = items
+    let draws = items
         .iter()
         .zip(visuals)
-        .enumerate()
-        .map(|(index, (item, mut visual))| {
-            let offset = offsets.get(index).copied().unwrap_or_default();
-            if item.exiting {
-                visual.opacity *= item
-                    .exit_started
-                    .map_or(1.0, |started| 1.0 - progress(now, started, EXIT_DURATION));
-            }
-            let mut x = offset.x;
-            let mut y = offset.y;
-            if matches!(item.icon, Icon::Raster(_)) && scene.drag().is_none() {
-                x = x.round();
-                y = y.round();
-            }
+        .map(|(item, visual)| {
             let bounds = transformed(
                 item.bounds,
                 visual.scale,
-                x,
-                y + scaled(visual.translate_y, scene.dpi()),
+                0.0,
+                scaled(visual.translate_y, scene.dpi()),
             );
-            (item, visual, bounds, offset.lifted)
+            (item, visual, bounds)
         })
         .collect::<Vec<_>>();
-    draws.sort_by_key(|(_, _, _, dragged)| *dragged);
 
-    for (item, visual, bounds, _) in &draws {
+    for (item, visual, bounds) in &draws {
         output.push(PresentationPrimitive::Icon {
             icon: item.icon.clone(),
             bounds: *bounds,
@@ -171,7 +237,7 @@ fn present_items<Asset: Clone>(
             radius: 0.0,
         });
     }
-    for (item, visual, bounds, _) in &draws {
+    for (item, visual, bounds) in &draws {
         let opacity = visual.opacity;
         let dpi = scene.dpi();
         let accent = scene.theme().accent;
@@ -615,334 +681,87 @@ struct ItemVisual {
     opacity: f32,
 }
 
-impl Default for ItemVisual {
-    fn default() -> Self {
-        Self {
-            scale: 1.0,
-            translate_y: 0.0,
-            opacity: 1.0,
-        }
-    }
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "rounded physical positions saturate at the surface origin"
+)]
+fn pixel(value: f32) -> u32 {
+    value.round() as u32
 }
 
-#[derive(Default)]
-struct InteractionAnimator {
-    items: HashMap<DockItemIdentity, ItemMotion>,
-    mascot: Option<ItemMotion>,
+struct Frame {
+    now: Instant,
+    reduced: bool,
+    animating: bool,
 }
 
-impl InteractionAnimator {
-    fn sample<Asset>(
-        &mut self,
-        now: Instant,
-        state: DockInteractionState,
-        items: &[LaidOutItem<Asset>],
-    ) -> (Vec<ItemVisual>, ItemVisual, bool) {
-        self.items
-            .retain(|identity, _| items.iter().any(|item| item.identity == *identity));
-        let mut animating = false;
-        let visuals = items
-            .iter()
-            .map(|item| {
-                let motion = self
-                    .items
-                    .entry(item.identity.clone())
-                    .or_insert_with(|| ItemMotion::new(now));
-                let target = DockHitTarget::Item(item.source_index);
-                let (visual, moving) = motion.sample(
-                    now,
-                    !item.exiting && state.hovered == Some(target),
-                    !item.exiting && state.pressed == Some(target),
-                );
-                animating |= moving;
-                visual
-            })
-            .collect();
-        let mascot = self.mascot.get_or_insert_with(|| ItemMotion::new(now));
-        let (mascot, moving) = mascot.sample(
-            now,
-            state.hovered == Some(DockHitTarget::Jirachi),
-            state.pressed == Some(DockHitTarget::Jirachi),
-        );
-        (visuals, mascot, animating || moving)
+impl Frame {
+    fn sample(&mut self, motion: &mut Motion, target: f32) -> f32 {
+        motion.retarget(target, self.now, self.reduced);
+        self.animating |= motion.animating(self.now);
+        motion.sample(self.now)
     }
 }
 
 struct ItemMotion {
-    hover: Track,
-    press: Track,
-}
-
-impl ItemMotion {
-    fn new(now: Instant) -> Self {
-        Self {
-            hover: Track::new(now, HOVER_DURATION),
-            press: Track::new(now, PRESS_DURATION),
-        }
-    }
-
-    fn sample(&mut self, now: Instant, hovered: bool, pressed: bool) -> (ItemVisual, bool) {
-        self.hover.retarget(hovered, now);
-        self.press.retarget(pressed, now);
-        let hover = self.hover.sample(now);
-        let press = self.press.sample(now);
-        let hover_y = hover * -2.5;
-        (
-            ItemVisual {
-                scale: 1.0 + (0.95 - 1.0) * press,
-                translate_y: hover_y + (1.0 - hover_y) * press,
-                opacity: 1.0 - press * 0.1,
-            },
-            self.hover.animating(now) || self.press.animating(now),
-        )
-    }
-}
-
-struct Track {
-    from: f32,
-    active: bool,
-    moving: bool,
-    started: Instant,
-    duration: Duration,
-}
-
-impl Track {
-    const fn new(started: Instant, duration: Duration) -> Self {
-        Self {
-            from: 0.0,
-            active: false,
-            moving: false,
-            started,
-            duration,
-        }
-    }
-
-    fn retarget(&mut self, active: bool, now: Instant) {
-        if self.active == active {
-            return;
-        }
-        self.from = self.sample(now);
-        self.active = active;
-        self.moving = true;
-        self.started = now;
-    }
-
-    fn sample(&self, now: Instant) -> f32 {
-        let target = if self.active {
-            1.0
-        } else {
-            0.0
-        };
-        if !self.moving {
-            return target;
-        }
-        self.from + (target - self.from) * eased(progress(now, self.started, self.duration))
-    }
-
-    fn animating(&self, now: Instant) -> bool {
-        self.moving && now.saturating_duration_since(self.started) < self.duration
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct ReorderOffset {
-    x: f32,
-    y: f32,
+    identity: DockItemIdentity,
+    left: Motion,
+    opacity: Motion,
+    feedback: Feedback,
     lifted: bool,
 }
 
-#[derive(Default)]
-struct ReorderAnimator {
-    items: HashMap<DockItemIdentity, OffsetMotion>,
-    extent: Option<(u32, u32)>,
-    released: Option<Instant>,
-}
-
-impl ReorderAnimator {
-    fn sample<Asset>(
-        &mut self,
-        now: Instant,
-        drag: Option<DockDragState>,
-        items: &[LaidOutItem<Asset>],
-        extent: (u32, u32),
-    ) -> (Vec<ReorderOffset>, bool) {
-        // A new size has a different coordinate system. Never animate across it.
-        if self.extent != Some(extent) {
-            self.items.clear();
-            self.released = None;
-            self.extent = Some(extent);
-        }
-        let Some(drag) = drag else {
-            if !self.items.is_empty() {
-                let start = *self.released.get_or_insert(now);
-                let remaining = 1.0 - eased(progress(now, start, REORDER_DURATION));
-                if remaining > 0.0 {
-                    let offsets = items
-                        .iter()
-                        .map(|item| {
-                            self.items
-                                .get(&item.identity)
-                                .map_or_else(ReorderOffset::default, |motion| {
-                                    motion.settle(item.bounds, remaining)
-                                })
-                        })
-                        .collect();
-                    return (offsets, true);
-                }
-                self.items.clear();
-                self.released = None;
-            }
-            return (Vec::new(), false);
-        };
-
-        if self.released.take().is_some() {
-            self.items.clear();
-        }
-        self.items
-            .retain(|identity, _| items.iter().any(|item| item.identity == *identity));
-        let Some(placement) = drag.placement(items) else {
-            return (Vec::new(), false);
-        };
-        let mut animating = false;
-        let offsets = items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let target = placement.neighbour_offset(items, index);
-                let motion = self
-                    .items
-                    .entry(item.identity.clone())
-                    .or_insert_with(|| OffsetMotion::new(now));
-                motion.retarget(target, now);
-                animating |= motion.animating(now);
-                let lifted = index == placement.source;
-                let mut x = if lifted {
-                    as_f32(placement.left) - as_f32(item.bounds.left)
-                } else {
-                    motion.sample(now)
-                };
-                if matches!(item.icon, Icon::Raster(_)) {
-                    x = x.round();
-                }
-                let offset = ReorderOffset { x, y: 0.0, lifted };
-                // Remember what actually reached the screen, including unfinished
-                // neighbour movement. The model can change indices before release.
-                motion.last = ReorderOffset {
-                    x: as_f32(item.bounds.left) + offset.x,
-                    y: as_f32(item.bounds.top) + offset.y,
-                    lifted,
-                };
-                offset
-            })
-            .collect();
-        (offsets, animating)
-    }
-}
-
-impl super::DragPlacement {
-    fn neighbour_offset<Asset>(&self, items: &[LaidOutItem<Asset>], index: usize) -> f32 {
-        let slot = as_f32(items[self.source].hit_bounds.width);
-        if index > self.source && index <= self.destination {
-            -slot
-        } else if index >= self.destination && index < self.source {
-            slot
-        } else {
-            0.0
-        }
-    }
-}
-
-struct OffsetMotion {
-    last: ReorderOffset,
-    from: f32,
-    target: f32,
-    started: Instant,
-    moving: bool,
-}
-
-impl OffsetMotion {
-    fn new(started: Instant) -> Self {
+impl ItemMotion {
+    fn new<Asset>(item: &LaidOutItem<Asset>, slot: f32, initial: bool) -> Self {
         Self {
-            last: ReorderOffset::default(),
-            from: 0.0,
-            target: 0.0,
-            started,
-            moving: false,
+            identity: item.identity.clone(),
+            left: Motion::new(slot, EXIT_DURATION),
+            opacity: Motion::new(f32::from(initial && !item.exiting), EXIT_DURATION),
+            feedback: Feedback::default(),
+            lifted: false,
         }
     }
-    fn retarget(&mut self, target: f32, now: Instant) {
-        if self.target.to_bits() == target.to_bits() {
-            return;
-        }
-        self.from = self.sample(now);
-        self.target = target;
-        self.started = now;
-        self.moving = true;
-    }
-    fn settle(&self, bounds: PixelRect, remaining: f32) -> ReorderOffset {
-        ReorderOffset {
-            x: (self.last.x - as_f32(bounds.left)) * remaining,
-            y: (self.last.y - as_f32(bounds.top)) * remaining,
-            lifted: self.last.lifted,
+}
+
+struct Feedback {
+    hover: Motion,
+    press: Motion,
+}
+
+impl Default for Feedback {
+    fn default() -> Self {
+        Self {
+            hover: Motion::new(0.0, HOVER_DURATION),
+            press: Motion::new(0.0, PRESS_DURATION),
         }
     }
-    fn sample(&self, now: Instant) -> f32 {
-        if self.moving {
-            self.from
-                + (self.target - self.from)
-                    * eased(progress(now, self.started, REORDER_DURATION))
+}
+
+impl Feedback {
+    fn sample<Asset: Clone>(
+        &mut self,
+        frame: &mut Frame,
+        scene: &DockScene<Asset>,
+        target: DockHitTarget,
+    ) -> ItemVisual {
+        let state = if scene.drag().is_some() {
+            *self = Self::default();
+            DockInteractionState::default()
         } else {
-            self.target
-        }
-    }
-    fn animating(&self, now: Instant) -> bool {
-        self.moving && now.saturating_duration_since(self.started) < REORDER_DURATION
-    }
-}
-
-#[derive(Default)]
-struct ChromeAnimator {
-    from: f32,
-    target: f32,
-    started: Option<Instant>,
-}
-
-impl ChromeAnimator {
-    fn sample(&mut self, now: Instant, width: u32, dpi: u32) -> (f32, bool) {
-        let width = as_f32(width);
-        if self.target == 0.0 {
-            self.from = width;
-            self.target = width;
-            return (width, false);
-        }
-        if width > self.target {
-            self.from = (width - scaled(10.0, dpi)).max(self.target);
-            self.target = width;
-            self.started = Some(now);
-        } else if width < self.target {
-            self.from = width;
-            self.target = width;
-            self.started = None;
-        }
-        let Some(started) = self.started else {
-            return (self.target, false);
+            scene.interaction()
         };
-        let value = progress(now, started, CHROME_DURATION);
-        if value >= 1.0 {
-            self.started = None;
+        let hover = frame
+            .sample(&mut self.hover, f32::from(state.hovered == Some(target)))
+            .clamp(0.0, 1.0);
+        let press = frame
+            .sample(&mut self.press, f32::from(state.pressed == Some(target)))
+            .clamp(0.0, 1.0);
+        let hover_y = hover * -2.5;
+        ItemVisual {
+            scale: 1.0 - 0.05 * press,
+            translate_y: hover_y + (1.0 - hover_y) * press,
+            opacity: 1.0 - press * 0.1,
         }
-        (
-            self.from + (self.target - self.from) * eased(value),
-            value < 1.0,
-        )
     }
-}
-
-fn progress(now: Instant, started: Instant, duration: Duration) -> f32 {
-    (now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32())
-        .clamp(0.0, 1.0)
-}
-
-fn eased(value: f32) -> f32 {
-    1.0 - (1.0 - value).powi(3)
 }

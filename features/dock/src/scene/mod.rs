@@ -12,6 +12,8 @@ mod departure;
 mod layout;
 mod pointer;
 mod presentation;
+#[cfg(test)]
+mod tests;
 
 pub use presentation::DockPresenter;
 
@@ -20,7 +22,7 @@ const DEFAULT_ITEM_SPACING_DIP: u32 = 8;
 const DEFAULT_HORIZONTAL_PADDING_DIP: u32 = 12;
 const DEFAULT_VERTICAL_PADDING_DIP: u32 = 8;
 const DIPS_PER_INCH: u64 = 96;
-pub const EXIT_DURATION: Duration = Duration::from_millis(80);
+pub const EXIT_DURATION: Duration = Duration::from_millis(180);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum DockItemIdentity {
@@ -240,7 +242,7 @@ impl DockMetrics {
 
 #[derive(Debug, Clone)]
 pub struct DockScene<Asset> {
-    hit_regions: std::sync::OnceLock<Vec<pointer::HitRegion>>,
+    hit_regions: std::cell::RefCell<Option<Vec<pointer::HitRegion>>>,
     dpi: NonZeroU32,
     metrics: DockMetrics,
     mascot: DockIcon<Asset>,
@@ -250,7 +252,8 @@ pub struct DockScene<Asset> {
     media: Option<MediaItem<Asset>>,
     status_items: Vec<SystemStatusItem<Asset>>,
     items: Vec<DockItem<Asset>>,
-    departure_targets: Option<Vec<DockItem<Asset>>>,
+    reserved_slots: usize,
+    reduced_motion: bool,
     interaction: DockInteractionState,
     drag: Option<DockDragState>,
     theme: Theme,
@@ -264,7 +267,7 @@ impl<Asset: Clone> DockScene<Asset> {
         items: Vec<DockItem<Asset>>,
     ) -> Option<Self> {
         NonZeroU32::new(dpi).map(|dpi| Self {
-            hit_regions: std::sync::OnceLock::new(),
+            hit_regions: std::cell::RefCell::default(),
             dpi,
             metrics,
             mascot,
@@ -274,7 +277,8 @@ impl<Asset: Clone> DockScene<Asset> {
             media: None,
             status_items: Vec::new(),
             items,
-            departure_targets: None,
+            reserved_slots: 0,
+            reduced_motion: false,
             interaction: DockInteractionState::default(),
             drag: None,
             theme: Theme::default(),
@@ -302,6 +306,18 @@ impl<Asset: Clone> DockScene<Asset> {
         replace_if_changed(&mut self.theme, theme)
     }
 
+    pub fn set_reduced_motion(&mut self, reduced: bool) -> bool {
+        if !replace_if_changed(&mut self.reduced_motion, reduced) {
+            return false;
+        }
+        if reduced {
+            self.items.retain(|item| !item.is_exiting());
+            self.reserved_slots = 0;
+            self.hit_regions.take();
+        }
+        true
+    }
+
     pub fn set_dpi(&mut self, dpi: u32) -> bool {
         let Some(dpi) = NonZeroU32::new(dpi) else {
             return false;
@@ -317,11 +333,7 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     pub fn update_activity(&mut self, group: impl Fn(usize) -> crate::activity::Activity) {
-        for item in self
-            .items
-            .iter_mut()
-            .chain(self.departure_targets.iter_mut().flatten())
-        {
+        for item in &mut self.items {
             if item.exit_started.is_none() {
                 item.activity = group(item.source_index);
             }
@@ -329,7 +341,7 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     pub fn replace_items(&mut self, items: Vec<DockItem<Asset>>) {
-        self.departure_targets = None;
+        self.reserved_slots = 0;
         self.hit_regions.take();
         self.items = items;
         if self.drag.is_some_and(|drag| {
@@ -351,6 +363,7 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     pub fn set_anchor(&mut self, anchor: DockAnchor) {
+        self.hit_regions.take();
         self.anchor = anchor;
     }
 
@@ -418,12 +431,14 @@ impl<Asset: Clone> DockScene<Asset> {
         {
             return false;
         }
+        let grabbed_left = self.painted_icon_left(source_index);
         replace_if_changed(
             &mut self.drag,
             Some(DockDragState {
                 source_index,
                 origin_x,
                 pointer_x: origin_x,
+                grabbed_left,
             }),
         )
     }
@@ -566,6 +581,7 @@ pub struct DockDragState {
     pub source_index: usize,
     origin_x: i32,
     pointer_x: i32,
+    grabbed_left: Option<u32>,
 }
 
 pub(crate) struct DragPlacement {
@@ -588,7 +604,8 @@ impl DockDragState {
         let last = apps.clone().next_back()?.1.bounds.left;
         let delta = i64::from(self.pointer_x) - i64::from(self.origin_x);
         let left = u32::try_from(
-            (i64::from(item.bounds.left) + delta).clamp(i64::from(first), i64::from(last)),
+            (i64::from(self.grabbed_left.unwrap_or(item.bounds.left)) + delta)
+                .clamp(i64::from(first), i64::from(last)),
         )
         .ok()?;
 

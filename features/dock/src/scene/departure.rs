@@ -1,44 +1,41 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::time::Instant;
 
-use super::{DockItem, DockItemIdentity, DockScene, EXIT_DURATION};
+use super::{DockItem, DockScene, EXIT_DURATION};
 
 impl<Asset: Clone> DockScene<Asset> {
-    /// Keep departing items in their slots until their own fade finishes.
-    pub fn transition_items(&mut self, current: Vec<DockItem<Asset>>, now: Instant) {
-        let mut positions = HashMap::<&DockItemIdentity, VecDeque<usize>>::new();
-        for (position, item) in current.iter().enumerate() {
-            positions
-                .entry(&item.identity)
-                .or_default()
-                .push_back(position);
+    /// Give live items their final slots immediately. Keep the old surface wide
+    /// enough to paint the closing gap until the last departure settles.
+    pub fn transition_items(&mut self, mut current: Vec<DockItem<Asset>>, now: Instant) {
+        if self.reduced_motion {
+            self.replace_items(current);
+            return;
         }
-        let mut visuals = current.iter().cloned().map(Some).collect::<Vec<_>>();
-        let mut transition = Vec::with_capacity(self.items.len().max(current.len()));
-        for previous in &self.items {
-            let position = positions
-                .get_mut(&previous.identity)
-                .and_then(VecDeque::pop_front);
-            if let Some(position) = position {
-                transition.push(
-                    visuals[position]
-                        .take()
-                        .expect("each position is consumed once"),
-                );
-            } else if !exit_finished(previous, now) {
-                let mut departing = previous.clone();
-                departing.source_index = usize::MAX;
-                departing.exit_started.get_or_insert(now);
-                transition.push(departing);
+
+        let reserved = self.reserved_slots.max(self.live_count());
+        let mut remaining = HashMap::new();
+        for item in &current {
+            *remaining.entry(item.identity.clone()).or_insert(0_usize) += 1;
+        }
+        for mut previous in self.items.drain(..) {
+            if let Some(count) = remaining.get_mut(&previous.identity)
+                && *count > 0
+            {
+                *count -= 1;
+            } else if !exit_finished(&previous, now) {
+                previous.source_index = usize::MAX;
+                previous.exit_started.get_or_insert(now);
+                current.push(previous);
             }
         }
-        transition.extend(visuals.into_iter().flatten());
-        if transition.iter().any(DockItem::is_exiting) {
-            self.replace_items(transition);
-            self.departure_targets = Some(current);
-        } else {
-            self.replace_items(current);
+        self.replace_items(current);
+        if self.has_departures() {
+            self.reserved_slots = reserved;
         }
+    }
+
+    pub(super) fn live_count(&self) -> usize {
+        self.items.iter().filter(|item| !item.is_exiting()).count()
     }
 
     pub fn has_departures(&self) -> bool {
@@ -51,12 +48,10 @@ impl<Asset: Clone> DockScene<Asset> {
         if self.items.len() == previous_length {
             return false;
         }
-        self.hit_regions.take();
-        if !self.has_departures()
-            && let Some(targets) = self.departure_targets.take()
-        {
-            self.replace_items(targets);
+        if !self.has_departures() {
+            self.reserved_slots = 0;
         }
+        self.hit_regions.take();
         true
     }
 }

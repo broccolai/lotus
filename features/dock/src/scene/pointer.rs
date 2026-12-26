@@ -37,14 +37,6 @@ impl<Asset> DockLayout<Asset> {
     fn hit_regions(&self) -> Vec<HitRegion> {
         let mut regions =
             Vec::with_capacity(self.items.len() + self.status_items.len() + 6);
-        for item in &self.items {
-            if !item.exiting {
-                regions.push(HitRegion::single(
-                    DockHitTarget::Item(item.source_index),
-                    item.hit_bounds,
-                ));
-            }
-        }
         if self.launcher_button_visible {
             regions.push(HitRegion::single(
                 DockHitTarget::Jirachi,
@@ -75,6 +67,14 @@ impl<Asset> DockLayout<Asset> {
         if let Some(rect) = self.show_desktop {
             regions.push(HitRegion::single(DockHitTarget::ShowDesktop, rect));
         }
+        for item in self.items.iter().rev() {
+            if !item.exiting && item.hit_bounds.width != 0 {
+                regions.push(HitRegion::single(
+                    DockHitTarget::Item(item.source_index),
+                    item.hit_bounds,
+                ));
+            }
+        }
         regions
     }
 }
@@ -89,13 +89,36 @@ pub(super) struct PointerTarget {
 }
 
 impl<Asset: Clone> DockScene<Asset> {
-    // Cache only geometry. Hover, activity, theme and animation do not move targets.
-    // Invalidate at mutations that change size, order or target identity.
-    fn hit_regions(&self) -> &[HitRegion] {
-        self.hit_regions.get_or_init(|| {
+    // Input uses the last sampled frame, even between two animation ticks.
+    // Before first paint or after invalidation, fall back to the model slots.
+    fn hit_regions(&self) -> std::cell::Ref<'_, [HitRegion]> {
+        if self.hit_regions.borrow().is_none() {
             let size = self.desired_size();
-            self.layout(size.width(), size.height()).hit_regions()
+            self.cache_frame(&self.layout(size.width(), size.height()));
+        }
+        std::cell::Ref::map(self.hit_regions.borrow(), |regions| {
+            regions.as_deref().unwrap_or_default()
         })
+    }
+
+    pub(super) fn cache_frame(&self, layout: &DockLayout<Asset>) {
+        self.hit_regions.replace(Some(layout.hit_regions()));
+    }
+
+    pub(super) fn painted_icon_left(&self, source: usize) -> Option<u32> {
+        let region = self
+            .hit_regions()
+            .iter()
+            .find(|region| region.target == DockHitTarget::Item(source))
+            .copied()?;
+        let HitBounds::Single(bounds) = region.bounds else {
+            return None;
+        };
+        Some(
+            bounds
+                .left
+                .saturating_add(bounds.width.saturating_sub(self.icon_size_pixels()) / 2),
+        )
     }
 
     pub fn hit_test(&self, x: u32, y: u32) -> Option<DockHitTarget> {
@@ -106,7 +129,11 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     pub fn popup_target(&self, x: u32, y: u32) -> Option<(DockHitTarget, u32)> {
-        let region = self.hit_regions().iter().find(|r| r.contains(x, y))?;
+        let region = self
+            .hit_regions()
+            .iter()
+            .find(|r| r.contains(x, y))
+            .copied()?;
         let HitBounds::Single(rect) = region.bounds else {
             return None;
         };
@@ -133,8 +160,12 @@ impl<Asset: Clone> DockScene<Asset> {
         if state.hovered.is_none() && state.pressed.is_none() {
             return [None, None];
         }
+        // Compare model slots across a refresh. The previous frame may have a
+        // lifted icon or moving neighbours, while the new scene has yet to paint.
+        let size = self.desired_size();
+        let slots = self.layout(size.width(), size.height()).hit_regions();
         [state.hovered, state.pressed]
-            .map(|target| target.and_then(|target| self.pointer_target(target)))
+            .map(|target| target.and_then(|target| self.pointer_target(target, &slots)))
     }
 
     pub(super) fn reconcile_pointer_targets(
@@ -155,12 +186,12 @@ impl<Asset: Clone> DockScene<Asset> {
         changed
     }
 
-    fn pointer_target(&self, target: DockHitTarget) -> Option<PointerTarget> {
-        let bounds = self
-            .hit_regions()
-            .iter()
-            .find(|r| r.target == target)?
-            .bounds;
+    fn pointer_target(
+        &self,
+        target: DockHitTarget,
+        slots: &[HitRegion],
+    ) -> Option<PointerTarget> {
+        let bounds = slots.iter().find(|r| r.target == target)?.bounds;
         let media = if let DockHitTarget::Media(target) = target {
             let media = self.media.as_ref()?;
             let action = match target {

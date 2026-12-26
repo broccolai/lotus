@@ -1,7 +1,7 @@
 use lotus_media::{MediaWidgetLayout, PlaybackState};
 
 use super::{
-    DockIcon, DockLayout, DockScene, DockSize, LaidOutItem, LaidOutMedia,
+    DockAnchor, DockIcon, DockLayout, DockScene, DockSize, LaidOutItem, LaidOutMedia,
     LaidOutMediaControl, LaidOutStatusIcon, LaidOutStatusItem, PixelRect, SystemStatusItem,
     SystemStatusKind, nonzero_or_one, scale_dips,
 };
@@ -19,7 +19,21 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     pub fn desired_size(&self) -> DockSize {
-        self.measured_size(&self.scaled_metrics(), self.media_layout().as_ref())
+        self.measured_size(
+            &self.scaled_metrics(),
+            self.media_layout().as_ref(),
+            self.live_count().max(self.reserved_slots),
+        )
+    }
+
+    pub(super) fn strip_widths(&self) -> (u32, u32) {
+        let metrics = self.scaled_metrics();
+        let media = self.media_layout();
+        let fixed = self.measured_size(&metrics, media.as_ref(), 0).width();
+        let full = self
+            .measured_size(&metrics, media.as_ref(), self.live_count())
+            .width();
+        (fixed, full)
     }
 
     fn media_layout(&self) -> Option<MediaWidgetLayout> {
@@ -31,8 +45,9 @@ impl<Asset: Clone> DockScene<Asset> {
         &self,
         metrics: &ScaledMetrics,
         widget: Option<&MediaWidgetLayout>,
+        count: usize,
     ) -> DockSize {
-        let item_count = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
+        let item_count = u32::try_from(count).unwrap_or(u32::MAX);
         let slot_width = metrics
             .icon_size
             .saturating_add(metrics.spacing.saturating_mul(2));
@@ -77,10 +92,27 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     pub fn layout(&self, surface_width: u32, surface_height: u32) -> DockLayout<Asset> {
+        self.frame_layout(surface_width, surface_height, None)
+    }
+
+    // The launcher and trailing controls follow the animated edges. Application
+    // slots stay fixed so the drag destination never chases its own animation.
+    pub(super) fn frame_layout(
+        &self,
+        surface_width: u32,
+        surface_height: u32,
+        chrome_width: Option<u32>,
+    ) -> DockLayout<Asset> {
         let metrics = self.scaled_metrics();
         let widget = self.media_layout();
-        let desired = self.measured_size(&metrics, widget.as_ref());
-        let content_left = surface_width.saturating_sub(desired.width()) / 2;
+        let desired = self.measured_size(&metrics, widget.as_ref(), self.live_count());
+        let chrome_width = chrome_width.unwrap_or_else(|| desired.width());
+        let inset = |width| match self.anchor {
+            DockAnchor::Left => 0,
+            DockAnchor::Center => (surface_width / 2).saturating_sub(width / 2),
+            DockAnchor::Right => surface_width.saturating_sub(width),
+        };
+        let content_left = inset(chrome_width);
         let content_top = surface_height.saturating_sub(desired.height()) / 2;
         let icon_top = content_top.saturating_add(metrics.vertical_padding);
         let mut cursor = content_left.saturating_add(metrics.horizontal_padding);
@@ -112,6 +144,8 @@ impl<Asset: Clone> DockScene<Asset> {
                 .saturating_add(metrics.divider_width)
                 .saturating_add(metrics.spacing);
         }
+        let prefix = cursor.saturating_sub(content_left);
+        cursor = inset(desired.width()).saturating_add(prefix);
         let items = self
             .items
             .iter()
@@ -137,10 +171,18 @@ impl<Asset: Clone> DockScene<Asset> {
                     ),
                     hit_bounds,
                 };
-                cursor = cursor.saturating_add(slot_width);
+                if !item.is_exiting() {
+                    cursor = cursor.saturating_add(slot_width);
+                }
                 laid_out
             })
             .collect();
+        let suffix = desired
+            .width()
+            .saturating_sub(cursor.saturating_sub(inset(desired.width())));
+        cursor = content_left
+            .saturating_add(chrome_width)
+            .saturating_sub(suffix);
         let (media_divider, media) = self.layout_media(
             &mut cursor,
             content_top,
@@ -278,7 +320,7 @@ impl<Asset: Clone> DockScene<Asset> {
     }
 
     fn app_segment_visible(&self) -> bool {
-        self.launcher_button_visible || !self.items.is_empty()
+        self.launcher_button_visible || self.items.iter().any(|item| !item.is_exiting())
     }
 
     fn desired_height_dips(&self) -> u32 {
