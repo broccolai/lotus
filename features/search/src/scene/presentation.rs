@@ -19,7 +19,7 @@ impl<Asset: Clone> LauncherScene<Asset> {
                 as_f32(layout.size.width()),
                 as_f32(layout.size.height()),
             ),
-            0.0,
+            self.scale_length(theme.radii.panel),
             theme.chrome_overlay,
         ));
 
@@ -180,7 +180,7 @@ impl<Asset: Clone> LauncherScene<Asset> {
                 let badge = rect(badge);
                 presentation.push(fill(
                     badge,
-                    self.scale_length(6.0),
+                    self.scale_length(self.theme().radii.compact),
                     self.theme().control_selected,
                 ));
                 presentation.push(PresentationPrimitive::Text {

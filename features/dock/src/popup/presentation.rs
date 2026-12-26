@@ -69,38 +69,40 @@ impl<Asset: Clone> DockPopup<Asset> {
         asset_for: &impl Fn(PopupSymbol) -> Asset,
     ) {
         let theme = self.theme();
-        let bounds = presentation_rect(entry.bounds);
+        let mut bounds = presentation_rect(entry.bounds);
         let radius = self.scale_f32(theme.radii.control);
         let tray = matches!(entry.action, super::PopupAction::Tray { .. });
+        if tray {
+            bounds = inset(bounds, self.scale_f32(2.0));
+        }
+        // Picker opening and recent documents can also set selection. Only the
+        // tray uses explicit selection exclusively for keyboard navigation.
+        let selected = entry.highlighted && self.selected.index().is_some();
         if entry.highlighted {
-            let mut bounds = bounds;
-            if tray {
-                let inset = self.scale_f32(2.0);
-                bounds.left += inset;
-                bounds.right -= inset;
-                bounds.top += inset;
-                bounds.bottom -= inset;
-                if self.selected.index().is_some() {
-                    presentation.push(PresentationPrimitive::StrokeRoundedRect {
-                        bounds,
-                        radius,
-                        width: self.scale_f32(1.5),
-                        color: theme.text_muted,
-                    });
-                }
-            }
             presentation.push(PresentationPrimitive::FillRoundedRect {
                 bounds,
                 radius,
-                color: theme.control_hover,
+                color: if selected {
+                    theme.control_selected
+                } else {
+                    theme.control_hover
+                },
             });
         }
-        if entry.active {
+        if selected || entry.active {
+            let (width, color) = if tray {
+                (1.5, theme.text_muted)
+            } else if entry.active {
+                (1.0, theme.accent_soft)
+            } else {
+                (1.0, theme.border_strong)
+            };
+            let width = self.scale_f32(width);
             presentation.push(PresentationPrimitive::StrokeRoundedRect {
-                bounds,
-                radius,
-                width: 1.0,
-                color: theme.control_selected,
+                bounds: inset(bounds, width / 2.0),
+                radius: (radius - width / 2.0).max(0.0),
+                width,
+                color,
             });
         }
 
@@ -138,13 +140,13 @@ impl<Asset: Clone> DockPopup<Asset> {
 
         let mut bounds = presentation_rect(entry.bounds);
         if let Some(preview) = entry.preview {
-            bounds.left += 12.0;
+            bounds.left += self.scale_f32(12.0);
             bounds.bottom = as_f32(preview.min_y());
         } else {
             bounds.left += bounds.height();
         }
         if let Some(close) = entry.close {
-            bounds.right = as_f32(close.min_x().saturating_sub(4));
+            bounds.right = as_f32(close.min_x().saturating_sub(self.scale.physical(4)));
         }
         presentation.push(PresentationPrimitive::Text {
             value: entry.label.clone(),
@@ -234,6 +236,16 @@ impl<Asset: Clone> DockPopup<Asset> {
     fn scale_f32(&self, dips: f32) -> f32 {
         as_f32(self.dpi()) * dips / 96.0
     }
+}
+
+fn inset(bounds: PresentationRect, amount: f32) -> PresentationRect {
+    let amount = amount.min(bounds.width() / 2.0).min(bounds.height() / 2.0);
+    PresentationRect::new(
+        bounds.left + amount,
+        bounds.top + amount,
+        bounds.right - amount,
+        bounds.bottom - amount,
+    )
 }
 
 fn popup_icon_bounds<Asset>(entry: &PopupEntry<Asset>, size: u32) -> PresentationRect {
