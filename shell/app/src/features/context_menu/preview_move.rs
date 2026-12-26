@@ -52,6 +52,9 @@ impl ContextMenuRuntime {
                     return None;
                 }
                 self.preview_move.discard_release = false;
+                if self.surface.resizing() {
+                    return None;
+                }
                 self.picker_identity()?;
                 let point =
                     PhysicalUnsignedPoint::new(x.try_into().ok()?, y.try_into().ok()?);

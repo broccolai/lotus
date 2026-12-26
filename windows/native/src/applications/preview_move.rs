@@ -1,4 +1,4 @@
-use lotus_core::fullscreen::is_fullscreen_foreground;
+use lotus_core::fullscreen::FullscreenCoverage;
 use lotus_core::window::TrackedWindowKey;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -175,7 +175,8 @@ impl Source {
             let rect = bounds(hwnd)?;
             let maximized = unsafe { IsZoomed(hwnd) }.as_bool();
             if !maximized
-                && is_fullscreen_foreground(true, rect.into(), display.bounds.into(), 0)
+                && FullscreenCoverage::classify(rect.into(), display.bounds.into(), false)
+                    .is_some()
             {
                 return None;
             }

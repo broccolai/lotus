@@ -37,7 +37,7 @@ impl MonitorDock {
         model: &DockRuntime,
         graphics: &mut DeviceState,
     ) -> Result<Self, AppError> {
-        let scene = model.replica_scene(window.handle(), window.dpi())?;
+        let mut scene = model.replica_scene(window.handle(), window.dpi())?;
         let settings = model.settings();
         let interaction_revision = model.interaction_revision();
         let hover = lotus_windows::desktop::DragHover::register(window.handle());
@@ -48,6 +48,7 @@ impl MonitorDock {
         let physical = NonZeroPhysicalSize::new(size.width(), size.height())
             .ok_or(AppError::ZeroSizedSurface)?;
         dock.place_secondary_dock_window(&window, physical, settings)?;
+        model.mark_replica_display(&mut scene, window.handle());
         backdrop::apply_dock_settings(window.handle(), settings);
         let device = graphics.ready().ok_or(AppError::GraphicsUnavailable)?;
         let surface =
@@ -186,6 +187,7 @@ impl MonitorDock {
         if size_changed {
             resize_surface(graphics, self.surface.value_mut(), surface_size(size))?;
         }
+        model.mark_replica_display(&mut scene, self.handle());
         if let Some(target) = &self.hover {
             target.update(model.button_slots(&scene));
         }

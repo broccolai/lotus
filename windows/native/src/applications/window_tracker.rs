@@ -629,9 +629,12 @@ impl WorkerState {
             return false;
         }
         METRICS.record_tracker_worker_refresh_execution();
-        let changed = old.title != observed.info.title;
+        let changed = old.title != observed.info.title
+            || old.display_origin != observed.info.display_origin;
         if changed {
-            Arc::make_mut(&mut self.windows)[index].title = observed.info.title;
+            let entry = &mut Arc::make_mut(&mut self.windows)[index];
+            entry.title = observed.info.title;
+            entry.display_origin = observed.info.display_origin;
         }
         self.finish_snapshot(changed, false);
         true
@@ -1060,6 +1063,7 @@ fn compare_window_info(left: &WindowInfo, right: &WindowInfo) -> Ordering {
         .cmp(&right.id)
         .then_with(|| left.process_id.cmp(&right.process_id))
         .then_with(|| left.incarnation.cmp(&right.incarnation))
+        .then_with(|| left.display_origin.cmp(&right.display_origin))
         .then_with(|| left.taskbar_suppressed.cmp(&right.taskbar_suppressed))
         .then_with(|| left.title.cmp(&right.title))
         .then_with(|| left.executable_path.cmp(&right.executable_path))

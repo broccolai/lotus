@@ -162,6 +162,7 @@ impl<Asset: Clone> DockScene<Asset> {
                     icon: item.icon.clone(),
                     activity: item.activity.clone(),
                     running: item.running,
+                    running_elsewhere: item.running_elsewhere,
                     exiting: item.is_exiting(),
                     exit_started: item.exit_started,
                     bounds: PixelRect::square(

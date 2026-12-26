@@ -275,6 +275,7 @@ fn registered_titles_only(
     let mut changed = false;
     for (old, new) in previous.iter().zip(current) {
         if old.key() != new.key()
+            || old.display_origin != new.display_origin
             || old.taskbar_suppressed != new.taskbar_suppressed
             || old.executable_path != new.executable_path
             || old.application_facts != new.application_facts

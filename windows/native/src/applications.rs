@@ -4,4 +4,7 @@ pub mod file_search;
 mod identity;
 pub mod jump_list;
 pub mod launch;
+pub mod placement;
+pub mod preview_move;
+pub mod restore_group;
 pub mod window_tracker;

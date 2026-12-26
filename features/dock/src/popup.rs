@@ -72,6 +72,8 @@ pub enum SystemAction {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AppMenuAction {
+    RestoreGroup(std::sync::Arc<[TrackedWindowKey]>),
+    RestorePlacement(TrackedWindowKey),
     Open,
     Recent {
         generation: u64,
@@ -246,6 +248,7 @@ impl<Asset: Clone> DockPopup<Asset> {
         pinned: bool,
         pin_eligible: bool,
         shift_held: bool,
+        restore: Option<AppMenuAction>,
     ) -> Option<Self> {
         let open = AppEntry {
             action: AppMenuAction::Open,
@@ -286,6 +289,16 @@ impl<Asset: Clone> DockPopup<Asset> {
                 identity,
                 entries: [
                     Some(open),
+                    restore.map(|action| AppEntry {
+                        label: if matches!(action, AppMenuAction::RestoreGroup(_)) {
+                            "Restore all"
+                        } else {
+                            "Restore to previous display"
+                        }
+                        .into(),
+                        action,
+                        symbol: PopupSymbol::Open,
+                    }),
                     Some(customize),
                     pin_eligible.then_some(pin),
                     close,
@@ -543,9 +556,9 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub fn pointer_action(&self, x: i32, y: i32) -> Option<PopupAction> {
         let hit = self.entry_at(x, y)?;
-        // A moving card may put its close region under a stationary cursor.
+        // A refreshed card may put its close region under a stationary cursor.
         // Do not close a window before the control has appeared.
-        if self.viewport.is_some() && hit.close && !self.highlighted(hit.index) {
+        if hit.close && !self.highlighted(hit.index) {
             return None;
         }
         Some(match hit.action {

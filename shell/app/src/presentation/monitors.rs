@@ -1,3 +1,4 @@
+pub(crate) mod placement;
 mod replica;
 mod sync;
 

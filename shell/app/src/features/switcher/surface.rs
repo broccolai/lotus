@@ -3,7 +3,7 @@ use lotus_ui::frame::{FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_ui::presentation::Presentation;
 use lotus_windows::graphics::switcher_surface::SwitcherCompositionSurfaceState;
-use lotus_windows::graphics::{DeviceRecovery, DeviceState, SurfaceError};
+use lotus_windows::graphics::{DeviceRecovery, DeviceState, SurfaceError, SurfaceSize};
 use lotus_windows::window::backdrop;
 
 use crate::error::AppError;
@@ -40,6 +40,8 @@ impl super::SwitcherRuntime {
         size: NonZeroPhysicalSize,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        let size = SurfaceSize::new(size.width(), size.height())
+            .ok_or(AppError::ZeroSizedSurface)?;
         if let Some(surface) = &mut self.surface {
             surface.value_mut().resize(size)?;
             return Ok(());
@@ -60,6 +62,8 @@ impl super::SwitcherRuntime {
         let Some(surface) = &mut self.surface else {
             return Ok(());
         };
+        let size = SurfaceSize::new(size.width(), size.height())
+            .ok_or(AppError::ZeroSizedSurface)?;
         match surface.value_mut().resize(size) {
             Ok(()) => Ok(()),
             Err(SurfaceError::DeviceLost(loss)) => {
@@ -87,11 +91,7 @@ impl super::SwitcherRuntime {
         Ok(())
     }
 
-    pub(crate) fn render_frame(
-        &mut self,
-        pass: &mut FramePass,
-        reduced_motion: bool,
-    ) -> Result<(), AppError> {
+    pub(crate) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
         if self.session.is_some() && self.scene.is_none() {
             return Err(AppError::InvalidSwitcherScene);
         }
@@ -122,7 +122,7 @@ impl super::SwitcherRuntime {
                     scene,
                     EmbeddedIcon::FluentDismiss,
                     now,
-                    reduced_motion,
+                    lotus_windows::window::reduced_motion(),
                 )
             } else {
                 (Presentation::new(self.theme.canvas.with_alpha(0.0)), false)

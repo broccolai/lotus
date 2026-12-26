@@ -73,6 +73,7 @@ fn tracker_refresh_uses_preview_until_a_failed_save_rolls_back() {
         process_id: 2,
         incarnation: 3,
         taskbar_suppressed: false,
+        display_origin: None,
         title: "New window".into(),
         executable_path: "third.exe".into(),
         application_facts: WindowApplicationFacts::default(),

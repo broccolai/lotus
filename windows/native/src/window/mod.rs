@@ -29,6 +29,7 @@ mod events;
 pub mod interaction;
 pub(crate) mod messages;
 pub(crate) mod native;
+pub mod peek;
 pub mod photo;
 mod procedure;
 mod search;

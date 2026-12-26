@@ -1,7 +1,7 @@
 //! Same-session placement for ordinary, restored top-level windows.
 use std::sync::Arc;
 
-use lotus_core::fullscreen::is_fullscreen_foreground;
+use lotus_core::fullscreen::FullscreenCoverage;
 use lotus_core::window::TrackedWindowKey;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -78,7 +78,9 @@ impl Workspaces {
         }
         let rect = ordinary_window(hwnd, tracked_window_thread(key)?)?;
         let workspace = self.0.iter().find(|screen| contains(screen.work, rect))?;
-        if is_fullscreen_foreground(true, rect.into(), workspace.bounds.into(), 2) {
+        if FullscreenCoverage::classify(rect.into(), workspace.bounds.into(), false)
+            .is_some()
+        {
             return None;
         }
         Some(Placement {
@@ -116,7 +118,8 @@ impl Workspaces {
             bottom: top.checked_add(displaced.rect.height())?,
         };
         (contains(target.work, rect)
-            && !is_fullscreen_foreground(true, rect.into(), target.bounds.into(), 2))
+            && FullscreenCoverage::classify(rect.into(), target.bounds.into(), false)
+                .is_none())
         .then_some((left, top))
     }
 }

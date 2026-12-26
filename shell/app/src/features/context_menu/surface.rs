@@ -104,7 +104,7 @@ impl ContextMenuSurface {
     }
 
     pub(super) fn resizing(&self) -> bool {
-        self.layout.is_some_and(|layout| layout.resizing())
+        self.layout.is_some_and(PopupLayout::resizing)
     }
 
     pub(super) fn show(&mut self) {

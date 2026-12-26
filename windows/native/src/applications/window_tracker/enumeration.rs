@@ -131,6 +131,7 @@ pub(super) fn window_info(
         process_id,
         incarnation: 0,
         taskbar_suppressed: taskbar_suppressed(hwnd),
+        display_origin: crate::WindowHandle::from_raw(visible).display_origin(),
         title: window_title(hwnd),
         executable_path: process.executable_path.clone(),
         application_facts,

@@ -1,6 +1,7 @@
 mod assets;
 pub(crate) mod auto_hide;
 mod cycle;
+mod display_indicator;
 pub(crate) mod events;
 mod interaction;
 mod mascot;
@@ -102,6 +103,7 @@ impl DockRuntime {
             DockIcon::Embedded(EmbeddedIcon::LotusPixel),
             Vec::new(),
         )?;
+        scene.set_reduced_motion(lotus_windows::window::reduced_motion());
         scene.set_anchor(dock_anchor(settings.dock_zone));
         scene.set_launcher_button_visible(settings.show_app_dock);
         let _ = scene.set_theme(theme_for(settings));
@@ -130,6 +132,7 @@ impl DockRuntime {
         self.retain_current_window_icons();
         let final_items = self.project_visible_items();
         self.scene.transition_items(final_items, Instant::now());
+        self.mark_primary_display();
         self.mark_changed();
         self.request_native_window_icons();
     }
@@ -209,11 +212,32 @@ impl DockRuntime {
         } else {
             self.scene.replace_items(scene_items);
         }
+        self.mark_primary_display();
         self.mark_changed();
         self.request_native_window_icons();
     }
 
+    fn mark_primary_display(&mut self) {
+        if self.settings.show_other_display_indicators
+            && self.settings.show_running_indicators
+        {
+            Self::mark_display(&mut self.scene, self.model.items(), Some((0, 0)));
+        }
+    }
+
+    fn mark_display(scene: &mut DockScene, items: &[DockItem], origin: Option<(i32, i32)>) {
+        scene.mark_other_displays(|index| {
+            items.get(index).is_some_and(|item| {
+                display_indicator::only_on_other_displays(item, |window| {
+                    Some(window.display_origin? == origin?)
+                })
+            })
+        });
+    }
+
     fn project_visible_items(&mut self) -> Vec<SceneDockItem> {
+        self.scene
+            .set_reduced_motion(lotus_windows::window::reduced_motion());
         let items = self.scene_items();
         // Hydration can insert or remove a hit target without changing the model.
         let previous = self.scene.items().iter().filter(|item| !item.is_exiting());
@@ -241,7 +265,11 @@ impl DockRuntime {
     }
 
     pub(crate) fn advance_departure(&mut self, now: Instant) -> bool {
-        if !self.scene.advance_departure(now) {
+        if !self
+            .scene
+            .set_reduced_motion(lotus_windows::window::reduced_motion())
+            && !self.scene.advance_departure(now)
+        {
             return false;
         }
         // Closing a gap changes hit targets even though source indices are stable.
@@ -272,6 +300,14 @@ impl DockRuntime {
             }
         }
         slots
+    }
+
+    pub(crate) fn mark_replica_display(&self, scene: &mut DockScene, owner: WindowHandle) {
+        if self.settings.show_other_display_indicators
+            && self.settings.show_running_indicators
+        {
+            Self::mark_display(scene, self.model.items(), owner.display_origin());
+        }
     }
 
     /// Share model order and artwork, never the primary window's pointer state.

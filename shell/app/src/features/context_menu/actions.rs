@@ -140,6 +140,18 @@ impl ShellRuntime {
         match action {
             AppMenuAction::Recent { .. } => unreachable!("handled before menu dismissal"),
             AppMenuAction::Open => dock_model.open_new(source_index, owner),
+            AppMenuAction::RestoreGroup(windows) => {
+                if let Some(item) = dock_model.item(source_index) {
+                    super::restore_group::restore(item, &windows);
+                }
+            }
+            AppMenuAction::RestorePlacement(key) => {
+                if let Some(item) = dock_model.item(source_index)
+                    && matches!(item.windows.as_slice(), [window] if window.key() == key)
+                {
+                    self.context_menu.placements.restore(key);
+                }
+            }
             AppMenuAction::CustomizeIcon => {
                 if let Some(item) = dock_model.item(source_index) {
                     self.open_application_icon_manager(item);

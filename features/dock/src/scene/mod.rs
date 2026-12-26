@@ -9,6 +9,7 @@ use lotus_ui::theme::Theme;
 pub type DockIcon<Asset> = lotus_ui::icon::Icon<Asset>;
 
 mod departure;
+mod display_indicator;
 mod layout;
 mod pointer;
 mod presentation;
@@ -37,6 +38,7 @@ pub struct DockItem<Asset> {
     pub icon: DockIcon<Asset>,
     pub activity: crate::activity::Activity,
     running: bool,
+    running_elsewhere: bool,
     exit_started: Option<Instant>,
 }
 
@@ -132,6 +134,7 @@ impl<Asset> DockItem<Asset> {
             icon: DockIcon::Embedded(icon),
             activity: crate::activity::Activity::EMPTY,
             running: false,
+            running_elsewhere: false,
             exit_started: None,
         }
     }
@@ -143,6 +146,7 @@ impl<Asset> DockItem<Asset> {
             icon,
             activity: crate::activity::Activity::EMPTY,
             running: false,
+            running_elsewhere: false,
             exit_started: None,
         }
     }
@@ -407,6 +411,14 @@ impl<Asset: Clone> DockScene<Asset> {
         &self.status_items
     }
 
+    pub fn mark_other_displays(&mut self, mut elsewhere: impl FnMut(usize) -> bool) {
+        for item in &mut self.items {
+            if !item.is_exiting() {
+                item.running_elsewhere = item.running && elsewhere(item.source_index);
+            }
+        }
+    }
+
     pub fn items(&self) -> &[DockItem<Asset>] {
         &self.items
     }
@@ -438,15 +450,17 @@ impl<Asset: Clone> DockScene<Asset> {
                 source_index,
                 origin_x,
                 pointer_x: origin_x,
+                selection: crate::reorder::DragSelection::new(origin_x, self.dpi.get()),
                 grabbed_left,
             }),
         )
     }
 
     pub fn update_drag(&mut self, x: i32) -> bool {
-        self.drag
-            .as_mut()
-            .is_some_and(|drag| replace_if_changed(&mut drag.pointer_x, x))
+        self.drag.as_mut().is_some_and(|drag| {
+            drag.selection.update(x);
+            replace_if_changed(&mut drag.pointer_x, x)
+        })
     }
 
     pub fn cancel_drag(&mut self) -> bool {
@@ -507,6 +521,7 @@ pub struct LaidOutItem<Asset> {
     pub icon: DockIcon<Asset>,
     pub activity: crate::activity::Activity,
     pub running: bool,
+    running_elsewhere: bool,
     pub exiting: bool,
     pub exit_started: Option<Instant>,
     pub bounds: PixelRect,
@@ -581,6 +596,7 @@ pub struct DockDragState {
     pub source_index: usize,
     origin_x: i32,
     pointer_x: i32,
+    selection: crate::reorder::DragSelection,
     grabbed_left: Option<u32>,
 }
 
@@ -610,10 +626,11 @@ impl DockDragState {
         .ok()?;
 
         // At a midpoint, prefer the slot farther from the original grab.
+        let selection = self.selection.offset(self.origin_x);
         let (destination, _) = apps.min_by_key(|(_, other)| {
             let x = other.bounds.left;
             (
-                x.abs_diff(left),
+                (i64::from(x) - i64::from(item.bounds.left)).abs_diff(selection),
                 std::cmp::Reverse(x.abs_diff(item.bounds.left)),
             )
         })?;

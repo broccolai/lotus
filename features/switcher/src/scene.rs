@@ -192,9 +192,21 @@ impl<Asset> SwitcherScene<Asset> {
         true
     }
 
+    fn item_is_hovered(&self, key: TrackedWindowKey) -> bool {
+        matches!(
+            self.hovered(),
+            Some(SwitcherHitTarget::Item(hovered) | SwitcherHitTarget::Close(hovered))
+                if hovered == key
+        )
+    }
+
+    fn close_visible(&self, key: TrackedWindowKey) -> bool {
+        self.items[self.selected].key == key || self.item_is_hovered(key)
+    }
+
     pub fn pointer_press(&mut self, x: i32, y: i32) {
         self.pressed = match self.hit_test(x, y) {
-            Some(SwitcherHitTarget::Close(window)) => self
+            Some(SwitcherHitTarget::Close(window)) if self.close_visible(window) => self
                 .hit_bounds(SwitcherHitTarget::Close(window))
                 .map(|bounds| PressedClose {
                     window,
@@ -202,7 +214,7 @@ impl<Asset> SwitcherScene<Asset> {
                     dpi: self.dpi,
                     surface_size: self.desired_size(),
                 }),
-            Some(SwitcherHitTarget::Item(_)) | None => None,
+            _ => None,
         };
     }
 
@@ -554,7 +566,7 @@ impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
         item: &LaidOutItem<'_, Icon<Asset>>,
         dismiss: Asset,
     ) {
-        if item.source_index != self.selected() && !self.item_is_hovered(item.item.key) {
+        if !self.close_visible(item.item.key) {
             return;
         }
 
@@ -575,14 +587,6 @@ impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
             sampling: ImageSampling::Smooth,
             radius: 0.0,
         });
-    }
-
-    fn item_is_hovered(&self, key: TrackedWindowKey) -> bool {
-        matches!(
-            self.hovered(),
-            Some(SwitcherHitTarget::Item(hovered) | SwitcherHitTarget::Close(hovered))
-                if hovered == key
-        )
     }
 
     fn scaled(&self, dips: f32) -> f32 {
@@ -638,4 +642,35 @@ fn centered_rect(bounds: PresentationRect, size: f32) -> PresentationRect {
 )]
 const fn as_f32(value: u32) -> f32 {
     value as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use lotus_core::window::WindowId;
+
+    use super::*;
+
+    #[test]
+    fn stationary_press_cannot_close_an_unrevealed_window() {
+        let item = |id| SwitcherItem::<()> {
+            key: TrackedWindowKey {
+                id: WindowId::new(id),
+                process_id: 1,
+                incarnation: id,
+            },
+            title: String::new(),
+            icon: None,
+        };
+        let other = item(2);
+        let key = other.key;
+        let mut scene = SwitcherScene::new(96, vec![item(1), other], 0).unwrap();
+        let bounds = scene.hit_bounds(SwitcherHitTarget::Close(key)).unwrap();
+        let x = i32::try_from(bounds.min_x() + 1).unwrap();
+        let y = i32::try_from(bounds.min_y() + 1).unwrap();
+        scene.pointer_press(x, y);
+        scene.pointer_move(x, y);
+        assert_eq!(scene.pointer_release(x, y), None);
+        scene.pointer_press(x, y);
+        assert_eq!(scene.pointer_release(x, y), Some(key));
+    }
 }

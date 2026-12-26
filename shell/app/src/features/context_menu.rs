@@ -1,6 +1,9 @@
 mod actions;
+mod peek;
 mod popups;
+mod preview_move;
 mod recent;
+mod restore_group;
 mod surface;
 
 use lotus_core::settings::{DockSettings, WindowPickerStyle};
@@ -21,6 +24,10 @@ use crate::presentation::visuals::{
 };
 
 pub(crate) struct ContextMenuRuntime {
+    peek: peek::Peek,
+    preview_move: preview_move::PreviewMove,
+    picker_press: Option<PopupAction>,
+    pub(crate) placements: crate::presentation::monitors::placement::WindowPlacements,
     surface: ContextMenuSurface,
     scene: ContextMenuScene,
     theme: Theme,
@@ -49,6 +56,7 @@ pub(crate) enum PopupOwner {
 }
 
 pub(crate) struct AppMenuOptions {
+    pub(crate) restore: Option<lotus_dock::popup::AppMenuAction>,
     pub(crate) identity: String,
     pub(crate) windows: std::sync::Arc<[lotus_core::window::TrackedWindowKey]>,
     pub(crate) pinned: bool,
@@ -88,6 +96,10 @@ impl ContextMenuRuntime {
             .ok_or(AppError::InvalidContextMenuScene)?;
         let _ = scene.set_theme(theme.clone());
         Ok(Self {
+            peek: peek::Peek::default(),
+            preview_move: preview_move::PreviewMove::default(),
+            picker_press: None,
+            placements: crate::presentation::monitors::placement::WindowPlacements::new(),
             surface: ContextMenuSurface::new(window),
             scene,
             theme: theme.clone(),
@@ -182,6 +194,7 @@ impl ContextMenuRuntime {
             options.pinned,
             options.pin_eligible,
             options.shift_held,
+            options.restore,
         )
         .ok_or(AppError::InvalidContextMenuScene)?;
         self.show_scene(
@@ -294,9 +307,19 @@ impl ContextMenuRuntime {
             .ok_or(AppError::InvalidContextMenuScene)?;
         let _ = scene.set_theme(self.theme.clone());
         let preserve_input = scene.preserve_picker_state(&self.scene);
+        if !preserve_input {
+            self.preview_move.cancel();
+            self.picker_press = None;
+        }
         self.surface
             .prepare(*anchor, *alignment, &mut scene, graphics, preserve_input)?;
         self.scene = scene;
+        if self.surface.resizing() {
+            self.cancel_picker_input();
+        } else {
+            self.preview_move.reconcile(&self.scene);
+            self.reconcile_peek();
+        }
         self.invalidate();
         Ok(())
     }
@@ -307,6 +330,7 @@ impl ContextMenuRuntime {
         session: PopupSession,
         graphics: &mut DeviceState,
     ) -> Result<(), AppError> {
+        self.cancel_picker_input();
         if self.recent.is_some() {
             self.hide();
         }
@@ -328,7 +352,13 @@ impl ContextMenuRuntime {
         Ok(())
     }
 
+    fn cancel_picker_input(&mut self) {
+        self.preview_move.cancel();
+        self.cancel_peek();
+        self.picker_press = None;
+    }
     pub(crate) fn hide(&mut self) -> Option<PopupOwner> {
+        self.cancel_picker_input();
         let session = self.session.take()?;
         self.tray_press = None;
         self.surface.hide();
@@ -346,6 +376,7 @@ impl ContextMenuRuntime {
     }
 
     pub(crate) fn discard_surface(&mut self) {
+        self.cancel_picker_input();
         self.surface.discard();
     }
 
@@ -357,8 +388,9 @@ impl ContextMenuRuntime {
     }
 
     pub(crate) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
-        self.surface
-            .render_frame(pass, &self.scene, self.is_visible())
+        self.advance_peek();
+        let visible = self.is_visible();
+        self.surface.render_frame(pass, &mut self.scene, visible)
     }
 
     pub(crate) fn resize(&mut self, width: u32, height: u32) -> Result<(), AppError> {
@@ -379,11 +411,15 @@ impl ContextMenuRuntime {
         secondary: bool,
     ) -> Option<PopupAction> {
         let press = self.tray_press.take();
+        let picker_press = self.picker_press.take();
         if !secondary && self.scene.pointer_scroll(client.x, client.y) {
             self.invalidate();
             return None;
         }
         let mut action = self.scene.pointer_action(client.x, client.y)?;
+        if self.picker_identity().is_some() && picker_press.as_ref() != Some(&action) {
+            return None;
+        }
         if let PopupAction::Tray { token, gesture, .. } = &mut action {
             let pressed = press?;
             if pressed.token != *token || pressed.secondary != secondary {
@@ -414,6 +450,33 @@ impl ContextMenuRuntime {
         Some(action)
     }
 
+    fn picker_input(&mut self, event: ContextMenuEvent) {
+        if matches!(
+            event,
+            ContextMenuEvent::PointerReleased { .. } | ContextMenuEvent::PointerLeft
+        ) {
+            self.invalidate();
+        }
+        if self.picker_identity().is_none() {
+            return;
+        }
+        if self.surface.resizing() || self.preview_move_active() {
+            self.cancel_peek();
+        } else {
+            self.peek_event(&event);
+        }
+        match event {
+            ContextMenuEvent::PointerPressed {
+                x,
+                y,
+                secondary: false,
+            } => self.picker_press = self.scene.pointer_action(x, y),
+            ContextMenuEvent::PointerMoved { .. }
+            | ContextMenuEvent::PointerReleased { .. } => (),
+            _ => self.picker_press = None,
+        }
+    }
+
     pub(crate) fn handle_event(
         &mut self,
         event: ContextMenuEvent,
@@ -421,6 +484,10 @@ impl ContextMenuRuntime {
     ) -> Result<ContextMenuEventOutcome, AppError> {
         if !self.is_visible() {
             return Ok(ContextMenuEventOutcome::None);
+        }
+        self.picker_input(event);
+        if let Some(outcome) = self.handle_preview_move(event) {
+            return Ok(outcome);
         }
         let action = match event {
             ContextMenuEvent::PointerPressed { x, y, secondary } => {

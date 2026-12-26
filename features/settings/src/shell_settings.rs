@@ -15,6 +15,7 @@ pub enum TaskbarEdit {
     AllMonitors(bool),
     DesktopButton(bool),
     RunningIndicators(bool),
+    OtherDisplayIndicators(bool),
     AppBadges(bool),
     Position(DockZone),
     IconSize(u32),
@@ -33,6 +34,9 @@ impl TaskbarEdit {
             Self::AutoHide(next) => value.auto_hide_dock = next,
             Self::AllMonitors(next) => value.show_on_all_monitors = next,
             Self::DesktopButton(next) => value.show_desktop_button = next,
+            Self::OtherDisplayIndicators(next) => {
+                value.show_other_display_indicators = next;
+            }
             Self::RunningIndicators(next) => value.show_running_indicators = next,
             Self::AppBadges(next) => value.show_app_badges = next,
             Self::Position(next) => value.dock_zone = next,
@@ -94,6 +98,12 @@ pub fn taskbar(value: TaskbarOptions) -> Element<'static, TaskbarEdit> {
                     "Running indicators",
                     value.show_running_indicators,
                     Edit::RunningIndicators,
+                ),
+                switch(
+                    Icon::Sidebar,
+                    "Distinguish apps on other displays",
+                    value.show_other_display_indicators,
+                    Edit::OtherDisplayIndicators,
                 ),
                 switch(
                     Icon::Bell,

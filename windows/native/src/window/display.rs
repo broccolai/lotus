@@ -123,6 +123,14 @@ impl Display {
     }
 }
 
+impl crate::WindowHandle {
+    pub fn display_origin(self) -> Option<(i32, i32)> {
+        nearest_display(self.raw())
+            .ok()
+            .map(|screen| (screen.bounds.left, screen.bounds.top))
+    }
+}
+
 pub fn nearest_display(hwnd: HWND) -> Result<Display> {
     let handle = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     display_info(handle)

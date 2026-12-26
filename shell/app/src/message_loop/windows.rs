@@ -126,6 +126,9 @@ pub(super) fn drain_tracker_snapshot(
         return Ok(TrackerMessageOutcome::default());
     };
     let windows = context.window_tracker.current_windows();
+    if previous_focus != context.window_tracker.foreground_revision() {
+        context.shell.context_menu.cancel_peek();
+    }
     let refreshed = event == WindowTrackerEvent::SnapshotRefreshed;
     let titles_only = refreshed
         && previous_focus == context.window_tracker.foreground_revision()

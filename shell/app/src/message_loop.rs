@@ -465,6 +465,11 @@ impl MessageLoop<'_, '_> {
                 self.shell,
             )
         })?;
+        let topology = self.shell.monitor_topology_generation();
+        self.shell
+            .context_menu
+            .placements
+            .sync(self.window_tracker, topology);
         self.last_monitor_key = Some(key);
 
         Ok(true)

@@ -76,6 +76,7 @@ impl ShellRuntime {
         [
             self.launcher.surface_trim_deadline(),
             self.context_menu.surface_trim_deadline(),
+            self.context_menu.peek_deadline(),
             self.switcher.surface_trim_deadline(),
         ]
         .into_iter()
@@ -94,11 +95,7 @@ impl ShellRuntime {
             self.abandon_context_menu();
         }
         if popup_failed("alt_tab.trim", self.switcher.trim_hidden_surface(now))?
-            || popup_failed(
-                "alt_tab.render",
-                self.switcher
-                    .render_frame(pass, lotus_windows::window::reduced_motion()),
-            )?
+            || popup_failed("alt_tab.render", self.switcher.render_frame(pass))?
         {
             self.abandon_switcher();
         }

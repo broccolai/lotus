@@ -91,7 +91,7 @@ impl PopupLayout {
         window: &mut ContextMenuWindow,
         scene: &mut ContextMenuScene,
     ) -> Result<(), AppError> {
-        self.progress.retarget(1.0, now, false);
+        self.progress.retarget(1.0, now, reduced_motion());
         let next = between(self.from, self.target, self.progress.sample(now));
         if next == self.current {
             return Ok(());

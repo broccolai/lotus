@@ -36,6 +36,8 @@ pub struct WindowInfo {
     pub incarnation: u64,
     /// The application removed its taskbar button without closing the window.
     pub taskbar_suppressed: bool,
+    /// Physical monitor origin for this snapshot only. Never a persistent identity.
+    pub display_origin: Option<(i32, i32)>,
     pub title: String,
     pub executable_path: PathBuf,
     pub application_facts: WindowApplicationFacts,

@@ -1,4 +1,5 @@
 use lotus_core::window::WindowInfo;
+use lotus_dock::popup::AppMenuAction;
 use lotus_windows::WindowHandle;
 use lotus_windows::applications::activation::foreground_window;
 use lotus_windows::graphics::DeviceState;
@@ -105,9 +106,16 @@ impl ShellRuntime {
         let Some(item) = dock_model.item(source_index) else {
             return Ok(());
         };
+        let restore = match item.windows.as_slice() {
+            [window] if self.context_menu.placements.can_restore(window.key()) => {
+                Some(AppMenuAction::RestorePlacement(window.key()))
+            }
+            _ => super::restore_group::snapshot(item).map(AppMenuAction::RestoreGroup),
+        };
         self.context_menu.open_app(
             anchor,
             AppMenuOptions {
+                restore,
                 identity: item.id.clone(),
                 windows: item.windows.iter().map(WindowInfo::key).collect(),
                 pinned: item.is_pinned,

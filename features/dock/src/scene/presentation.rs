@@ -285,6 +285,12 @@ fn present_items<Asset: Clone>(
                 line.right = line.left + (line.width() * fraction).max(line.height());
             }
             output.push(fill(line, radius, color.with_alpha(opacity)));
+        } else if item.running && item.running_elsewhere && !item.activity.attention {
+            super::display_indicator::present(
+                output,
+                line,
+                accent.with_alpha(opacity * 0.72),
+            );
         } else if item.activity.attention || item.running {
             if item.activity.attention {
                 line.left -= scaled(4.0, dpi);
