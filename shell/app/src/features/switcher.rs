@@ -6,11 +6,12 @@ mod surface;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use lotus_core::settings::{DockSettings, SettingsChanges};
 use lotus_core::window::{TrackedWindowKey, WindowInfo};
 use lotus_switcher::model::{RecentOrder, ReconcileOutcome, SwitcherSession};
+use lotus_switcher::scene::SwitcherMotion;
 use lotus_ui::frame::ScheduledSurface;
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_ui::theme::Theme;
@@ -18,7 +19,9 @@ use lotus_windows::applications::activation::foreground_window;
 use lotus_windows::assets::icon_hydrator::{HydratedSwitcherIcon, SwitcherIconClient};
 use lotus_windows::graphics::DeviceState;
 use lotus_windows::graphics::surface::HiddenSurfaceTrim;
-use lotus_windows::graphics::switcher_surface::SwitcherCompositionSurfaceState;
+use lotus_windows::graphics::switcher_surface::{
+    SwitcherCompositionSurfaceState, clear_switcher_accent,
+};
 use lotus_windows::system::dialog::show_error;
 use lotus_windows::window::interaction::PointerCursor;
 use lotus_windows::window::{SwitcherEvent, SwitcherPlacement, SwitcherWindow, backdrop};
@@ -29,6 +32,7 @@ use crate::error::AppError;
 use crate::presentation::theme::theme_for;
 use crate::presentation::visuals::{SwitcherHitTarget, SwitcherScene};
 
+const TAP_GRACE: Duration = Duration::from_millis(50);
 const SWITCHER_ICON_DIP: u32 = 38;
 const NATIVE_ICON_SAMPLE_SCALE: u32 = 2;
 
@@ -36,6 +40,8 @@ pub(crate) struct SwitcherRuntime {
     window: SwitcherWindow,
     surface: Option<ScheduledSurface<SwitcherCompositionSurfaceState>>,
     trim: HiddenSurfaceTrim,
+    reveal_at: Option<Instant>,
+    motion: SwitcherMotion,
     presentation_ready: bool,
     scene: Option<SwitcherScene>,
     session: Option<SwitcherSession<WindowInfo>>,
@@ -54,8 +60,13 @@ impl SwitcherRuntime {
         icon_hydrator: SwitcherIconClient,
         applications: Arc<ApplicationView>,
     ) -> Self {
+        if settings.use_acrylic {
+            clear_switcher_accent(&window);
+        }
         Self {
             window,
+            reveal_at: None,
+            motion: SwitcherMotion::default(),
             surface: None,
             trim: HiddenSurfaceTrim::new(),
             presentation_ready: false,
@@ -105,6 +116,10 @@ impl SwitcherRuntime {
         }
         self.applications = applications;
         self.trim.cancel();
+        // Foreground access is granted at entry. Show and focus the real
+        // HWND immediately, deferring only its pixels until the chord is held.
+        self.reveal_at = Some(Instant::now() + TAP_GRACE);
+        self.motion = SwitcherMotion::default();
         self.session = Some(session);
         self.present_session(foreground, false, graphics)
     }
@@ -241,6 +256,9 @@ impl SwitcherRuntime {
     }
 
     fn reconcile_pointer(&mut self) {
+        if self.reveal_at.is_some() {
+            return;
+        }
         let Some(scene) = &mut self.scene else {
             return;
         };
@@ -303,7 +321,16 @@ impl SwitcherRuntime {
     }
 
     pub(crate) fn hide(&mut self) {
+        // Never leave a topmost exit animation over the committed app.
         self.window.hide();
+        if self.session.is_some() && self.reveal_at.is_none() {
+            if self.settings.use_acrylic {
+                clear_switcher_accent(&self.window);
+            }
+            // Clear the retained frame before the next foreground handoff.
+            self.invalidate();
+        }
+        self.reveal_at = None;
         self.assets.unbind();
         if let Some(surface) = &self.surface {
             self.trim.schedule(surface.value().size(), Instant::now());
@@ -313,7 +340,8 @@ impl SwitcherRuntime {
     }
 
     pub(crate) fn surface_trim_deadline(&self) -> Option<Instant> {
-        self.trim.deadline()
+        // Reveal and hidden-buffer trim are mutually exclusive one-shot wakes.
+        self.reveal_at.or(self.trim.deadline())
     }
 
     pub(crate) fn trim_hidden_surface(&mut self, now: Instant) -> Result<(), AppError> {
@@ -349,6 +377,9 @@ impl SwitcherRuntime {
         match event {
             SwitcherEvent::CloseRequested => self.hide(),
             SwitcherEvent::PointerMoved { x, y } => {
+                if self.reveal_at.is_some() {
+                    return Ok(());
+                }
                 let Some(scene) = &mut self.scene else {
                     return Ok(());
                 };
@@ -364,7 +395,9 @@ impl SwitcherRuntime {
                 }
             }
             SwitcherEvent::PointerPressed { x, y } => {
-                if let Some(scene) = &mut self.scene {
+                if self.reveal_at.is_none()
+                    && let Some(scene) = &mut self.scene
+                {
                     scene.pointer_press(x, y);
                 }
             }
@@ -429,7 +462,9 @@ impl SwitcherRuntime {
         self.settings = Rc::clone(settings);
         if changes.appearance {
             self.theme = theme_for(settings);
-            backdrop::apply_popup_settings(self.window.handle(), settings);
+            if self.session.is_some() && self.reveal_at.is_none() {
+                backdrop::apply_popup_settings(self.window.handle(), settings);
+            }
         }
         if changes.icons {
             self.assets.reset();

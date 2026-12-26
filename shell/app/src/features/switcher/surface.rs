@@ -4,6 +4,7 @@ use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_ui::presentation::Presentation;
 use lotus_windows::graphics::switcher_surface::SwitcherCompositionSurfaceState;
 use lotus_windows::graphics::{DeviceRecovery, DeviceState, SurfaceError};
+use lotus_windows::window::backdrop;
 
 use crate::error::AppError;
 use crate::presentation::render::frame_outcome;
@@ -86,12 +87,25 @@ impl super::SwitcherRuntime {
         Ok(())
     }
 
-    pub(crate) fn render_frame(&mut self, pass: &mut FramePass) -> Result<(), AppError> {
+    pub(crate) fn render_frame(
+        &mut self,
+        pass: &mut FramePass,
+        reduced_motion: bool,
+    ) -> Result<(), AppError> {
         if self.session.is_some() && self.scene.is_none() {
             return Err(AppError::InvalidSwitcherScene);
         }
 
-        let scene = self.scene.as_ref();
+        let now = pass.sampled_at();
+        if self.reveal_at.is_some_and(|at| now >= at) {
+            self.reveal_at = None;
+            if self.settings.use_acrylic {
+                backdrop::apply_popup_settings(self.window.handle(), &self.settings);
+            }
+            self.reconcile_pointer();
+            self.invalidate();
+        }
+        let scene = self.scene.as_ref().filter(|_| self.reveal_at.is_none());
         let Some(surface) = &mut self.surface else {
             if scene.is_some() {
                 return Err(AppError::InvalidSwitcherScene);
@@ -103,12 +117,17 @@ impl super::SwitcherRuntime {
             return Ok(());
         }
         let result = pass.render(surface, |surface| {
-            let presentation = if let Some(scene) = scene {
-                scene.presentation(EmbeddedIcon::FluentDismiss)
+            let (presentation, animating) = if let Some(scene) = scene {
+                self.motion.present_at(
+                    scene,
+                    EmbeddedIcon::FluentDismiss,
+                    now,
+                    reduced_motion,
+                )
             } else {
-                Presentation::new(self.theme.canvas.with_alpha(0.0))
+                (Presentation::new(self.theme.canvas.with_alpha(0.0)), false)
             };
-            frame_outcome(surface.render_scene(&presentation))
+            frame_outcome(surface.render_scene(&presentation, animating))
         });
 
         self.presentation_ready = result.is_ok() && !surface.is_dirty();

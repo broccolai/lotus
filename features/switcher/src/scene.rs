@@ -1,8 +1,12 @@
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
 use lotus_core::window::TrackedWindowKey;
 use lotus_ui::geometry::{
     DpiScale, NonZeroPhysicalSize, PhysicalRect, PhysicalUnsignedPoint, physical_rect,
 };
 use lotus_ui::icon::Icon;
+use lotus_ui::motion::Motion;
 use lotus_ui::presentation::{
     FontWeight, HorizontalAlignment, ImageSampling, Presentation, PresentationPrimitive,
     PresentationRect, TextStyle, VerticalAlignment,
@@ -347,8 +351,73 @@ struct LayoutMetrics {
     gap: u32,
 }
 
+pub struct SwitcherMotion {
+    opening: Motion,
+    fills: BTreeMap<TrackedWindowKey, Motion>,
+}
+
+impl Default for SwitcherMotion {
+    fn default() -> Self {
+        Self {
+            opening: Motion::new(0.0, Duration::from_millis(100)),
+            fills: BTreeMap::new(),
+        }
+    }
+}
+
+impl SwitcherMotion {
+    pub fn present_at<Asset: Clone>(
+        &mut self,
+        scene: &SwitcherScene<Icon<Asset>>,
+        dismiss: Asset,
+        now: Instant,
+        reduced_motion: bool,
+    ) -> (Presentation<Asset>, bool) {
+        self.opening.retarget(1.0, now, reduced_motion);
+        let offset = (scene.scaled(3.0) * (1.0 - self.opening.sample(now))).round();
+        let mut animating = offset > 0.0;
+        // The viewport can shift or wrap on every keystroke. Only retain
+        // highlights for the same window instances still on screen.
+        let visible = &scene.items[scene.visible_range()];
+        self.fills
+            .retain(|key, _| visible.iter().any(|item| item.key == *key));
+        let presentation = scene.present(dismiss, offset, |key, selected| {
+            let target = if selected {
+                1.0
+            } else {
+                0.0
+            };
+            let fill = self
+                .fills
+                .entry(key)
+                .or_insert_with(|| Motion::new(target, Duration::from_millis(85)));
+            fill.retarget(target, now, reduced_motion);
+            animating |= fill.animating(now);
+            // Give the new selection the stronger fill on the first frame,
+            // even while the previous selection is still fading.
+            target * 0.6 + fill.sample(now) * 0.4
+        });
+        (presentation, animating)
+    }
+}
+
 impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
     pub fn presentation(&self, dismiss: Asset) -> Presentation<Asset> {
+        self.present(dismiss, 0.0, |_, selected| {
+            if selected {
+                1.0
+            } else {
+                0.0
+            }
+        })
+    }
+
+    fn present(
+        &self,
+        dismiss: Asset,
+        offset: f32,
+        mut highlight: impl FnMut(TrackedWindowKey, bool) -> f32,
+    ) -> Presentation<Asset> {
         let theme = self.theme();
         let size = self.desired_size();
         let mut presentation = Presentation::new(theme.canvas.with_alpha(0.0));
@@ -363,7 +432,8 @@ impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
             color: theme.chrome_overlay,
         });
         for item in self.layout().items {
-            self.present_item(&mut presentation, &item, dismiss.clone());
+            let fill = highlight(item.item.key, item.source_index == self.selected);
+            self.present_item(&mut presentation, &item, dismiss.clone(), offset, fill);
         }
         presentation.with_interface_font(theme.interface_font.clone())
     }
@@ -373,15 +443,27 @@ impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
         presentation: &mut Presentation<Asset>,
         item: &LaidOutItem<'_, Icon<Asset>>,
         dismiss: Asset,
+        offset: f32,
+        fill: f32,
     ) {
         let theme = self.theme();
         let bounds = presentation_rect(item.bounds);
-        if item.source_index == self.selected() {
+        let selected = item.source_index == self.selected();
+        let hovered = !selected && self.item_is_hovered(item.item.key);
+        if fill > 0.0 || hovered {
+            let base = if hovered {
+                theme.control_hover
+            } else {
+                theme.control_selected.with_alpha(0.0)
+            };
             presentation.push(PresentationPrimitive::FillRoundedRect {
                 bounds,
                 radius: self.scaled(theme.radii.control),
-                color: theme.control_selected,
+                color: base.blend(theme.control_selected, fill),
             });
+        }
+        // The focus outline and close target always follow the actual selection.
+        if selected {
             let inset = self.scaled(0.5);
             presentation.push(PresentationPrimitive::StrokeRoundedRect {
                 bounds: PresentationRect::new(
@@ -394,12 +476,6 @@ impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
                 width: self.scaled(1.0),
                 color: theme.border_strong,
             });
-        } else if self.item_is_hovered(item.item.key) {
-            presentation.push(PresentationPrimitive::FillRoundedRect {
-                bounds,
-                radius: self.scaled(theme.radii.control),
-                color: theme.control_hover,
-            });
         }
 
         let icon_bounds = PresentationRect::new(
@@ -408,6 +484,7 @@ impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
             bounds.right,
             bounds.top + bounds.height() * 0.62,
         );
+        let content_start = presentation.primitives.len();
         self.present_artwork(presentation, item, icon_bounds);
         presentation.push(PresentationPrimitive::Text {
             value: item.item.title.clone(),
@@ -420,6 +497,7 @@ impl<Asset: Clone> SwitcherScene<Icon<Asset>> {
             style: centered_text(13.0, FontWeight::Normal),
             color: theme.text,
         });
+        presentation.translate_y_from(content_start, offset);
         self.present_close(presentation, item, dismiss);
     }
 
