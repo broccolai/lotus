@@ -16,6 +16,7 @@ pub use native_trial::{check_native_services, verify_daily_services, verify_nati
 mod menu;
 mod policy;
 pub mod setup;
+mod snap;
 mod welcome;
 pub use welcome::{
     begin_desktop_switch, finish_desktop_switch, finish_recovery, guard_desktop_switch,
@@ -136,31 +137,16 @@ pub(super) fn desktop_present() -> bool {
 const SUPERVISOR: &str = "LOTUS_STANDALONE_SUPERVISOR";
 const SIGN_IN: &str = "LOTUS_STANDALONE_SIGN_IN";
 const TILING: &str = "LOTUS_TILING_SUPERVISOR";
-static REPLACE_SNAP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-
-// The controller selects components once, before the dock exists. Freeze that
-// choice for the supervisor's lifetime, including every replacement child.
-fn choose_snap_owner() {
-    use lotus_core::settings::{SettingsStore, decode_settings};
-    REPLACE_SNAP.get_or_init(|| {
-        profile_directory()
-            .map(SettingsStore::new)
-            .and_then(|store| std::fs::read_to_string(store.settings_path()).ok())
-            .and_then(|text| decode_settings(&text).ok())
-            .is_some_and(|settings| settings.tiling_enabled)
-    });
-}
 
 pub(crate) fn replaces_snap() -> bool {
-    REPLACE_SNAP.get().copied().unwrap_or_else(|| {
-        Supervisor::inherited().is_some_and(|parent| {
-            parent.sign_in
-                && std::env::var(TILING)
-                    .ok()
-                    .and_then(|v| v.parse::<u32>().ok())
-                    == Some(parent.pid)
-                && parent.is_attached()
-        })
+    Supervisor::inherited().is_some_and(|parent| {
+        parent.sign_in
+            && std::env::var(TILING)
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+                == Some(parent.pid)
+            && parent.is_attached()
+            && snap::arranging() == Some(false)
     })
 }
 
@@ -172,7 +158,7 @@ pub fn attach(command: &mut std::process::Command, rehearsal: bool) {
         .env_remove(TILING);
     if !rehearsal {
         command.env(SIGN_IN, "1");
-        if REPLACE_SNAP.get() == Some(&true) {
+        if snap::active() {
             command.env(TILING, std::process::id().to_string());
         }
     }

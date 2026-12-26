@@ -207,7 +207,7 @@ fn run(api: &DesktopApi, supervisor: u32, with_services: bool) -> Result<()> {
         super::view_process::ready(window)?;
         None
     };
-    crate::diagnostics::record_message("shell.desktop_view", "Native view ready");
+    crate::diagnostics::record_diagnostic("shell.desktop_view", "Browser pump starting");
     let result = unsafe { (api.pump)(cookie) };
     crate::diagnostics::record_diagnostic(
         "shell.desktop_view",

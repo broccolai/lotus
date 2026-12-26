@@ -12,7 +12,7 @@ use windows::Win32::System::Threading::{GetCurrentThreadId, WaitForSingleObject}
 use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
 
 use super::{native_trial, verify_native_trial, view_process};
-use crate::diagnostics::record_message;
+use crate::diagnostics::{record_diagnostic, record_message};
 
 const LOG: &str = "shell.native_trial";
 
@@ -112,13 +112,21 @@ impl NativeController {
                 let startup = move |result: Result<(), String>| {
                     if result.is_ok() {
                         super::start_route::attach();
-                        record_message(LOG, "Native desktop services ready");
+                        record_diagnostic(LOG, "Windows controller started");
                         let _ = ready.send(());
                     }
                     notify(result);
                 };
                 let picker = super::replaces_snap()
                     .then_some(super::start_route::snap_picker as fn());
+                record_diagnostic(
+                    LOG,
+                    if picker.is_some() {
+                        "Starting Windows controller with Lotus Win+Z"
+                    } else {
+                        "Starting Windows controller with Win+Z reserved"
+                    },
+                );
                 nickel_uwu::run_embedded_host(startup, false, picker) == ExitCode::SUCCESS
             })?;
         Ok(Self {

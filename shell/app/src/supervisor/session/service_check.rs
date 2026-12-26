@@ -44,11 +44,17 @@ impl ServiceCheck {
     fn collect(&mut self) -> io::Result<()> {
         if let Self::Checking(child, started) = self {
             if started.elapsed() >= Duration::from_secs(30) {
-                return Err(io::Error::other("Native service check timed out"));
+                return Err(io::Error::other(format!(
+                    "Native service check timed out (pid={})",
+                    child.id()
+                )));
             }
             if let Some(status) = child.try_wait()? {
                 if !status.success() {
-                    return Err(io::Error::other("Native service check failed"));
+                    return Err(io::Error::other(format!(
+                        "Native service check failed (pid={}, {status})",
+                        child.id()
+                    )));
                 }
                 *self = Self::Passed;
             }

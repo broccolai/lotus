@@ -121,6 +121,16 @@ impl DesktopView {
         let deadline = Instant::now() + START_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(status) = view.child.try_wait()? {
+                if status.code()
+                    == Some(
+                        windows::Win32::UI::Shell::IMSC_E_SHELL_COMPONENT_STARTUP_FAILURE.0,
+                    )
+                {
+                    record_message(
+                        LOG,
+                        "Windows shell component failed during desktop startup (0x80270233)",
+                    );
+                }
                 view.report.exit(
                     &view.child,
                     status,

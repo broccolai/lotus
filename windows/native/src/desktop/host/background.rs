@@ -59,6 +59,7 @@ pub enum DesktopMode {
 
 pub struct DesktopHost {
     view: Option<DesktopView>,
+    snap: Option<super::snap::Session>,
     window: NativeWindow<Wallpaper>,
     rehearsal: bool,
 }
@@ -89,15 +90,17 @@ impl DesktopHost {
         // SAFETY: procedure retains only the creation pointer until WM_NCDESTROY.
         let window =
             unsafe { NativeWindow::create(instance, CLASS, spec, Box::default())? };
+        let snap = match mode {
+            DesktopMode::Windows => super::snap::Session::begin(),
+            _ => None,
+        };
         let view = match mode {
-            DesktopMode::Windows => {
-                super::choose_snap_owner();
-                DesktopView::start(window.hwnd(), true)
-            }
+            DesktopMode::Windows => DesktopView::start(window.hwnd(), true),
             DesktopMode::BrowserOnly => DesktopView::start(window.hwnd(), false),
             DesktopMode::Wallpaper | DesktopMode::Rehearsal => None,
         };
         let host = Self {
+            snap: snap.filter(|_| view.as_ref().is_some_and(DesktopView::original_ready)),
             view,
             window,
             rehearsal: mode == DesktopMode::Rehearsal,
@@ -151,6 +154,7 @@ impl DesktopHost {
             .map_or(DesktopChange::Unchanged, DesktopView::maintain);
         if matches!(change, DesktopChange::Lost) {
             self.view = None;
+            self.snap = None;
             if !super::desktop_present()
                 && !super::another_tray(dock)
                 && !super::ending_session()

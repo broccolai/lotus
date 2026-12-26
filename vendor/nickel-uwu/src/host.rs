@@ -405,9 +405,7 @@ fn run_host_with_parent(
         }
     };
     let components = if embedded {
-        Components::Embedded {
-            replace_snap: readiness.snap_picker.is_some(),
-        }
+        Components::Embedded
     } else {
         Components::Standalone
     };

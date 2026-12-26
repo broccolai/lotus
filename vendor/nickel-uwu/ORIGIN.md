@@ -12,5 +12,5 @@ dereferenced a null wrapper at 0xf2f35. Skipping the manager avoids registering
 that listener through this controller. Game Bar overlay display and window
 tracking may be unavailable in Lotus. Explorer and system settings are unchanged.
 
-When Lotus owns tiling for this sign-in, the embedded policy also omits the
-Shell Snap component by CLSID before Start. Standalone hosts are unchanged.
+The embedded host can forward its reserved Win+Z shortcut to Lotus. Both
+tiling modes start the same Windows shell components, including Shell Snap.

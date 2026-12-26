@@ -146,12 +146,16 @@ pub fn check_native_services() -> Result<()> {
     use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
     const SHELL: GUID = GUID::from_u128(0xc2f03a33_21f5_47fa_b4bb_156362a2f239);
     verify_native_trial()?;
-    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+    unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }
+        .map_err(|error| format!("Initialize WinRT for shell service check: {error}"))?;
     let _apartment = Apartment;
     let provider: IServiceProvider =
-        unsafe { CoCreateInstance(&SHELL, None, CLSCTX_LOCAL_SERVER)? };
-    let count = monitor_count(&provider)?;
-    let displays = crate::window::display::all_displays()?;
+        unsafe { CoCreateInstance(&SHELL, None, CLSCTX_LOCAL_SERVER) }
+            .map_err(|error| format!("Open ImmersiveShell service provider: {error}"))?;
+    let count = monitor_count(&provider)
+        .map_err(|error| format!("Query ImmersiveShell monitor service: {error}"))?;
+    let displays = crate::window::display::all_displays()
+        .map_err(|error| format!("Enumerate Win32 displays: {error}"))?;
     record_diagnostic(
         LOG,
         &format!(
@@ -165,7 +169,8 @@ pub fn check_native_services() -> Result<()> {
     // Only validate metadata for the Microsoft selector. No frame pool or capture
     // session is created, and no pixels or window titles are requested.
     let factory =
-        windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+            .map_err(|error| format!("Open Windows graphics capture factory: {error}"))?;
     let mut ready = 0;
     for (index, display) in displays.iter().enumerate() {
         let item =
