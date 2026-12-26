@@ -10,12 +10,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GetCursorPos, GetWindowPlacement,
-    SW_MAXIMIZE, SetWindowPlacement, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WPF_ASYNCWINDOWPLACEMENT,
+    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GetCursorPos,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
-use super::board::{Boards, Frame, Monitor, Plan, Target};
+use super::board::{Boards, Frame, Monitor, Plan, Spacing, Target};
 use super::preview::{Overlay, Palette, Picker, ZONES};
 use crate::window::display::{ScreenArea, nearest_display_to_point};
 use crate::window::interaction::post_runtime_continuation;
@@ -78,12 +77,11 @@ pub(super) fn cursor() -> Option<(i32, i32)> {
 #[derive(PartialEq)]
 pub(super) enum DropAction {
     Tile(Plan),
-    Maximize(Monitor),
+    Fill(Monitor),
 }
 
 pub(super) struct Drag {
     pub before: Frame,
-    restore: Option<WINDOWPLACEMENT>,
     cancel: u32,
     released: Option<Instant>,
     preview: Option<Overlay>,
@@ -96,15 +94,6 @@ impl Drag {
     pub fn start(before: Frame, palette: Palette) -> Option<Self> {
         (down(VK_LBUTTON) && before.foreground()).then(|| Self {
             before,
-            restore: super::with_live_tracked_window(before.key, |hwnd| {
-                let mut placement = WINDOWPLACEMENT {
-                    length: u32::try_from(size_of::<WINDOWPLACEMENT>()).ok()?,
-                    ..WINDOWPLACEMENT::default()
-                };
-                unsafe { GetWindowPlacement(hwnd, &raw mut placement) }.ok()?;
-                Some(placement)
-            })
-            .flatten(),
             cancel: ESCAPES.load(Ordering::Relaxed),
             released: None,
             preview: None,
@@ -135,7 +124,7 @@ impl Drag {
     fn destination(
         &mut self,
         boards: &Boards,
-        gaps: (u32, u32),
+        gaps: Spacing,
         frame: Frame,
     ) -> Option<DropAction> {
         if down(VK_CONTROL) || !self.moving(frame) {
@@ -184,14 +173,14 @@ impl Drag {
             }
             let side = edge(r, edge_point, px(12), px(72));
             if side.is_none() && top < px(10) {
-                return Some(DropAction::Maximize(monitor));
+                return Some(DropAction::Fill(monitor));
             }
             Target::Fixed(side?)
         };
         boards.plan(frame, monitor, target).map(DropAction::Tile)
     }
 
-    pub fn tick(&mut self, boards: &Boards, gaps: (u32, u32)) -> bool {
+    pub fn tick(&mut self, boards: &Boards, gaps: Spacing) -> bool {
         if !self.valid() {
             return false;
         }
@@ -213,7 +202,7 @@ impl Drag {
         }
         let (area, dpi) = match &action {
             Some(DropAction::Tile(plan)) => (ScreenArea::from(plan.area), plan.monitor.dpi),
-            Some(DropAction::Maximize(m)) => (m.display.work_area, m.dpi),
+            Some(DropAction::Fill(m)) => (m.space.area().into(), m.dpi),
             None => {
                 self.preview = None;
                 self.shown = None;
@@ -246,7 +235,7 @@ impl Drag {
     pub fn finish(
         &mut self,
         boards: &mut Boards,
-        gaps: (u32, u32),
+        gaps: Spacing,
         after: Frame,
     ) -> Option<DropAction> {
         if down(VK_LBUTTON) || !self.valid() || self.before.key != after.key {
@@ -259,24 +248,6 @@ impl Drag {
         }
         boards.manual(self.before, after);
         None
-    }
-
-    pub fn maximize(&self, after: Frame) -> bool {
-        // A normal maximize at the end of the drag would remember the drop
-        // position against the edge. Keep the original workspace coordinates
-        // only on the same display. Across displays let Windows choose.
-        let Some(mut placement) = self
-            .restore
-            .filter(|_| self.before.display == after.display)
-        else {
-            return super::show_window(after, SW_MAXIMIZE);
-        };
-        placement.flags = WPF_ASYNCWINDOWPLACEMENT;
-        placement.showCmd = SW_MAXIMIZE.0.cast_unsigned();
-        super::with_live_tracked_window(after.key, |hwnd| {
-            Frame::from_hwnd(after.key, hwnd) == Some(after)
-                && unsafe { SetWindowPlacement(hwnd, &raw const placement) }.is_ok()
-        }) == Some(true)
     }
 }
 

@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use lotus_core::settings::DockSettings;
 use lotus_dock::appbar::AppBarLayout;
-use lotus_ui::geometry::DpiScale;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
     DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW,
@@ -75,72 +74,7 @@ fn monitor_key(screen: Display) -> MonitorKey {
 
 struct Lease {
     key: MonitorKey,
-    reservation: Reservation,
-}
-
-/// Physical pixels reserved by Lotus, relative to the monitor so the lease
-/// follows it when another display disconnects or changes the virtual origin.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct Reservation {
-    strip: i32,
-    margin: i32,
-}
-
-impl Reservation {
-    fn area(self, bounds: ScreenArea) -> ScreenArea {
-        ScreenArea {
-            left: bounds.left.saturating_add(self.margin),
-            top: bounds.top.saturating_add(self.margin),
-            right: bounds.right.saturating_sub(self.margin),
-            bottom: bounds
-                .bottom
-                .saturating_sub(self.strip)
-                .saturating_sub(self.margin),
-        }
-    }
-
-    // A different appbar may have taken an edge since publication. Only
-    // release edges that still match our last successful reservation.
-    fn release(self, bounds: ScreenArea, mut work: ScreenArea) -> ScreenArea {
-        let owned = self.area(bounds);
-        if work.left == owned.left {
-            work.left = bounds.left;
-        }
-        if work.top == owned.top {
-            work.top = bounds.top;
-        }
-        if work.right == owned.right {
-            work.right = bounds.right;
-        }
-        if work.bottom == owned.bottom {
-            work.bottom = bounds.bottom;
-        }
-        work
-    }
-
-    fn plan(mut self, bounds: ScreenArea, mut free: ScreenArea) -> (ScreenArea, Self) {
-        // Reclaim an identical reservation after a dock restart. Never add
-        // margins on top of another appbar or take its bottom strip.
-        if free == self.area(bounds) {
-            return (free, self);
-        }
-        let strip_top = bounds.bottom.saturating_sub(self.strip);
-        if free.bottom != bounds.bottom && free.bottom != strip_top {
-            return (free, Self::default());
-        }
-        free.bottom = strip_top;
-        let target = self.area(bounds);
-        if free.left != bounds.left
-            || free.top != bounds.top
-            || free.right != bounds.right
-            || target.width() <= 0
-            || target.height() <= 0
-        {
-            self.margin = 0;
-            return (free, self);
-        }
-        (target, self)
-    }
+    inset: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -150,28 +84,16 @@ struct Desired {
     bottom_offset: u32,
     all_monitors: bool,
     auto_hide: bool,
-    margin: u32,
 }
 
 type LayoutResult = Result<Option<AppBarLayout>, Box<dyn std::error::Error>>;
 
 impl Desired {
-    fn reservation(
-        self,
-        screen: Display,
-    ) -> Result<Reservation, Box<dyn std::error::Error>> {
-        let dpi = screen.dpi()?;
-        let strip = self.layout(screen, dpi)?.map_or(0, |layout| {
-            screen.bounds.bottom - layout.reserved_rect().top
-        });
-        let margin = dpi.physical_i32(self.margin);
-        Ok(Reservation { strip, margin })
-    }
-
-    fn layout(self, screen: Display, dpi: DpiScale) -> LayoutResult {
+    fn layout(self, screen: Display) -> LayoutResult {
         if self.auto_hide || (!screen.is_primary() && !self.all_monitors) {
             return Ok(None);
         }
+        let dpi = screen.dpi()?;
         let (width, height) = if screen.is_primary() {
             self.primary_size.ok_or("Dock size unavailable")?
         } else {
@@ -222,7 +144,6 @@ impl Publisher {
 
 pub struct WorkAreas {
     publisher: Option<Publisher>,
-    tiling: bool,
 }
 
 impl WorkAreas {
@@ -231,13 +152,10 @@ impl WorkAreas {
         if !parent.active_sign_in() {
             return None;
         }
-        // The choice takes effect at sign-in. Editing the preference alone
-        // must never shrink the Windows Snap session already in progress.
-        let mut result = Self {
-            publisher: None,
-            tiling: super::host::replaces_snap(),
-        };
-        result.sync(settings, dock);
+        let mut result = Self { publisher: None };
+        if !settings.auto_hide_dock {
+            result.sync(settings, dock);
+        }
         Some(result)
     }
 
@@ -248,14 +166,8 @@ impl WorkAreas {
             bottom_offset: settings.bottom_offset,
             all_monitors: settings.show_on_all_monitors,
             auto_hide: settings.auto_hide_dock,
-            margin: if self.tiling {
-                settings.tile_margin
-            } else {
-                0
-            },
         };
-        dock.set_tile_margin(desired.margin);
-        if self.publisher.is_none() && (!desired.auto_hide || desired.margin != 0) {
+        if self.publisher.is_none() && !desired.auto_hide {
             match Publisher::start() {
                 Ok(worker) => self.publisher = Some(worker),
                 Err(error) => crate::diagnostics::record_error("desktop.work_area", &error),
@@ -278,13 +190,10 @@ impl WorkAreas {
         match all_displays() {
             Ok(displays) => {
                 for screen in displays {
-                    let Ok(dpi) = screen.dpi() else {
+                    let Ok(Some(layout)) = desired.layout(screen) else {
                         continue;
                     };
-                    let Ok(Some(layout)) = desired.layout(screen, dpi) else {
-                        continue;
-                    };
-                    if dock.work_area(screen, dpi).bottom != layout.reserved_rect().top {
+                    if screen.work_area.bottom != layout.reserved_rect().top {
                         continue;
                     }
                     if screen.is_primary() {
@@ -337,27 +246,34 @@ fn reconcile(leases: &mut Vec<Lease>, desired: Option<Desired>, pending: &Pendin
         if pending.lock().unwrap().is_some() {
             return;
         }
-        let requested =
-            match desired.map_or(Ok(Reservation::default()), |d| d.reservation(screen)) {
-                Ok(reservation) => reservation,
-                Err(error) => {
-                    crate::diagnostics::record_error("desktop.work_area", error.as_ref());
-                    continue;
-                }
-            };
+        let layout = match desired.map_or(Ok(None), |d| d.layout(screen)) {
+            Ok(layout) => layout,
+            Err(error) => {
+                crate::diagnostics::record_error("desktop.work_area", error.as_ref());
+                continue;
+            }
+        };
         let key = monitor_key(screen);
         // A previous monitor's broadcast may have taken seconds. Recheck
         // geometry and ownership before using this snapshot.
         if !screen.has_work_area(screen.work_area) {
             continue;
         }
+        let inset = screen.bounds.bottom.saturating_sub(screen.work_area.bottom);
+        leases.retain(|l| l.key != key || l.inset == inset);
         let existing = leases.iter().position(|l| l.key == key);
-        let free = existing.map_or(screen.work_area, |i| {
-            leases[i]
-                .reservation
-                .release(screen.bounds, screen.work_area)
-        });
-        let (target, reservation) = requested.plan(screen.bounds, free);
+        let bottom = layout.map_or(screen.bounds.bottom, |l| l.reserved_rect().top);
+        // An identical strip can survive a crashed child. Leave any other
+        // foreign bottom reservation alone, including at shutdown.
+        if existing.is_none()
+            && (layout.is_none() || (inset != 0 && screen.work_area.bottom != bottom))
+        {
+            continue;
+        }
+        let target = ScreenArea {
+            bottom,
+            ..screen.work_area
+        };
         if pending.lock().unwrap().is_some() {
             return;
         }
@@ -374,8 +290,11 @@ fn reconcile(leases: &mut Vec<Lease>, desired: Option<Desired>, pending: &Pendin
         if let Some(index) = existing {
             leases.swap_remove(index);
         }
-        if reservation != Reservation::default() {
-            leases.push(Lease { key, reservation });
+        if layout.is_some() {
+            leases.push(Lease {
+                key,
+                inset: screen.bounds.bottom - bottom,
+            });
         }
     }
 }
@@ -435,57 +354,4 @@ fn set_area(area: ScreenArea) -> windows::core::Result<()> {
         ),
     );
     result
-}
-
-#[test]
-fn maximize_margin_follows_the_dock_and_releases_only_owned_edges() {
-    let rect = |left, top, right, bottom| ScreenArea {
-        left,
-        top,
-        right,
-        bottom,
-    };
-    for (bounds, strip, dpi, expected) in [
-        (rect(0, 0, 1024, 768), 64, 96, rect(12, 12, 1012, 692)),
-        (
-            rect(-1080, -360, 0, 1560),
-            80,
-            120,
-            rect(-1065, -345, -15, 1465),
-        ),
-        (
-            rect(1920, 0, 4480, 1440),
-            0,
-            144,
-            rect(1938, 18, 4462, 1422),
-        ),
-    ] {
-        let margin = DpiScale::from_system(dpi).physical_i32(12);
-        let request = Reservation { strip, margin };
-        let (work, lease) = request.plan(bounds, bounds);
-        assert_eq!(work, expected);
-        assert_eq!(request.plan(bounds, work), (work, lease));
-        assert_eq!(lease.release(bounds, work), bounds);
-        let foreign = ScreenArea {
-            bottom: work.bottom - 40,
-            ..work
-        };
-        let free = lease.release(bounds, foreign);
-        assert_eq!(
-            free,
-            ScreenArea {
-                bottom: foreign.bottom,
-                ..bounds
-            }
-        );
-        assert_eq!(request.plan(bounds, free), (free, Reservation::default()));
-        let no_margin = Reservation { strip, margin: 0 };
-        assert_eq!(
-            no_margin.plan(bounds, bounds).0,
-            ScreenArea {
-                bottom: bounds.bottom - strip,
-                ..bounds
-            }
-        );
-    }
 }

@@ -5,7 +5,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
-use super::board::{Boards, Frame, Monitor, Plan, Target};
+use super::board::{Boards, Frame, Monitor, Plan, Spacing, Target};
 use super::preview::{self, Palette, Picker, ZONES};
 use super::{Tiling, WindowTracker, drag, hover, with_live_tracked_window};
 use crate::window::interaction::{
@@ -34,7 +34,7 @@ impl LayoutPicker {
         source: Frame,
         palette: Palette,
         boards: &Boards,
-        gaps: (u32, u32),
+        gaps: Spacing,
         anchor: Option<hover::Anchor>,
     ) -> Option<Self> {
         let display = source.display;
@@ -73,7 +73,7 @@ impl LayoutPicker {
         &mut self,
         index: Option<usize>,
         boards: &Boards,
-        gaps: (u32, u32),
+        gaps: Spacing,
     ) -> Option<()> {
         if self.panel.selected == index {
             return Some(());
@@ -108,7 +108,7 @@ impl LayoutPicker {
         &mut self,
         message: &NativeMessage,
         boards: &Boards,
-        gaps: (u32, u32),
+        gaps: Spacing,
     ) -> Option<PickerEvent> {
         let hwnd = self.panel.overlay.hwnd;
         if unsafe { GetForegroundWindow() } != hwnd

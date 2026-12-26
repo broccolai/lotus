@@ -10,7 +10,7 @@ mod preview;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use board::{Boards, Frame, Monitor, Plan, Target};
+use board::{Boards, Frame, Monitor, Plan, Spacing, Target};
 use drag::{Drag, DropAction, Listener};
 use lotus_core::settings::DockSettings;
 use lotus_core::tiling::Zone;
@@ -19,8 +19,8 @@ use picker::{LayoutPicker, PickerEvent};
 use preview::Palette;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, KillTimer, PostThreadMessageW, SHOW_WINDOW_CMD, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SetTimer, ShowWindowAsync, WM_TIMER,
+    GetForegroundWindow, KillTimer, PostThreadMessageW, SHOW_WINDOW_CMD, SW_MINIMIZE,
+    SW_RESTORE, SetTimer, ShowWindowAsync, WM_TIMER,
 };
 
 use super::window_tracker::{WindowTracker, with_live_tracked_window};
@@ -76,7 +76,7 @@ pub struct Tiling {
     offer: Option<assist::Offer>,
     pending: Option<Pending>,
     timer: Option<usize>,
-    gaps: (u32, u32),
+    gaps: Spacing,
     revision: u64,
     topology: u64,
 }
@@ -112,7 +112,7 @@ impl Tiling {
             offer: None,
             pending: None,
             timer: None,
-            gaps: (0, 0),
+            gaps: Spacing::default(),
             revision: 0,
             topology: 0,
         })
@@ -140,7 +140,7 @@ impl Tiling {
     ) {
         let settings = context.settings;
         READY.store(true, Ordering::Release);
-        let gaps = (settings.tile_gap, settings.tile_margin);
+        let gaps = Spacing::new(settings);
         let refresh = self.gaps != gaps || self.topology != topology;
         if refresh {
             self.topology = topology;
@@ -272,11 +272,7 @@ impl Tiling {
             };
             match action {
                 DropAction::Tile(plan) => self.place(now, plan, before, false),
-                DropAction::Maximize(_) => {
-                    if drag.maximize(now) {
-                        self.boards.detach(now.key);
-                    }
-                }
+                DropAction::Fill(monitor) => self.boards.fill(now, before, monitor),
             }
         }
     }
@@ -302,7 +298,11 @@ impl Tiling {
             0x27 | 0x127 => self.snap(frame, Zone::Right),
             0x126 => self.snap(frame, Zone::Top),
             0x128 => self.snap(frame, Zone::Bottom),
-            0x26 => self.show(frame, SW_MAXIMIZE),
+            0x26 if !frame.zoomed => {
+                if let Some(monitor) = Monitor::new(frame.display, self.gaps) {
+                    self.boards.fill(frame, frame, monitor);
+                }
+            }
             0x28 if frame.zoomed => self.show(frame, SW_RESTORE),
             0x28 if !self.boards.float(frame) => self.show(frame, SW_MINIMIZE),
             0x5a => {

@@ -1,5 +1,6 @@
 //! A tiling session owns visible frames, never HWNDs alone.
 use lotus_core::fullscreen::{FullscreenCoverage, ScreenRect as Rect};
+use lotus_core::settings::DockSettings;
 use lotus_core::tiling::{Layout, Space, Zone};
 use lotus_core::window::TrackedWindowKey as Key;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -109,43 +110,67 @@ impl Frame {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Spacing {
+    gap: u32,
+    margin: u32,
+    dock_height: u32,
+    offset: u32,
+    all_monitors: bool,
+}
+
+impl Spacing {
+    pub fn new(settings: &DockSettings) -> Self {
+        Self {
+            gap: settings.tile_gap,
+            margin: settings.tile_margin,
+            dock_height: if settings.auto_hide_dock {
+                0
+            } else {
+                settings.dock_height()
+            },
+            offset: settings.bottom_offset,
+            all_monitors: settings.show_on_all_monitors,
+        }
+    }
+
+    fn space(self, display: Display, scale: lotus_ui::geometry::DpiScale) -> Option<Space> {
+        let mut work = display.work_area;
+        // A fixed dock is centered in its strip. Count the existing top
+        // gutter toward the margin only when this is our reserved strip.
+        if self.dock_height > 0 && (display.is_primary() || self.all_monitors) {
+            let layout = lotus_dock::appbar::AppBarLayout::new(
+                display.bounds.into(),
+                1,
+                scale.physical(self.dock_height),
+                self.offset,
+                scale.dpi(),
+            )
+            .ok()?;
+            if layout.reserved_rect().top == work.bottom {
+                let gutter = layout.content_rect().top - work.bottom;
+                work.bottom += gutter.min(scale.physical_i32(self.margin));
+            }
+        }
+        Space::new(work.into(), scale.dpi(), self.gap, self.margin)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Monitor {
     pub display: Display,
     pub dpi: u32,
     pub space: Space,
-    workspace: ScreenArea,
 }
 
 impl Monitor {
-    pub fn new(display: Display, gaps: (u32, u32)) -> Option<Self> {
+    pub fn new(display: Display, gaps: Spacing) -> Option<Self> {
         let scale = display.dpi().ok()?;
-        let dpi = scale.dpi();
-        let workspace = display.without_margin(scale.physical_i32(gaps.1));
         Some(Self {
             display,
-            dpi,
-            workspace,
-            space: Space::new(workspace.into(), dpi, gaps.0, gaps.1)?,
+            dpi: scale.dpi(),
+            space: gaps.space(display, scale)?,
         })
-    }
-
-    fn refreshed(self, gaps: (u32, u32)) -> Option<Self> {
-        // A margin edit and its asynchronous work-area broadcast can arrive
-        // in either order. Retain the board only on the same usable desktop.
-        let bounds = self.display.bounds;
-        let now = nearest_display_to_point(bounds.left, bounds.top).ok()?;
-        if now == self.display && now.dpi().ok()?.dpi() == self.dpi {
-            return Some(Self {
-                space: Space::new(self.workspace.into(), self.dpi, gaps.0, gaps.1)?,
-                ..self
-            });
-        }
-        let mut previous = self.display;
-        previous.work_area = now.work_area;
-        let next = Self::new(now, gaps)?;
-        (now == previous && next.workspace == self.workspace && next.dpi == self.dpi)
-            .then_some(next)
     }
 
     fn current(self) -> bool {
@@ -170,7 +195,16 @@ pub(super) enum Target {
 }
 
 #[derive(Default)]
-pub(super) struct Boards(Vec<Board>);
+pub(super) struct Boards {
+    tiles: Vec<Board>,
+    fills: Vec<Fill>,
+}
+
+struct Fill {
+    key: Key,
+    monitor: Monitor,
+    original: Rect,
+}
 
 struct Board {
     monitor: Monitor,
@@ -235,11 +269,61 @@ impl Board {
     }
 }
 
+fn floating_area(frame: Frame, before: Frame, monitor: Monitor) -> Rect {
+    // The release rectangle may be almost completely offscreen.
+    let work = monitor.display.work_area;
+    if before.display == monitor.display && !before.zoomed {
+        before.visible
+    } else {
+        let size = ScreenArea::from(frame.visible);
+        let w = size.width().min(work.width());
+        let h = size.height().min(work.height());
+        let (left, top) = work.centered_origin(w, h);
+        Rect {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        }
+    }
+}
+
 impl Boards {
+    fn original_fill(&self, frame: Frame) -> Option<Rect> {
+        self.fills
+            .iter()
+            .find(|f| {
+                f.key == frame.key
+                    && f.monitor.display == frame.display
+                    && f.monitor.space.area() == frame.visible
+            })
+            .map(|f| f.original)
+    }
+
+    // A fill floats over existing tiles, preserving the split tree underneath.
+    pub fn fill(&mut self, frame: Frame, before: Frame, monitor: Monitor) {
+        if !monitor.current()
+            || !frame.foreground()
+            || !frame.position(monitor.space.area())
+        {
+            return;
+        }
+        let original = self
+            .original_fill(before)
+            .filter(|_| before.display == monitor.display)
+            .unwrap_or_else(|| floating_area(frame, before, monitor));
+        self.detach(frame.key);
+        self.fills.push(Fill {
+            key: frame.key,
+            monitor,
+            original,
+        });
+    }
+
     pub fn plan(&self, frame: Frame, monitor: Monitor, target: Target) -> Option<Plan> {
         let empty = Layout::default();
         let layout = self
-            .0
+            .tiles
             .iter()
             .find(|b| b.monitor == monitor)
             .map_or(&empty, |b| &b.layout);
@@ -255,11 +339,11 @@ impl Boards {
     }
 
     pub fn owns(&self, key: Key) -> bool {
-        self.0.iter().any(|b| b.owns(key))
+        self.tiles.iter().any(|b| b.owns(key))
     }
 
     pub fn vacancy(&self, frame: Frame) -> Option<(Monitor, Rect)> {
-        let board = self.0.iter().find(|b| {
+        let board = self.tiles.iter().find(|b| {
             b.monitor.display == frame.display
                 && b.frames().contains(&(frame.key, frame.visible))
         })?;
@@ -269,53 +353,43 @@ impl Boards {
 
     pub fn place(&mut self, frame: Frame, plan: Plan, before: Frame) -> Option<Rect> {
         let monitor = plan.monitor;
-        self.0
+        let restore = self
+            .original_fill(before)
+            .filter(|_| before.display == monitor.display);
+        self.tiles
             .retain_mut(|board| board.monitor == monitor || board.remove(frame.key));
         let idx = self
-            .0
+            .tiles
             .iter()
             .position(|b| b.monitor == monitor)
             .unwrap_or_else(|| {
-                self.0.push(Board {
+                self.tiles.push(Board {
                     monitor,
                     layout: Layout::default(),
                     floating: Vec::new(),
                 });
-                self.0.len() - 1
+                self.tiles.len() - 1
             });
-        let board = &mut self.0[idx];
+        let board = &mut self.tiles[idx];
         if !board.publish(monitor, plan.layout, Some(frame)) {
-            self.0.swap_remove(idx);
+            self.tiles.swap_remove(idx);
             return None;
         } else if !board.owns(frame.key) {
-            // The release rectangle may be almost completely offscreen.
-            let work = monitor.display.work_area;
-            let original = if before.display == monitor.display && !before.zoomed {
-                before.visible
-            } else {
-                let size = ScreenArea::from(frame.visible);
-                let w = size.width().min(work.width());
-                let h = size.height().min(work.height());
-                let (left, top) = work.centered_origin(w, h);
-                Rect {
-                    left,
-                    top,
-                    right: left + w,
-                    bottom: top + h,
-                }
-            };
+            let original = restore.unwrap_or_else(|| floating_area(frame, before, monitor));
             board.floating.push((frame.key, original));
         }
+        self.fills.retain(|f| f.key != frame.key);
         board.layout.vacancy(monitor.space, frame.key)
     }
 
     pub fn detach(&mut self, key: Key) {
-        self.0.retain_mut(|b| b.remove(key));
+        self.fills.retain(|f| f.key != key);
+        self.tiles.retain_mut(|b| b.remove(key));
     }
 
     pub fn float(&mut self, frame: Frame) -> bool {
         let original = self
-            .0
+            .tiles
             .iter()
             .find(|b| {
                 b.monitor.display == frame.display
@@ -323,7 +397,10 @@ impl Boards {
             })
             .and_then(|b| b.floating.iter().find(|(k, _)| *k == frame.key))
             .copied();
-        if let Some((_, target)) = original {
+        if let Some(target) = self
+            .original_fill(frame)
+            .or_else(|| original.map(|(_, area)| area))
+        {
             if frame.position(target) {
                 self.detach(frame.key);
             }
@@ -336,7 +413,8 @@ impl Boards {
         if before == after {
             return;
         }
-        self.0.retain_mut(|b| {
+        self.fills.retain(|f| f.key != before.key);
+        self.tiles.retain_mut(|b| {
             if !b.owns(before.key) {
                 return true;
             }
@@ -354,11 +432,14 @@ impl Boards {
 
     pub fn reconcile(
         &mut self,
-        gaps: (u32, u32),
+        gaps: Spacing,
         windows: &[lotus_core::window::WindowInfo],
         refresh: bool,
     ) {
-        self.0.retain_mut(|board| {
+        self.fills.retain(|f| {
+            windows.iter().any(|w| w.key() == f.key) && (!refresh || f.monitor.current())
+        });
+        self.tiles.retain_mut(|board| {
             // Most tracker revisions are title changes. Do not probe the desktop
             // while the same windows are still present on an unchanged topology.
             if !refresh
@@ -369,9 +450,9 @@ impl Boards {
             {
                 return true;
             }
-            let Some(monitor) = board.monitor.refreshed(gaps) else {
+            if !board.monitor.current() {
                 return false;
-            };
+            }
             let mut next = board.layout.clone();
             for &(key, _) in &board.floating {
                 // Hidden, minimized or on another virtual desktop is not closed.
@@ -384,6 +465,9 @@ impl Boards {
                     next.remove(key);
                 }
             }
+            let Some(monitor) = Monitor::new(board.monitor.display, gaps) else {
+                return false;
+            };
             if next == board.layout && board.monitor == monitor {
                 return true;
             }

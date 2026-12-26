@@ -14,6 +14,10 @@ pub struct Space {
 }
 
 impl Space {
+    pub const fn area(self) -> Rect {
+        self.area
+    }
+
     pub fn new(mut area: Rect, dpi: u32, gap: u32, margin: u32) -> Option<Self> {
         if !(48..=960).contains(&dpi) || gap > 32 || margin > 32 {
             return None;

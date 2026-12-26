@@ -140,14 +140,12 @@ impl Overlay {
         }
         paint(self.hwnd, area, |image| {
             let r = dpi.physical(palette.radius);
-            let s = dpi.physical(2);
             let w = image.width();
             let h = image.height();
-            round(image, [0, 0, w, h], r, palette.accent, 194);
             round(
                 image,
-                [s, s, w - 2 * s, h - 2 * s],
-                r.saturating_sub(s),
+                [0, 0, w, h],
+                r,
                 palette.accent,
                 if palette.acrylic.is_some() {
                     32

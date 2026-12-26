@@ -103,7 +103,7 @@ impl StatusWindow {
             let dpi = DpiScale::from_system(self.dpi());
             let (area, gap) = replica_placement(
                 display.bounds,
-                dock.work_area(display, dpi),
+                display.work_area,
                 dock.secondary_reservation(display.bounds),
                 height,
                 dpi.physical_i32(settings.bottom_offset),
