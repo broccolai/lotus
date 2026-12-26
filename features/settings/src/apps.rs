@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use iced::Element;
-use iced::widget::image;
+use iced::widget::{column, image};
 use lotus_framework_ui::controls::{self, ActionHeight, Button};
 use lotus_framework_ui::fields::{self, EntryKind};
 use lotus_framework_ui::layout::{ArtworkActionRow, ArtworkRowSize, RowAction};
@@ -139,45 +139,51 @@ impl State {
         let search = fields::Input::new(EntryKind::Search, "Search apps", &self.query)
             .on_edit(Event::Query)
             .view();
-        let search = if self.results.focused {
-            layout::toolbar(
-                search,
-                controls::link("All apps", (!working).then_some(Event::AllApps)),
-            )
-        } else {
-            search
-        };
-        let mut content = vec![
-            lotus_framework_ui::workspace::heading("App icons", None, None),
-            search,
-        ];
         let matches_query = self.listed_query.as_deref() == Some(&self.query);
-        if !matches_query || (working && self.results.rows.is_empty()) {
-            content.push(status::Notice::new(Kind::Waiting, "Looking for apps…").view());
+        let utility = if self.results.focused {
+            Some(controls::link(
+                "All apps",
+                (!working).then_some(Event::AllApps),
+            ))
+        } else if matches_query
+            && !self.results.rows.is_empty()
+            && (self.results.page > 0 || self.results.has_next)
+        {
+            Some(self.pagination(working))
+        } else {
+            None
+        };
+        let heading = lotus_framework_ui::workspace::heading("App icons", None, utility);
+        let mut header = column![heading, search].spacing(8);
+        if let Some(issue) = self.results.issue {
+            header = header
+                .push(status::Notice::new(Kind::Attention, issue_message(issue)).view());
+        }
+
+        let results = if !matches_query || (working && self.results.rows.is_empty()) {
+            status::Notice::new(Kind::Waiting, "Looking for apps…").view()
         } else if self.results.rows.is_empty() {
             let message = if self.query.trim().is_empty() {
                 "No apps are available yet."
             } else {
                 "No matching apps."
             };
-            content.push(layout::empty_state(message, None));
+            layout::empty_state(message, None)
         } else {
-            content.push(settings::preference_group(self.results.rows.iter().map(
-                |entry| {
-                    interaction::scope(
-                        entry.key,
-                        app_row(entry, self.thumbnails.get(&entry.key).cloned(), working),
-                    )
-                },
-            )));
-            if self.results.page > 0 || self.results.has_next {
-                content.push(self.pagination(working));
-            }
-        }
-        if let Some(issue) = self.results.issue {
-            content.push(status::Notice::new(Kind::Attention, issue_message(issue)).view());
-        }
-        settings::preferences(content)
+            settings::preference_group(self.results.rows.iter().map(|entry| {
+                interaction::scope(
+                    entry.key,
+                    app_row(entry, self.thumbnails.get(&entry.key).cloned(), working),
+                )
+            }))
+        };
+        // Only the list scrolls. Keep the search field alive through query replies.
+        column![
+            super::workspace::fixed_strip(header),
+            interaction::scope(self.results.page, settings::preferences([results])),
+        ]
+        .spacing(8)
+        .into()
     }
 
     fn pagination(&self, working: bool) -> Element<'_, Event> {
@@ -202,7 +208,7 @@ fn app_row(
     working: bool,
 ) -> Element<'_, Event> {
     layout::artwork_action_row(
-        ArtworkRowSize::Compact,
+        ArtworkRowSize::Standard,
         ArtworkActionRow {
             title: &entry.name,
             detail: None,

@@ -3,7 +3,7 @@ use iced::widget::{Space, button, column, container, mouse_area, row, text};
 use iced::{Center, Element, Fill, Font, Theme, font};
 use lotus_framework_ui::controls::IconButton;
 use lotus_framework_ui::icons::Icon;
-use lotus_framework_ui::{layout, surfaces, theme};
+use lotus_framework_ui::{layout, popup, surfaces, theme};
 use lotus_settings_protocol::DesktopMode;
 
 use super::{ACTIVE_SETTINGS_PAGE, Message, Page, Settings};
@@ -27,7 +27,7 @@ pub(super) fn sidebar(app: &Settings) -> lotus_framework_ui::desktop::Window<'_,
 pub(super) fn page(body: Element<'_, Message>) -> Element<'_, Message> {
     let drag = mouse_area(Space::new().height(16).width(Fill)).on_press(Message::Drag);
     container(column![drag, body])
-        .padding(iced::Padding::new(0.0).horizontal(24).bottom(14))
+        .padding(iced::Padding::new(0.0).horizontal(24).bottom(16))
         .width(Fill)
         .height(Fill)
         .into()
@@ -60,24 +60,20 @@ fn navigation(app: &Settings, height: f32) -> Element<'static, Message> {
         Space::new().height(if compact {
             0
         } else {
-            22
+            20
         }),
         entry(Page::General),
         entry(Page::Appearance),
         entry(Page::Apps),
-        container(layout::separator()).padding([6, 16]),
+        container(layout::separator()).padding([8, 16]),
         entry(Page::Taskbar),
         entry(Page::Status),
         entry(Page::Search),
         mouse_area(Space::new().height(Fill).width(Fill)).on_press(Message::Drag),
         entry(Page::About),
     ]
-    .spacing(if compact {
-        3
-    } else {
-        6
-    })
-    .padding(14)
+    .spacing(4)
+    .padding(16)
     .height(Fill)
     .into()
 }
@@ -164,15 +160,30 @@ fn destination(
                 ..Default::default()
             }
         });
-    if selected && enabled {
-        lotus_framework_ui::popup::trigger_control(
-            ACTIVE_SETTINGS_PAGE,
-            item,
-            Message::Page(page),
-        )
-    } else {
-        item.into()
+    if !enabled {
+        return item.into();
     }
+    // Every destination is a keyboard target. The discard dialog returns
+    // focus to the current one, including About while viewing recovery.
+    let id = if selected {
+        ACTIVE_SETTINGS_PAGE
+    } else {
+        page.title()
+    };
+    popup::trigger_control(id, item, Message::Page(page))
+}
+
+/// Match the centered content and side insets of `settings::preferences`
+/// for controls that stay outside the scrolling viewport.
+pub(super) fn fixed_strip<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(
+        container(content)
+            .width(Fill)
+            .max_width(864)
+            .padding([0, 8]),
+    )
+    .center_x(Fill)
+    .into()
 }
 
 pub(super) fn section<'a, M: 'a>(
@@ -263,6 +274,7 @@ pub(super) fn identity(
     .padding([8, 12])
     .style(button::text)
     .on_press(Message::Page(Page::Support));
+    let tools = popup::trigger_control("lotus-tools", tools, Message::Page(Page::Support));
     // The update slot stays the same height through checking, download and handoff.
     let gap = |weight| Space::new().height(iced::FillPortion(weight));
     column![

@@ -21,13 +21,13 @@ pub enum Edit {
 pub fn view(general: GeneralOptions, mascot: MascotSelection) -> Element<'static, Edit> {
     let custom = matches!(mascot, MascotSelection::Custom(_));
     let label = if custom {
-        "Change image"
+        "Change…"
     } else {
-        "Choose image"
+        "Choose…"
     };
     let choose_image = Button::new(label, Edit::ChooseImage).view();
     let restore = custom.then(|| Button::new("Restore default", Edit::RestoreImage).view());
-    let images = layout::actions([choose_image].into_iter().chain(restore));
+    let images = layout::actions(restore.into_iter().chain([choose_image]));
 
     settings::preferences([
         section(

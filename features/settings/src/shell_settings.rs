@@ -82,7 +82,7 @@ pub fn taskbar(value: TaskbarOptions) -> Element<'static, TaskbarEdit> {
         section(
             "Layout",
             [
-                position("Dock position", value.dock_zone, Edit::Position),
+                position(value.dock_zone, Edit::Position),
                 switch(
                     Icon::Sidebar,
                     "Show desktop button",
@@ -201,11 +201,7 @@ pub fn status(value: StatusOptions) -> Element<'static, StatusEdit> {
                     value.show_system_status,
                     Edit::ShowStatus,
                 ),
-                position(
-                    "Status position",
-                    value.system_status_zone,
-                    Edit::StatusPosition,
-                ),
+                position(value.system_status_zone, Edit::StatusPosition),
                 switch(Icon::Bell, "Volume", value.show_volume_status, Edit::Volume),
                 switch(Icon::Dimming, "HDR", value.show_hdr_status, Edit::Hdr),
                 switch(
@@ -250,11 +246,11 @@ pub fn status(value: StatusOptions) -> Element<'static, StatusEdit> {
             [
                 switch(
                     Icon::Overlay,
-                    "Media controls",
+                    "Show media controls",
                     value.show_media_controls,
                     Edit::ShowMedia,
                 ),
-                position("Media position", value.media_zone, Edit::MediaPosition),
+                position(value.media_zone, Edit::MediaPosition),
                 switch(
                     Icon::Info,
                     "Track details",
@@ -318,13 +314,13 @@ pub fn search(
 }
 
 fn position<M: Clone + 'static>(
-    label: &str,
     value: DockZone,
     on_select: fn(DockZone) -> M,
 ) -> Element<'static, M> {
-    settings::preference_line(
+    flexible_row(
         Icon::Location,
-        label,
+        "Position",
+        104,
         settings::segmented_choice(
             [
                 (DockZone::Left, "Left"),
@@ -371,13 +367,23 @@ fn integer<M: Clone + 'static>(
             on_change(step)
         }),
     );
-    // Give the slider the remaining width when the sidebar leaves little room.
     let readout = settings::range_readout(slider, format!("{value}{unit}"));
+    flexible_row(icon, label, 160, readout)
+}
+
+// Keep labels readable at minimum window width. The trailing control can
+// shrink below its preferred width without moving its right edge.
+fn flexible_row<M: 'static>(
+    icon: Icon,
+    label: &str,
+    label_width: u32,
+    control: Element<'static, M>,
+) -> Element<'static, M> {
     layout::control_row(
         iced::widget::row![
             iced::widget::container(layout::icon_label(icon, theme::body(label)))
-                .width(158),
-            iced::widget::container(readout)
+                .width(label_width),
+            iced::widget::container(control)
                 .width(iced::Fill)
                 .align_x(iced::Right),
         ]

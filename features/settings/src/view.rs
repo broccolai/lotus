@@ -2,26 +2,15 @@ use iced::widget::container;
 use iced::{Element, Fill, Right};
 use lotus_framework_ui::controls::{ActionHeight, ActionWidth, Button};
 use lotus_framework_ui::status::{self, Kind};
-use lotus_framework_ui::{desktop, layout, settings};
+use lotus_framework_ui::{desktop, interaction, layout, settings};
 
 use super::{
-    ACTIVE_SETTINGS_PAGE, Edit, Message, Page, Pending, Settings, general, shell_settings,
-    support,
+    ACTIVE_SETTINGS_PAGE, Edit, Message, Page, Pending, Session, Settings, general,
+    shell_settings, support,
 };
 
 impl Settings {
-    fn preferences(&self) -> Element<'_, Message> {
-        let Some(session) = &self.session else {
-            let (kind, text) = self
-                .notice
-                .map_or((Kind::Waiting, "Connecting to Lotus…"), |notice| {
-                    (Kind::Attention, notice)
-                });
-            return settings::titled_page(
-                self.page.title(),
-                status::Notice::new(kind, text).view(),
-            );
-        };
+    fn preferences<'a>(&'a self, session: &'a Session) -> Element<'a, Message> {
         let body = match session.pending {
             Some(Pending::Save) => {
                 status::Notice::new(Kind::Waiting, "Saving settings…").view()
@@ -29,9 +18,7 @@ impl Settings {
             Some(Pending::PickMascot) => {
                 status::Notice::new(Kind::Waiting, "Choosing dock image…").view()
             }
-            Some(Pending::Update) => {
-                status::Notice::new(Kind::Waiting, "Updating...").view()
-            }
+            Some(Pending::Update) => status::Notice::new(Kind::Waiting, "Updating…").view(),
             Some(Pending::Apps) if self.page == Page::Apps => {
                 session.apps.view(true).map(Message::Apps)
             }
@@ -83,18 +70,17 @@ impl Settings {
         let footer =
             iced::widget::column([Element::from(footer)].into_iter().chain(feedback))
                 .spacing(8);
-        iced::widget::column![body, footer].spacing(8).into()
+        iced::widget::column![body, super::workspace::fixed_strip(footer)]
+            .spacing(12)
+            .into()
     }
 
     pub(super) fn view(&self) -> Element<'_, Message> {
-        if self.session.is_none() {
+        let Some(session) = &self.session else {
             return container(super::workspace::mark(72.0)).center(Fill).into();
-        }
+        };
         if let Some(setup) = &self.setup {
-            let pending = self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.pending.is_some());
+            let pending = session.pending.is_some();
             return desktop::Window::standalone().view(
                 iced::widget::column![
                     super::install::title_bar(
@@ -108,8 +94,8 @@ impl Settings {
                 |_| Message::Sent,
             );
         }
-        let body = match (self.page, &self.session) {
-            (Page::About, Some(session)) => super::workspace::identity(
+        let body = match self.page {
+            Page::About => super::workspace::identity(
                 &self.version,
                 self.desktop_mode,
                 match session.pending {
@@ -126,7 +112,7 @@ impl Settings {
                     }),
                 },
             ),
-            (Page::Support, Some(session)) => {
+            Page::Support => {
                 let pending = match session.pending {
                     Some(Pending::Support(action)) => Some(action),
                     _ => None,
@@ -141,13 +127,15 @@ impl Settings {
                     let back = Button::new("About", Message::Page(Page::About))
                         .icon(lotus_framework_ui::icons::Icon::Return)
                         .view();
-                    iced::widget::column![container(back).padding([0, 8]), tools]
+                    iced::widget::column![super::workspace::fixed_strip(back), tools]
                         .spacing(12)
                         .into()
                 }
             }
-            _ => self.preferences(),
+            _ => self.preferences(session),
         };
+        // A new page must not inherit a previous scroll offset or focused row.
+        let body = interaction::scope(self.page, body);
         let panel = if self.confirm_close.is_some() {
             Some(settings::discard_changes(
                 ACTIVE_SETTINGS_PAGE,
@@ -157,9 +145,7 @@ impl Settings {
         } else if self.support.confirming() {
             self.support.panel(Message::Support)
         } else {
-            self.session
-                .as_ref()
-                .and_then(|session| session.draft.panel(Message::Edit))
+            session.draft.panel(Message::Edit)
         };
         super::workspace::sidebar(self).view(super::workspace::page(body), panel, |_| {
             if self.confirm_close.is_some() {

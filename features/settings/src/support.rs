@@ -6,7 +6,7 @@ use lotus_framework_ui::settings;
 use lotus_framework_ui::status::{self, Kind};
 use lotus_settings_protocol::{DesktopMode, SupportAction, SupportOutcome};
 
-use super::workspace::section;
+use super::workspace::{fixed_strip, section};
 
 const RESET: &str = "lotus-support-reset";
 
@@ -62,7 +62,7 @@ impl State {
 
             Event::Run(RestartLotus) if unsaved => {
                 self.feedback =
-                    Some((Kind::Attention, "Apply or discard your changes first."));
+                    Some((Kind::Attention, "Apply or revert your changes first."));
                 return None;
             }
             Event::Run(Reset) => {
@@ -129,7 +129,7 @@ impl State {
         interactive: bool,
     ) -> Element<'_, Event> {
         let enabled = interactive && pending.is_none();
-        let mut sections = if self.restart_required {
+        let sections = if self.restart_required {
             vec![section(
                 "Recovery",
                 [action_row(
@@ -189,10 +189,13 @@ impl State {
         let feedback = self
             .feedback
             .or_else(|| pending.map(|action| (Kind::Waiting, pending_message(action))));
-        if let Some((kind, text)) = feedback {
-            sections.push(status::Notice::new(kind, text).view());
-        }
-        settings::preferences(sections)
+        let tools = settings::preferences(sections);
+        let feedback = feedback
+            .map(|(kind, text)| fixed_strip(status::Notice::new(kind, text).view()));
+        iced::widget::column![tools]
+            .extend(feedback)
+            .spacing(12)
+            .into()
     }
 
     pub(super) fn panel<M: Clone + 'static>(
@@ -246,7 +249,7 @@ const fn pending_message(action: SupportAction) -> &'static str {
         SupportAction::ExportSettings | SupportAction::ExportDiagnostics => {
             "Preparing export…"
         }
-        SupportAction::RepairWelcome => "Waiting for Windows approval...",
+        SupportAction::RepairWelcome => "Waiting for Windows approval…",
         SupportAction::Reset => "Backing up and resetting Lotus…",
         SupportAction::RestartLotus | SupportAction::FinishReset => "Restarting Lotus…",
     }
