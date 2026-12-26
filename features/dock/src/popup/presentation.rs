@@ -11,7 +11,7 @@ impl<Asset: Clone> DockPopup<Asset> {
         asset_for: impl Fn(PopupSymbol) -> Asset,
     ) -> Presentation<Asset> {
         let theme = self.theme();
-        let size = self.desired_size();
+        let size = self.viewport.unwrap_or_else(|| self.desired_size());
         let mut presentation = Presentation::new(theme.canvas.with_alpha(0.0));
         // Fill to the pixel edges. Keep a small rounded silhouette even when
         // DWM doesn't apply the popup window's ROUNDSMALL preference.
@@ -47,10 +47,10 @@ impl<Asset: Clone> DockPopup<Asset> {
         }
         let icon_size = self.scale.physical(super::ICON_DIP);
         let fallback_size = self.scale.physical(42);
-        for entry in &self.entries() {
+        for (_, entry) in self.visible_entries() {
             self.present_entry(
                 &mut presentation,
-                entry,
+                &entry,
                 icon_size,
                 fallback_size,
                 &asset_for,

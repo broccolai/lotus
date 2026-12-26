@@ -24,9 +24,7 @@ pub(super) struct PopupHit {
 
 impl<Asset: Clone> DockPopup<Asset> {
     fn menu_width(&self) -> u32 {
-        if matches!(&self.kind, PopupKind::App { entries, .. }
-            if entries.first().is_some_and(|e| matches!(e.action, super::AppMenuAction::Recent { .. })))
-        {
+        if self.has_recent_rows() {
             COMPACT_WIDTH_DIP
         } else {
             APP_WIDTH_DIP
@@ -48,6 +46,47 @@ impl<Asset: Clone> DockPopup<Asset> {
                 area,
             } => self.picker_page(*style, entries.len(), *area).size,
         }
+    }
+
+    pub fn has_recent_rows(&self) -> bool {
+        matches!(&self.kind, PopupKind::App { entries, .. }
+            if entries.first().is_some_and(|e| matches!(e.action, super::AppMenuAction::Recent { .. })))
+    }
+
+    /// Keep natural layout and selection indices stable while the window
+    /// reveals whole rows or cards.
+    pub fn set_viewport(&mut self, size: NonZeroPhysicalSize) {
+        let viewport = (size != self.desired_size()).then_some(size);
+        if self.viewport != viewport {
+            self.hovered = None;
+            self.viewport = viewport;
+        }
+    }
+
+    pub(super) fn visible_entries(
+        &self,
+    ) -> impl Iterator<Item = (usize, PopupEntry<Asset>)> {
+        let above = self
+            .viewport
+            .filter(|_| self.has_recent_rows())
+            .map_or(0, |size| {
+                self.desired_size().height().saturating_sub(size.height())
+            });
+        self.entries()
+            .into_iter()
+            .enumerate()
+            .filter_map(move |(visual, mut entry)| {
+                if let Some(size) = self.viewport {
+                    // Recent documents are prepended above the original commands.
+                    entry.bounds.origin.y = entry.bounds.min_y().checked_sub(above)?;
+                    if entry.bounds.max_x() > size.width()
+                        || entry.bounds.max_y() > size.height()
+                    {
+                        return None;
+                    }
+                }
+                Some((self.offset + visual, entry))
+            })
     }
 
     pub fn entries(&self) -> Vec<PopupEntry<Asset>> {
@@ -319,17 +358,14 @@ impl<Asset: Clone> DockPopup<Asset> {
         if self.navigation_at(point).is_some() {
             return None;
         }
-        self.entries()
-            .into_iter()
-            .enumerate()
-            .find_map(|(visual, entry)| {
-                let close = entry.close.is_some_and(|bounds| bounds.contains(point));
-                (close || entry.bounds.contains(point)).then_some(PopupHit {
-                    index: self.offset + visual,
-                    close,
-                    action: entry.action,
-                })
+        self.visible_entries().find_map(|(index, entry)| {
+            let close = entry.close.is_some_and(|bounds| bounds.contains(point));
+            (close || entry.bounds.contains(point)).then_some(PopupHit {
+                index,
+                close,
+                action: entry.action,
             })
+        })
     }
 
     pub(super) fn picker_extent(&self) -> Option<(usize, usize)> {

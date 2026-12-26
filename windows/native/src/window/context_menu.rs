@@ -155,6 +155,12 @@ impl ContextMenuWindow {
         self.window.state().drain_interaction(limit)
     }
 
+    /// A resize advances the input generation. Keep a held click on the
+    /// geometry where it began.
+    pub fn pointer_pressed(&self) -> bool {
+        self.window.state().left_press_shift.get().is_some()
+    }
+
     pub fn has_pending_events(&self) -> bool {
         self.window.state().has_pending_events()
     }

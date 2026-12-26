@@ -157,6 +157,7 @@ pub struct PopupEntry<Asset> {
 
 pub struct DockPopup<Asset> {
     scale: DpiScale,
+    viewport: Option<NonZeroPhysicalSize>,
     kind: PopupKind<Asset>,
     hovered: Option<(usize, bool)>,
     selected: PopupSelection,
@@ -229,6 +230,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub fn system(dpi: u32) -> Option<Self> {
         Some(Self {
             scale: DpiScale::new(dpi)?,
+            viewport: None,
             kind: PopupKind::System,
             hovered: None,
             selected: PopupSelection::Default,
@@ -279,6 +281,7 @@ impl<Asset: Clone> DockPopup<Asset> {
         });
         Some(Self {
             scale: DpiScale::new(dpi)?,
+            viewport: None,
             kind: PopupKind::App {
                 identity,
                 entries: [
@@ -335,6 +338,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub fn power(dpi: u32) -> Option<Self> {
         Some(Self {
             scale: DpiScale::new(dpi)?,
+            viewport: None,
             kind: PopupKind::Power,
             hovered: None,
             selected: PopupSelection::Default,
@@ -346,6 +350,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub fn file_location(dpi: u32, path: String) -> Option<Self> {
         Some(Self {
             scale: DpiScale::new(dpi)?,
+            viewport: None,
             kind: PopupKind::FileLocation(path),
             hovered: None,
             selected: PopupSelection::Default,
@@ -357,6 +362,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     pub fn tray(dpi: u32, items: Vec<TrayItem<Asset>>) -> Option<Self> {
         Some(Self {
             scale: DpiScale::new(dpi)?,
+            viewport: None,
             kind: PopupKind::Tray(items),
             hovered: None,
             selected: PopupSelection::Default,
@@ -372,6 +378,7 @@ impl<Asset: Clone> DockPopup<Asset> {
     ) -> Option<Self> {
         (!entries.is_empty()).then_some(Self {
             scale: DpiScale::new(dpi)?,
+            viewport: None,
             kind: PopupKind::Picker {
                 style,
                 entries,
@@ -536,6 +543,11 @@ impl<Asset: Clone> DockPopup<Asset> {
 
     pub fn pointer_action(&self, x: i32, y: i32) -> Option<PopupAction> {
         let hit = self.entry_at(x, y)?;
+        // A moving card may put its close region under a stationary cursor.
+        // Do not close a window before the control has appeared.
+        if self.viewport.is_some() && hit.close && !self.highlighted(hit.index) {
+            return None;
+        }
         Some(match hit.action {
             PopupAction::Activate(window) if hit.close => PopupAction::CloseWindow(window),
             action => action,
@@ -552,9 +564,8 @@ impl<Asset: Clone> DockPopup<Asset> {
                     && !matches!(self.kind, PopupKind::Power))
                 .then_some(self.offset)
             })?;
-        self.entries()
-            .get(selected.checked_sub(self.offset)?)
-            .map(|entry| entry.action.clone())
+        self.visible_entries()
+            .find_map(|(index, entry)| (index == selected).then_some(entry.action))
     }
 
     pub fn move_selection(&mut self, next: bool) -> bool {
@@ -656,9 +667,8 @@ impl<Asset: Clone> DockPopup<Asset> {
     }
 
     pub fn picker_previews(&self) -> Vec<(TrackedWindowKey, PhysicalRect)> {
-        self.entries()
-            .into_iter()
-            .filter_map(|entry| match (entry.action, entry.preview) {
+        self.visible_entries()
+            .filter_map(|(_, entry)| match (entry.action, entry.preview) {
                 (PopupAction::Activate(window), Some(preview)) => Some((window, preview)),
                 _ => None,
             })

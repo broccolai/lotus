@@ -1,18 +1,21 @@
+mod resize;
+
 use std::time::Instant;
 
 use lotus_core::settings::DockSettings;
 use lotus_dock::popup::PopupSymbol;
 use lotus_ui::embedded_icon::EmbeddedIcon;
-use lotus_ui::frame::{FramePass, ScheduledSurface};
+use lotus_ui::frame::{FrameOutcome, FramePass, ScheduledSurface};
 use lotus_ui::geometry::NonZeroPhysicalSize;
 use lotus_windows::graphics::context_menu_surface::ContextMenuCompositionSurfaceState;
-use lotus_windows::graphics::surface::{FrameResult, HiddenSurfaceTrim};
+use lotus_windows::graphics::surface::HiddenSurfaceTrim;
 use lotus_windows::graphics::{DeviceRecovery, DeviceState};
 use lotus_windows::window::dwm_thumbnail::DwmThumbnailHost;
 use lotus_windows::window::{
     ContextMenuEvent, ContextMenuWindow, DismissRequest, PopupAlignment, SignedPoint,
     backdrop,
 };
+use resize::PopupLayout;
 
 use crate::error::AppError;
 use crate::presentation::render::frame_outcome;
@@ -23,6 +26,7 @@ pub(super) struct ContextMenuSurface {
     surface: Option<ScheduledSurface<ContextMenuCompositionSurfaceState>>,
     thumbnails: DwmThumbnailHost,
     trim: HiddenSurfaceTrim,
+    layout: Option<PopupLayout>,
 }
 
 impl super::ContextMenuRuntime {
@@ -38,6 +42,7 @@ impl ContextMenuSurface {
             window,
             surface: None,
             trim: HiddenSurfaceTrim::new(),
+            layout: None,
         }
     }
 
@@ -69,10 +74,20 @@ impl ContextMenuSurface {
             return Err(AppError::GraphicsUnavailable);
         }
 
+        let mut layout = None;
         let desired =
             self.window
                 .prepare_at(anchor, alignment, preserve_input, |dpi, area| {
-                    scene.layout_for_display(dpi, area)
+                    let next = PopupLayout::prepare(
+                        self.layout,
+                        anchor,
+                        alignment,
+                        scene,
+                        dpi,
+                        area,
+                    );
+                    layout = Some(next);
+                    next.current
                 })?;
 
         if let Some(surface) = &mut self.surface {
@@ -83,7 +98,13 @@ impl ContextMenuSurface {
                 ContextMenuCompositionSurfaceState::create(device, self.handle(), desired)?,
             ));
         }
+        self.layout = layout;
+        scene.set_viewport(desired);
         Ok(())
+    }
+
+    pub(super) fn resizing(&self) -> bool {
+        self.layout.is_some_and(|layout| layout.resizing())
     }
 
     pub(super) fn show(&mut self) {
@@ -92,6 +113,7 @@ impl ContextMenuSurface {
     }
 
     pub(super) fn hide(&mut self) {
+        self.layout = None;
         self.window.hide();
         self.thumbnails.clear();
         if let Some(surface) = &self.surface {
@@ -118,6 +140,7 @@ impl ContextMenuSurface {
 
     pub(super) fn discard(&mut self) {
         self.trim.cancel();
+        self.layout = None;
         self.surface = None;
     }
 
@@ -131,7 +154,7 @@ impl ContextMenuSurface {
     pub(super) fn render_frame(
         &mut self,
         pass: &mut FramePass,
-        scene: &ContextMenuScene,
+        scene: &mut ContextMenuScene,
         visible: bool,
     ) -> Result<(), AppError> {
         if self.trim.take_due(pass.sampled_at(), visible) {
@@ -153,13 +176,32 @@ impl ContextMenuSurface {
             .surface
             .as_mut()
             .ok_or(AppError::InvalidContextMenuScene)?;
+        let now = pass.sampled_at();
         pass.render(surface, |surface| {
-            let presentation = scene.presentation(popup_asset);
-            let result = surface.render_scene(&presentation);
-            if matches!(&result, Ok(FrameResult::Presented { .. })) {
-                self.thumbnails.reconcile(&scene.picker_previews());
+            let mut animate = false;
+            if let Some(layout) = &mut self.layout
+                && layout.resizing()
+                && !self.window.pointer_pressed()
+            {
+                if !self.window.has_pending_events() {
+                    layout.advance(now, &mut self.window, scene)?;
+                    if surface.size() != layout.current.into() {
+                        surface.resize(layout.current)?;
+                    }
+                }
+                animate = layout.resizing();
             }
-            frame_outcome(result).map(|frame| frame.with_animation_allowed(false))
+            let presentation = scene.presentation(popup_asset);
+            match frame_outcome(surface.render_scene(&presentation))? {
+                FrameOutcome::Complete { .. } => {
+                    self.thumbnails.reconcile(&scene.picker_previews());
+                    Ok(FrameOutcome::complete(animate))
+                }
+                FrameOutcome::Retry => {
+                    self.thumbnails.clear();
+                    Ok(FrameOutcome::Retry)
+                }
+            }
         })
     }
 
