@@ -1,37 +1,43 @@
 use std::ffi::c_void;
 
-use lotus_core::fullscreen::{ScreenRect, is_fullscreen_foreground};
+use lotus_core::fullscreen::{FullscreenCoverage, ScreenRect};
 use lotus_core::window::WindowId;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Foundation::{
+    ERROR_SUCCESS, GetLastError, HWND, POINT, RECT, SetLastError,
+};
+use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowLongW,
     GetWindowThreadProcessId, IsIconic, IsZoomed, WS_CAPTION,
 };
 
 use super::enumeration::should_include_window;
-use crate::window::display::{Display, nearest_display};
-const FULLSCREEN_EDGE_TOLERANCE: i32 = 2;
+use crate::window::display::{nearest_display, nearest_display_to_point};
+
 pub(super) fn observe_fullscreen_window(own_process_id: u32) -> Option<WindowId> {
     let id = observe_foreground_window(own_process_id)?;
     is_fullscreen_window(id).then_some(id)
 }
+
 pub(super) fn is_fullscreen_window(id: WindowId) -> bool {
     fullscreen_display(id).is_some()
 }
 
 /// A sliding dock can temporarily be over an adjacent display. Compare its
 /// assigned monitor with the foreground window, never the moving dock HWND.
-#[derive(Clone, Copy)]
-pub struct FullscreenDisplay(Display);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FullscreenDisplay(FullscreenCoverage);
 
 impl FullscreenDisplay {
-    pub const fn primary(self) -> bool {
-        self.0.is_primary()
+    pub fn primary(self) -> bool {
+        nearest_display_to_point(0, 0)
+            .is_ok_and(|display| self.0.covers(display.bounds.into()))
     }
 
     pub fn contains(self, replica: &crate::window::DockReplicaWindow) -> bool {
-        replica.display_bounds() == Some(self.0.bounds)
+        replica
+            .display_bounds()
+            .is_some_and(|bounds| self.0.covers(bounds.into()))
     }
 }
 
@@ -41,18 +47,14 @@ pub(super) fn fullscreen_display(id: WindowId) -> Option<FullscreenDisplay> {
         return None;
     }
     let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) }.cast_unsigned();
-    if unsafe { IsZoomed(hwnd) }.as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0 {
+    let captioned = style & WS_CAPTION.0 == WS_CAPTION.0;
+    if captioned && unsafe { IsZoomed(hwnd) }.as_bool() {
         return None;
     }
-    let window = content_bounds(hwnd)?;
+    let client = content_bounds(hwnd)?;
     let display = nearest_display(hwnd).ok()?;
-    is_fullscreen_foreground(
-        true,
-        screen_rect(window),
-        display.bounds.into(),
-        FULLSCREEN_EDGE_TOLERANCE,
-    )
-    .then_some(FullscreenDisplay(display))
+    FullscreenCoverage::classify(client, display.bounds.into(), captioned)
+        .map(FullscreenDisplay)
 }
 
 pub(super) fn observe_foreground_window(own_process_id: u32) -> Option<WindowId> {
@@ -63,28 +65,38 @@ pub(super) fn observe_foreground_window(own_process_id: u32) -> Option<WindowId>
     (process_id != 0 && process_id != own_process_id && should_include_window(hwnd))
         .then_some(id)
 }
-fn content_bounds(hwnd: HWND) -> Option<RECT> {
+
+fn content_bounds(hwnd: HWND) -> Option<ScreenRect> {
     let mut bounds = RECT::default();
     unsafe { GetClientRect(hwnd, &raw mut bounds) }.ok()?;
-    let mut origin = POINT::default();
-    unsafe { ClientToScreen(hwnd, &raw mut origin) }
-        .as_bool()
-        .then_some(())?;
-    Some(RECT {
-        left: origin.x.checked_add(bounds.left)?,
-        top: origin.y.checked_add(bounds.top)?,
-        right: origin.x.checked_add(bounds.right)?,
-        bottom: origin.y.checked_add(bounds.bottom)?,
+    let mut corners = [
+        POINT {
+            x: bounds.left,
+            y: bounds.top,
+        },
+        POINT {
+            x: bounds.right,
+            y: bounds.bottom,
+        },
+    ];
+    // Mapping a pair also orders the edges of mirrored clients. Zero displacement
+    // is normal for a fullscreen window at the primary origin.
+    unsafe {
+        SetLastError(ERROR_SUCCESS);
+        if MapWindowPoints(Some(hwnd), None, &mut corners) == 0
+            && GetLastError() != ERROR_SUCCESS
+        {
+            return None;
+        }
+    }
+    Some(ScreenRect {
+        left: corners[0].x,
+        top: corners[0].y,
+        right: corners[1].x,
+        bottom: corners[1].y,
     })
 }
-const fn screen_rect(rect: RECT) -> ScreenRect {
-    ScreenRect {
-        left: rect.left,
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-    }
-}
+
 fn window_id(hwnd: HWND) -> Option<WindowId> {
     (!hwnd.0.is_null())
         .then(|| u64::try_from(hwnd.0.addr()).ok())
