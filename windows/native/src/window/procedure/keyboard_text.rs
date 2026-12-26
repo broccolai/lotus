@@ -23,6 +23,25 @@ pub(super) fn dispatch(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     if message == WM_MOUSEWHEEL {
+        if super::is_dock_context_window(hwnd) {
+            use windows::Win32::Foundation::POINT;
+            use windows::Win32::Graphics::Gdi::ScreenToClient;
+            let (x, y) = super::pointer_capture::client_point_from_lparam(lparam);
+            let mut point = POINT { x, y };
+            if unsafe { ScreenToClient(hwnd, &raw mut point) }.as_bool() {
+                let bits = u16::try_from((wparam.0 >> 16) & 0xffff).ok()?;
+                let delta = i32::from(bits.cast_signed());
+                push_event(
+                    hwnd,
+                    super::DockEvent::Wheel {
+                        x: point.x,
+                        y: point.y,
+                        delta,
+                    },
+                );
+            }
+            return Some(LRESULT(0));
+        }
         return dispatch_wheel(hwnd, wparam);
     }
     match message {

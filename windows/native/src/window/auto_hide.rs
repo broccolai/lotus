@@ -115,6 +115,9 @@ impl DockSurface {
 
     pub(super) fn set_occluded(&self, occluded: bool) -> Result<bool, NativeError> {
         let changed = self.occluded.get() != occluded;
+        if changed && occluded {
+            crate::window::interaction::release_pointer(self.window.hwnd());
+        }
         let layer = if occluded {
             WindowLayer::Bottom
         } else {

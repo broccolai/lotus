@@ -129,6 +129,7 @@ impl DockRuntime {
         }
         recent.retain(|candidate| *candidate != window);
         recent.insert(0, window);
+        self.mark_changed();
     }
 
     pub(crate) fn record_foreground(&mut self, window: Option<WindowId>) {

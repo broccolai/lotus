@@ -234,7 +234,9 @@ impl MonitorDock {
         let first_action = actions.len();
         for event in &events {
             match event {
-                DockEvent::Pointer(_) | DockEvent::ContextMenuRequested(_) => {
+                DockEvent::Wheel { .. }
+                | DockEvent::Pointer(_)
+                | DockEvent::ContextMenuRequested(_) => {
                     if self.deferred_display_refresh {
                         continue;
                     }

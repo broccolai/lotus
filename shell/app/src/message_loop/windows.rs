@@ -35,7 +35,9 @@ pub(super) fn drain_window_events(
         // A reorder or DPI change can invalidate the rest of this native batch.
         if matches!(
             event,
-            DockEvent::Pointer(_) | DockEvent::ContextMenuRequested(_)
+            DockEvent::Wheel { .. }
+                | DockEvent::Pointer(_)
+                | DockEvent::ContextMenuRequested(_)
         ) && revision != dock_model.interaction_revision()
         {
             continue;

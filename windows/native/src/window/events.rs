@@ -4,6 +4,7 @@ pub use lotus_core::input::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DockEvent {
+    Wheel { x: i32, y: i32, delta: i32 },
     Resized { width: u32, height: u32 },
     DpiChanged { dpi: u32 },
     Pointer(PointerEvent),

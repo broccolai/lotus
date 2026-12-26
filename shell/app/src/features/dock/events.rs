@@ -33,7 +33,9 @@ pub(crate) fn handle_window_event(
             dock_model.set_drag_threshold(primary_dock.window().surface().drag_threshold());
             present_dock_change(primary_dock, graphics, shell, dock_model)?;
         }
-        DockEvent::Pointer(_) | DockEvent::ContextMenuRequested(_) => {
+        DockEvent::Wheel { .. }
+        | DockEvent::Pointer(_)
+        | DockEvent::ContextMenuRequested(_) => {
             let (changed, action) =
                 dock_model.resolve_input(event, primary_dock.window().surface());
             if changed {
@@ -156,6 +158,12 @@ pub(crate) fn execute_dock_action(
     }
     let owner = action.owner;
     match action.kind {
+        Action::Cycle(index, delta) => {
+            if dock_model.cycle_windows(index, owner, delta) {
+                shell.hide_launcher();
+                shell.hide_context_menu();
+            }
+        }
         Action::HideContextMenu => shell.hide_context_menu(),
         Action::HideLauncher => shell.hide_launcher(),
         Action::Reorder(movement, point) => {

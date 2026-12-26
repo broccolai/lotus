@@ -1,5 +1,6 @@
 mod assets;
 pub(crate) mod auto_hide;
+mod cycle;
 pub(crate) mod events;
 mod interaction;
 mod mascot;
@@ -47,6 +48,7 @@ pub(crate) struct DockRuntime {
     interaction: DockInteraction,
     media: Option<MediaItem>,
     activity: HashMap<TrackedWindowKey, lotus_dock::activity::Activity>,
+    cycle: cycle::WindowCycle,
     recent_windows: HashMap<String, Vec<TrackedWindowKey>>,
     revision: u64,
     interaction_revision: u64,
@@ -76,6 +78,7 @@ impl DockRuntime {
             interaction: DockInteraction::new(drag_threshold),
             media: None,
             activity: HashMap::new(),
+            cycle: cycle::WindowCycle::default(),
             recent_windows: HashMap::new(),
             revision: 0,
             interaction_revision: 0,
@@ -260,18 +263,12 @@ impl DockRuntime {
             let Some(app) = self.items().get(item.source_index) else {
                 continue;
             };
-            let recent = self
-                .recent_windows
-                .get(&app.id)
-                .and_then(|windows| windows.first());
             let start = slots.len();
-            for window in &app.windows {
-                let key = window.key();
-                slots.push((key, item.bounds));
-                if Some(&key) == recent {
-                    let last = slots.len() - 1;
-                    slots.swap(start, last);
-                }
+            slots.extend(app.windows.iter().map(|window| (window.key(), item.bounds)));
+            if let Some(recent) = self.recent_windows.get(&app.id) {
+                slots[start..].sort_by_key(|(key, _)| {
+                    recent.iter().position(|k| k == key).unwrap_or(usize::MAX)
+                });
             }
         }
         slots

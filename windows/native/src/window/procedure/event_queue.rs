@@ -90,7 +90,9 @@ impl EventQueue {
         events.retain(|event| {
             !matches!(
                 event,
-                DockEvent::Pointer(_) | DockEvent::ContextMenuRequested(_)
+                DockEvent::Wheel { .. }
+                    | DockEvent::Pointer(_)
+                    | DockEvent::ContextMenuRequested(_)
             )
         });
         previous != events.len()

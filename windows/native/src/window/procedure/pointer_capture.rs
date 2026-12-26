@@ -95,7 +95,7 @@ fn cancel_pointer_if_pressed(hwnd: HWND) {
     release_pointer(hwnd);
 }
 
-fn client_point_from_lparam(lparam: LPARAM) -> (i32, i32) {
+pub(super) fn client_point_from_lparam(lparam: LPARAM) -> (i32, i32) {
     let packed = lparam.0.cast_unsigned();
     let x = i16::from_ne_bytes(
         u16::try_from(packed & 0xFFFF)

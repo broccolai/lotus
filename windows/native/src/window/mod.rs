@@ -1,5 +1,25 @@
 mod auto_hide;
 pub mod backdrop;
+
+/// Read the user's animation choice at transition boundaries.
+pub fn reduced_motion() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SystemParametersInfoW,
+    };
+    let mut enabled = windows::core::BOOL::default();
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL and retains no pointer.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_err()
+        || !enabled.as_bool()
+}
 mod context_menu;
 pub(crate) mod display;
 mod dock;
