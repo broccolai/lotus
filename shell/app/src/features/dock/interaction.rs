@@ -1,9 +1,13 @@
+use std::time::Instant;
+
 use lotus_core::dock::DockItem;
 use lotus_core::window::{TrackedWindowKey, WindowId, WindowInfo};
 use lotus_dock::popup::order_picker_windows;
 use lotus_ui::embedded_icon::EmbeddedIcon;
 use lotus_windows::WindowHandle;
-use lotus_windows::applications::activation::{ActivationError, foreground_window};
+use lotus_windows::applications::activation::{
+    ActivationError, foreground_window, task_foreground,
+};
 use lotus_windows::diagnostics::responsiveness::LayoutOperation;
 use lotus_windows::system::dialog::show_error;
 use lotus_windows::window::{DockEvent, DockSurface};
@@ -209,6 +213,58 @@ impl DockRuntime {
             .map(lotus_dock::scene::DockItem::source_index)
     }
 
+    pub(crate) fn cycle_windows(
+        &mut self,
+        source_index: usize,
+        owner: WindowHandle,
+        delta: i32,
+    ) -> bool {
+        let Some(item) = self
+            .model
+            .items()
+            .get(source_index)
+            .filter(|item| item.windows.len() > 1)
+        else {
+            self.cycle = super::cycle::WindowCycle::default();
+            return false;
+        };
+        let foreground = || {
+            task_foreground(item, foreground_window())
+                .and_then(|id| item.windows.iter().find(|w| w.id == id))
+                .map(WindowInfo::key)
+        };
+        let recent = self
+            .recent_windows
+            .get(&item.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let Some(key) =
+            self.cycle
+                .target(owner, item, recent, foreground, delta, Instant::now())
+        else {
+            return false;
+        };
+        match activation::activate_exact(key) {
+            Ok(activation::ActivationOutcome::Focused(window)) => {
+                self.record_window_activation(source_index, window);
+                true
+            }
+            Ok(activation::ActivationOutcome::Requested) => {
+                self.cycle.requested(key);
+                true
+            }
+            Ok(activation::ActivationOutcome::ForegroundDenied) => {
+                record_foreground_denied();
+                false
+            }
+            Ok(_) => false,
+            Err(error) => {
+                lotus_windows::diagnostics::record_error("activation.dock_cycle", &error);
+                false
+            }
+        }
+    }
+
     pub(crate) fn activate_item(&mut self, source_index: usize, owner: WindowHandle) {
         let foreground = foreground_window();
         let Some(item) = self.model.items().get(source_index) else {
@@ -220,10 +276,7 @@ impl DockRuntime {
                     self.record_window_activation(source_index, window);
                 } else if matches!(outcome, activation::ActivationOutcome::ForegroundDenied)
                 {
-                    lotus_windows::diagnostics::record_diagnostic(
-                        "activation.dock_foreground_denied",
-                        "Windows denied a dock foreground request",
-                    );
+                    record_foreground_denied();
                 }
             }
             Err(error) => {
@@ -248,4 +301,11 @@ impl DockRuntime {
             }
         }
     }
+}
+
+fn record_foreground_denied() {
+    lotus_windows::diagnostics::record_diagnostic(
+        "activation.dock_foreground_denied",
+        "Windows denied a dock foreground request",
+    );
 }

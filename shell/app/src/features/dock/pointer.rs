@@ -23,6 +23,7 @@ pub(crate) enum Action {
     HideContextMenu,
     HideLauncher,
     Reorder(DockMove, SignedPoint),
+    Cycle(usize, i32),
     Activate(DockHitTarget, Option<SignedPoint>, bool),
     Context {
         target: DockHitTarget,
@@ -63,6 +64,18 @@ impl DockSource {
             })
         };
         match event {
+            DockEvent::Wheel { x, y, delta } => {
+                if delta == 0
+                    || scene.drag().is_some()
+                    || scene.interaction().pressed.is_some()
+                {
+                    return (false, None);
+                }
+                let Some(DockHitTarget::Item(index)) = hit_test(scene, x, y, hit) else {
+                    return (false, None);
+                };
+                (false, action(Action::Cycle(index, delta)))
+            }
             DockEvent::ContextMenuRequested(request) => {
                 let DockContextRequest::Pointer {
                     screen,
