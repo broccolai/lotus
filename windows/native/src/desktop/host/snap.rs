@@ -35,14 +35,14 @@ pub(super) fn arranging() -> Option<bool> {
 }
 
 fn set_arranging(enabled: bool) -> bool {
-    // SAFETY: SET takes the boolean value in pvParam, unlike GET. No profile
-    // write or broadcast. The supervisor restores the session on handback.
-    let value = enabled.then_some(std::ptr::without_provenance_mut(1));
+    // On 26300.10251 SET reads uiParam. Passing TRUE only in pvParam
+    // returns success but leaves arrangement disabled. Always read back.
+    // SAFETY: No buffer, profile write or broadcast is needed for this SET.
     unsafe {
         SystemParametersInfoW(
             SPI_SETWINARRANGING,
-            0,
-            value,
+            u32::from(enabled),
+            None,
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
     }

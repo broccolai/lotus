@@ -89,6 +89,10 @@ impl PressedKeys {
         self.is_down(key::LEFT_ALT) || self.is_down(key::RIGHT_ALT)
     }
 
+    pub fn windows_down(&self) -> bool {
+        self.is_down(key::LEFT_WINDOWS) || self.is_down(key::RIGHT_WINDOWS)
+    }
+
     /// Match a fresh key with exactly one Windows key and the requested modifiers.
     pub fn windows_chord(mut self, event: KeyEvent, shift: bool) -> bool {
         if event.transition != Transition::Down || self.is_down(event.key) {

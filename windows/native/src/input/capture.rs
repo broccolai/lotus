@@ -27,6 +27,7 @@ use super::{
     InputAction, InputConfig, InputError, InputReadiness, NativeError, Shared, health,
     replay,
 };
+use crate::desktop::host::start_route;
 use crate::diagnostics::responsiveness::{InputFailOpenReason, METRICS};
 use crate::system::heartbeat::INPUT_HEARTBEAT_MS;
 use crate::window::messages::{ALT_TAB_FALLBACK_REPLAY, INPUT_RESYNC};
@@ -85,7 +86,7 @@ pub(super) fn input_thread(
     let thread_id = unsafe { GetCurrentThreadId() };
     shared.worker_thread.store(thread_id, Ordering::Release);
 
-    let mut tap_lease = crate::desktop::host::start_route::configure(config);
+    let mut tap_lease = start_route::configure(config);
     let hook = match install_hook() {
         Ok(hook) => hook,
         Err(error) => {
@@ -297,6 +298,12 @@ fn route_key(state: &mut HookState, event: KeyEvent, release_tab: bool) -> HookO
     let readiness =
         InputReadiness::from_bits(state.shared.readiness.load(Ordering::Acquire));
     let pressed = state.sequence.pressed_keys();
+    if matches!(key, key::LEFT_WINDOWS | key::RIGHT_WINDOWS)
+        && event.transition == Transition::Down
+        && !pressed.windows_down()
+    {
+        start_route::begin_windows_press();
+    }
     let shift = state.standalone && pressed.windows_chord(event, true);
     let shortcut = state.standalone && (shift || pressed.windows_chord(event, false));
     let decision = state.sequence.transition(event, readiness.switcher);
@@ -309,6 +316,7 @@ fn route_key(state: &mut HookState, event: KeyEvent, release_tab: bool) -> HookO
             && ((shortcut && !shift) || alt)
             && crate::applications::tiling::post_key(state.ui_thread, key, alt)
         {
+            start_route::claim_windows_chord();
             state.sequence.claim_key(key);
             return HookOutcome::Suppress;
         }
@@ -320,6 +328,7 @@ fn route_key(state: &mut HookState, event: KeyEvent, release_tab: bool) -> HookO
         && matches!(decision, HookDecision::Pass)
         && crate::desktop::post_shortcut(state.ui_thread, key, shift)
     {
+        start_route::claim_windows_chord();
         state.sequence.claim_key(key);
         return HookOutcome::Suppress;
     }

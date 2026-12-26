@@ -1,7 +1,7 @@
 //! Route launcher and task-switch requests from the verified desktop to the dock.
 pub(crate) mod switch;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use lotus_core::input::InputConfig;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
@@ -247,11 +247,26 @@ pub(crate) fn configure(config: InputConfig) -> Option<TapLease> {
     })
 }
 
+// The hook passes Win through but consumes the other key after successfully
+// posting a shortcut. Windows can then report the release as a bare Win tap.
+// Both the hook and the Search recipient live in the dock. Keep the desktop
+// receiver handling the notification so it cannot fall through to Start.
+static CLAIMED_CHORD: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn begin_windows_press() {
+    CLAIMED_CHORD.store(false, Ordering::Release);
+}
+
+pub(crate) fn claim_windows_chord() {
+    CLAIMED_CHORD.store(true, Ordering::Release);
+}
+
 pub fn is_search(message: &NativeMessage) -> bool {
     message.is_thread_message()
         && message.id() == DESKTOP_SHORTCUT
         && message.parameter() == SEARCH
         && super::dock(std::process::id()).is_some_and(marked)
+        && !CLAIMED_CHORD.swap(false, Ordering::AcqRel)
 }
 
 fn deliver() -> bool {
