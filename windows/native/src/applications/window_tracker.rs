@@ -257,6 +257,7 @@ struct WorkerState {
     windows: Arc<[WindowInfo]>,
     foreground_window: Option<WindowId>,
     fullscreen_window: Option<WindowId>,
+    fullscreen_display: Option<FullscreenDisplay>,
     window_revision: u64,
     foreground_revision: u64,
     failures: u32,
@@ -503,6 +504,7 @@ fn run_worker(
         windows: initial.windows,
         foreground_window: None,
         fullscreen_window: initial.fullscreen_window,
+        fullscreen_display: None,
         window_revision: initial.window_revision,
         foreground_revision: initial.foreground_revision,
         failures: 0,
@@ -700,10 +702,11 @@ impl WorkerState {
 
     fn finish_snapshot(&mut self, windows_changed: bool, sync_buttons: bool) {
         let foreground_window = foreground::observe_foreground_window(self.own_process_id);
-        let fullscreen_window =
-            foreground_window.filter(|&id| foreground::is_fullscreen_window(id));
+        let fullscreen_display = foreground_window.and_then(foreground::fullscreen_display);
+        let fullscreen_window = foreground_window.filter(|_| fullscreen_display.is_some());
         let foreground_changed = self.foreground_window != foreground_window
-            || self.fullscreen_window != fullscreen_window;
+            || self.fullscreen_window != fullscreen_window
+            || self.fullscreen_display != fullscreen_display;
         if !windows_changed && !foreground_changed && !sync_buttons {
             METRICS.record_window_unchanged();
             return;
@@ -715,6 +718,7 @@ impl WorkerState {
         if foreground_changed {
             self.foreground_window = foreground_window;
             self.fullscreen_window = fullscreen_window;
+            self.fullscreen_display = fullscreen_display;
             self.foreground_revision = self.foreground_revision.wrapping_add(1);
         }
         self.publish();
