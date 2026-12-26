@@ -265,14 +265,18 @@ impl Tiling {
             self.pending = None;
             self.picker = None;
             self.drag = Drag::start(now, Palette::read(settings));
-        } else if let Some(drag) = previous {
+        } else if let Some(mut drag) = previous {
             let before = drag.before;
             let Some(action) = drag.finish(&mut self.boards, self.gaps, now) else {
                 return;
             };
             match action {
                 DropAction::Tile(plan) => self.place(now, plan, before, false),
-                DropAction::Maximize(_) => self.show(now, SW_MAXIMIZE),
+                DropAction::Maximize(_) => {
+                    if drag.maximize(now) {
+                        self.boards.detach(now.key);
+                    }
+                }
             }
         }
     }

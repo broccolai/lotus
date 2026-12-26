@@ -10,8 +10,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GetCursorPos,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GetCursorPos, GetWindowPlacement,
+    SW_MAXIMIZE, SetWindowPlacement, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WPF_ASYNCWINDOWPLACEMENT,
 };
 
 use super::board::{Boards, Frame, Monitor, Plan, Target};
@@ -82,6 +83,7 @@ pub(super) enum DropAction {
 
 pub(super) struct Drag {
     pub before: Frame,
+    restore: Option<WINDOWPLACEMENT>,
     cancel: u32,
     released: Option<Instant>,
     preview: Option<Overlay>,
@@ -94,6 +96,15 @@ impl Drag {
     pub fn start(before: Frame, palette: Palette) -> Option<Self> {
         (down(VK_LBUTTON) && before.foreground()).then(|| Self {
             before,
+            restore: super::with_live_tracked_window(before.key, |hwnd| {
+                let mut placement = WINDOWPLACEMENT {
+                    length: u32::try_from(size_of::<WINDOWPLACEMENT>()).ok()?,
+                    ..WINDOWPLACEMENT::default()
+                };
+                unsafe { GetWindowPlacement(hwnd, &raw mut placement) }.ok()?;
+                Some(placement)
+            })
+            .flatten(),
             cancel: ESCAPES.load(Ordering::Relaxed),
             released: None,
             preview: None,
@@ -141,7 +152,8 @@ impl Drag {
         if !(r.left..r.right).contains(&x) || !(r.top..r.bottom).contains(&y) {
             return None;
         }
-        let top = y - r.top;
+        let edge_point = drag_edge(r, display.work_area, point);
+        let top = edge_point.1 - r.top;
         let dx = x.abs_diff(r.left.midpoint(r.right));
         let target = if down(VK_SHIFT) {
             self.bar = None;
@@ -170,7 +182,7 @@ impl Drag {
                     return None;
                 }
             }
-            let side = edge(r, point, px(12), px(72));
+            let side = edge(r, edge_point, px(12), px(72));
             if side.is_none() && top < px(10) {
                 return Some(DropAction::Maximize(monitor));
             }
@@ -227,7 +239,7 @@ impl Drag {
     }
 
     pub fn finish(
-        mut self,
+        &mut self,
         boards: &mut Boards,
         gaps: (u32, u32),
         after: Frame,
@@ -243,6 +255,42 @@ impl Drag {
         boards.manual(self.before, after);
         None
     }
+
+    pub fn maximize(&self, after: Frame) -> bool {
+        // A normal maximize at the end of the drag would remember the drop
+        // position against the edge. Keep the original workspace coordinates
+        // only on the same display. Across displays let Windows choose.
+        let Some(mut placement) = self
+            .restore
+            .filter(|_| self.before.display == after.display)
+        else {
+            return super::show_window(after, SW_MAXIMIZE);
+        };
+        placement.flags = WPF_ASYNCWINDOWPLACEMENT;
+        placement.showCmd = SW_MAXIMIZE.0.cast_unsigned();
+        super::with_live_tracked_window(after.key, |hwnd| {
+            Frame::from_hwnd(after.key, hwnd) == Some(after)
+                && unsafe { SetWindowPlacement(hwnd, &raw const placement) }.is_ok()
+        }) == Some(true)
+    }
+}
+
+// During a system caption drag Windows can clip the pointer to rcWork. Treat
+// its last reachable pixel as the edge, without moving the picker hit targets.
+fn drag_edge(bounds: ScreenArea, work: ScreenArea, (x, y): (i32, i32)) -> (i32, i32) {
+    let project = |p, start, end, lo, hi: i32| {
+        if p <= start {
+            lo
+        } else if p >= end - 1 {
+            hi - 1
+        } else {
+            p
+        }
+    };
+    (
+        project(x, work.left, work.right, bounds.left, bounds.right),
+        project(y, work.top, work.bottom, bounds.top, bounds.bottom),
+    )
 }
 
 fn edge(r: ScreenArea, (x, y): (i32, i32), reach: i32, corner: i32) -> Option<Zone> {
@@ -278,6 +326,28 @@ fn edge(r: ScreenArea, (x, y): (i32, i32), reach: i32, corner: i32) -> Option<Zo
     } else {
         None
     }
+}
+
+#[test]
+fn caption_drag_reaches_the_edges_with_a_reserved_margin() {
+    let bounds = ScreenArea {
+        left: 0,
+        top: 0,
+        right: 1024,
+        bottom: 768,
+    };
+    let work = ScreenArea {
+        left: 12,
+        top: 12,
+        right: 1012,
+        bottom: 692,
+    };
+    let at = |x, y| drag_edge(bounds, work, (x, y));
+    assert_eq!(at(512, 12), at(512, 0));
+    assert_eq!(at(512, 24), (512, 24));
+    assert_eq!(edge(bounds, at(12, 365), 12, 72), Some(Zone::Left));
+    assert_eq!(edge(bounds, at(1011, 365), 12, 72), Some(Zone::Right));
+    assert_eq!(edge(bounds, at(1011, 12), 12, 72), Some(Zone::TopRight));
 }
 
 #[test]
