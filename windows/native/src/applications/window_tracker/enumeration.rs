@@ -8,6 +8,7 @@ use lotus_core::window::{WindowId, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -18,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetPropW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, Result as WindowsResult, w};
+use windows::core::{BOOL, Result as WindowsResult, s, w};
 
 use crate::diagnostics::responsiveness::METRICS;
 const IMAGE_PATH_CAPACITY: usize = 32_768;
@@ -44,16 +45,29 @@ pub(super) fn enumerate_windows(
     let mut state = EnumerationState {
         own_process_id,
         windows: Vec::new(),
+        replacements: Vec::new(),
         process_cache,
         observed_processes: HashSet::new(),
     };
     unsafe { EnumWindows(Some(visit_window), pointer_lparam(&raw mut state))? };
+    // Both HWNDs can be visible during replacement. Prefer the direct
+    // observation regardless of enumeration order.
+    for replacement in state.replacements {
+        if !state
+            .windows
+            .iter()
+            .any(|window| window.info.id == replacement.info.id)
+        {
+            state.windows.push(replacement);
+        }
+    }
     unsafe { &mut *state.process_cache }.retain_processes(&state.observed_processes);
     Ok(state.windows)
 }
 struct EnumerationState {
     own_process_id: u32,
     windows: Vec<ObservedWindow>,
+    replacements: Vec<ObservedWindow>,
     process_cache: *mut ProcessMetadataCache,
     observed_processes: HashSet<u32>,
 }
@@ -67,19 +81,32 @@ unsafe extern "system" fn visit_window(hwnd: HWND, state: LPARAM) -> BOOL {
         process_cache,
         &mut state.observed_processes,
     ) {
-        state.windows.push(window);
+        if Some(window.info.id) == window_id(hwnd) {
+            state.windows.push(window);
+        } else {
+            state.replacements.push(window);
+        }
     }
     BOOL(1)
 }
 pub(super) fn window_info(
-    hwnd: HWND,
+    visible: HWND,
     own_process_id: u32,
     process_cache: &mut ProcessMetadataCache,
     observed_processes: &mut HashSet<u32>,
 ) -> Option<ObservedWindow> {
-    if !should_include_window(hwnd) {
-        return None;
-    }
+    let hwnd = match visible_window(visible)? {
+        WindowKind::Application => visible,
+        WindowKind::Ghost => {
+            // Only visibility comes from the proxy. Preserve the original
+            // task's membership, title, process identity and action target.
+            let original = ghost_original(visible)?;
+            if eligible_window(original)? != WindowKind::Application {
+                return None;
+            }
+            original
+        }
+    };
     // A destroy during enumeration must not look older than the window we saw.
     let observed_at = unsafe { GetTickCount64() };
     let mut process_id = 0;
@@ -117,6 +144,7 @@ pub(super) fn window_info(
     let mut current_pid = 0;
     if unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut current_pid)) } != thread_id
         || current_pid != process_id
+        || (visible != hwnd && ghost_original(visible) != Some(hwnd))
     {
         return None;
     }
@@ -197,9 +225,25 @@ impl ProcessMetadataCache {
     }
 }
 pub(super) fn should_include_window(hwnd: HWND) -> bool {
-    let (is_visible, root, has_owner, extended_style) = unsafe {
+    visible_window(hwnd).is_some()
+}
+
+#[derive(PartialEq, Eq)]
+enum WindowKind {
+    Application,
+    Ghost,
+}
+
+fn visible_window(hwnd: HWND) -> Option<WindowKind> {
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return None;
+    }
+    eligible_window(hwnd)
+}
+
+fn eligible_window(hwnd: HWND) -> Option<WindowKind> {
+    let (root, has_owner, extended_style) = unsafe {
         (
-            IsWindowVisible(hwnd).as_bool(),
             GetAncestor(hwnd, GA_ROOT),
             GetWindow(hwnd, GW_OWNER).is_ok(),
             GetWindowLongPtrW(hwnd, GWL_EXSTYLE).cast_unsigned(),
@@ -211,14 +255,15 @@ pub(super) fn should_include_window(hwnd: HWND) -> bool {
     let is_app_window = extended_style & app_window != 0;
     // Taskbar.dll's ShouldAddWindowToTrayHelper checks the tool bit even
     // when APPWINDOW lets an owned window qualify for its own button.
-    if !is_visible || root != hwnd || is_tool_window || (has_owner && !is_app_window) {
-        return false;
+    if root != hwnd || is_tool_window || (has_owner && !is_app_window) {
+        return None;
     }
-    if excluded_window_class(&window_class(hwnd)) {
-        return false;
+    let class = window_class(hwnd);
+    if excluded_window_class(&class) {
+        return None;
     }
     let mut cloaked = 0_u32;
-    unsafe {
+    if unsafe {
         DwmGetWindowAttribute(
             hwnd,
             DWMWA_CLOAKED,
@@ -226,8 +271,39 @@ pub(super) fn should_include_window(hwnd: HWND) -> bool {
             u32_size::<u32>(),
         )
     }
-    .is_err()
-        || cloaked == 0
+    .is_ok()
+        && cloaked != 0
+    {
+        return None;
+    }
+    Some(if class == "Ghost" {
+        WindowKind::Ghost
+    } else {
+        WindowKind::Application
+    })
+}
+
+pub(super) fn ghost_event_target(id: WindowId) -> Option<(HWND, WindowId)> {
+    let ghost = super::foreground::hwnd_from_window_id(id)?;
+    if window_class(ghost) != "Ghost" {
+        return None;
+    }
+    Some((ghost, window_id(ghost_original(ghost)?)?))
+}
+
+fn ghost_original(ghost: HWND) -> Option<HWND> {
+    // Optional USER32 exports. Never infer a pairing from titles or PIDs.
+    type MapWindow = unsafe extern "system" fn(HWND) -> HWND;
+    unsafe {
+        let module = GetModuleHandleW(w!("user32.dll")).ok()?;
+        let original_for: MapWindow =
+            std::mem::transmute(GetProcAddress(module, s!("HungWindowFromGhostWindow"))?);
+        let ghost_for: MapWindow =
+            std::mem::transmute(GetProcAddress(module, s!("GhostWindowFromHungWindow"))?);
+        let original = original_for(ghost);
+        (!original.0.is_null() && original != ghost && ghost_for(original) == ghost)
+            .then_some(original)
+    }
 }
 
 fn excluded_window_class(class_name: &str) -> bool {

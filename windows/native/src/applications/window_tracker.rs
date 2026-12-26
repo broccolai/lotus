@@ -582,15 +582,26 @@ impl WorkerState {
     // A partial observation must never sweep the registry or postpone the
     // periodic full pass. Keep snapshot order for the shell's title projection.
     fn refresh_single_window(&mut self, id: WindowId) -> bool {
-        let Some(index) = self.windows.iter().position(|window| window.id == id) else {
-            return false;
+        let position = |id| self.windows.iter().position(|window| window.id == id);
+        let (index, proxy) = if let Some(index) = position(id) {
+            (index, None)
+        } else {
+            // Name and location events can refer to the visible ghost. The
+            // original key still guards both sides of the observation.
+            let Some((proxy, original)) = enumeration::ghost_event_target(id) else {
+                return false;
+            };
+            let Some(index) = position(original) else {
+                return false;
+            };
+            (index, Some(proxy))
         };
         let old = &self.windows[index];
         let key = old.key();
         let before = events::destroy_sequence();
         let Some(Some(observed)) = with_live_tracked_window(key, |hwnd| {
             enumeration::window_info(
-                hwnd,
+                proxy.unwrap_or(hwnd),
                 self.own_process_id,
                 &mut self.process_cache,
                 &mut std::collections::HashSet::new(),
