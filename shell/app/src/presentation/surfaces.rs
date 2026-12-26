@@ -94,7 +94,11 @@ impl ShellRuntime {
             self.abandon_context_menu();
         }
         if popup_failed("alt_tab.trim", self.switcher.trim_hidden_surface(now))?
-            || popup_failed("alt_tab.render", self.switcher.render_frame(pass))?
+            || popup_failed(
+                "alt_tab.render",
+                self.switcher
+                    .render_frame(pass, lotus_windows::window::reduced_motion()),
+            )?
         {
             self.abandon_switcher();
         }

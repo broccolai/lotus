@@ -46,7 +46,6 @@ pub(crate) fn handle_window_event(
             }
         }
         DockEvent::AnimationFrame => {
-            shell.advance_launcher_animation();
             if dock_model.advance_departure(Instant::now()) {
                 primary_dock.resize_for_model(graphics, dock_model)?;
             }

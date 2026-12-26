@@ -65,10 +65,6 @@ impl ShellRuntime {
         self.launcher.is_visible()
     }
 
-    pub(crate) fn advance_launcher_animation(&mut self) {
-        self.launcher.advance_animation();
-    }
-
     pub(crate) fn drain_launcher_events_up_to(
         &mut self,
         dock: &DockWindow,
