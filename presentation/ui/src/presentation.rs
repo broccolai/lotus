@@ -109,6 +109,12 @@ pub enum PresentationPrimitive<Asset> {
         style: TextStyle,
         color: Color,
     },
+    EllipsizedText {
+        value: String,
+        bounds: PresentationRect,
+        style: TextStyle,
+        color: Color,
+    },
     WrappedText {
         value: String,
         bounds: PresentationRect,
@@ -166,6 +172,7 @@ impl<Asset> PresentationPrimitive<Asset> {
             Self::FillRoundedRect { bounds, .. }
             | Self::StrokeRoundedRect { bounds, .. }
             | Self::Text { bounds, .. }
+            | Self::EllipsizedText { bounds, .. }
             | Self::WrappedText { bounds, .. }
             | Self::EditableText(EditableText { bounds, .. })
             | Self::Icon { bounds, .. } => bounds,

@@ -24,7 +24,9 @@ pub(crate) enum Components {
     #[cfg(feature = "diagnostics")]
     Unfiltered,
     Standalone,
-    Embedded,
+    Embedded {
+        replace_snap: bool,
+    },
 }
 
 pub(crate) fn start_immersive_shell_controller(
@@ -51,7 +53,7 @@ pub(crate) fn start_immersive_shell_controller(
     match components {
         #[cfg(feature = "diagnostics")]
         Components::Unfiltered => {}
-        Components::Standalone | Components::Embedded => {
+        Components::Standalone | Components::Embedded { .. } => {
             filter_components(&controller, components)?;
         }
     }
@@ -67,6 +69,15 @@ const TOUCH_KEYBOARD_UI: GUID = GUID::from_u128(0xf580a09b_ea6e_4d83_9a03_add6cb
 // to FrameFactory during view destruction. Omit it before it subscribes.
 // Its table index changed between Windows builds. Match only the class.
 const GAMING_OVERLAY: GUID = GUID::from_u128(0x7ab267ea_2def_418f_9751_37f9c3fff9cd);
+const SHELL_SNAP: GUID = GUID::from_u128(0x19227dc0_fc88_4aaa_8c2d_a0db913aa2ff);
+
+impl Components {
+    fn excludes(self, class: GUID) -> bool {
+        class == TOUCH_KEYBOARD_UI
+            || matches!(self, Self::Embedded { replace_snap }
+                if class == GAMING_OVERLAY || (replace_snap && class == SHELL_SNAP))
+    }
+}
 type ShouldCreate =
     unsafe extern "system" fn(*mut c_void, u32, *mut i32, *mut GUID) -> HRESULT;
 
@@ -95,10 +106,7 @@ unsafe extern "system" fn select_component(
         unsafe {
             if enabled.read() != 0 {
                 let selected = class.read();
-                if selected == TOUCH_KEYBOARD_UI
-                    || (policy.components == Components::Embedded
-                        && selected == GAMING_OVERLAY)
-                {
+                if policy.components.excludes(selected) {
                     enabled.write(0);
                 }
             }

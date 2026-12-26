@@ -66,7 +66,7 @@ pub(super) fn observe_foreground_window(own_process_id: u32) -> Option<WindowId>
         .then_some(id)
 }
 
-fn content_bounds(hwnd: HWND) -> Option<ScreenRect> {
+pub(in crate::applications) fn content_bounds(hwnd: HWND) -> Option<ScreenRect> {
     let mut bounds = RECT::default();
     unsafe { GetClientRect(hwnd, &raw mut bounds) }.ok()?;
     let mut corners = [

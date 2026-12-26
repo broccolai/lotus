@@ -207,39 +207,56 @@ fn contains(area: ScreenArea, rect: ScreenArea) -> bool {
 }
 
 fn ordinary_window(hwnd: HWND, thread: u32) -> Option<ScreenArea> {
+    let rect = eligible_frame(hwnd)?;
     let mut gui = GUITHREADINFO {
         cbSize: u32::try_from(size_of::<GUITHREADINFO>()).ok()?,
         ..Default::default()
     };
+    unsafe { GetGUIThreadInfo(thread, &raw mut gui) }.ok()?;
+    (gui.flags.0 & !GUI_CARETBLINKING.0 == 0 && gui.hwndCapture.is_invalid())
+        .then_some(rect)
+}
+
+pub(super) fn eligible_frame(hwnd: HWND) -> Option<ScreenArea> {
+    if unsafe { IsZoomed(hwnd) }.as_bool() {
+        return None;
+    }
+    resizable_frame(hwnd)
+}
+
+pub(super) fn has_resizable_style(hwnd: HWND) -> bool {
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) }.cast_unsigned();
+    let extended = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) }.cast_unsigned();
+    resizable_style(style, extended)
+}
+
+fn resizable_style(style: u32, extended: u32) -> bool {
+    let required = (WS_CAPTION | WS_THICKFRAME).0;
+    style & required == required
+        && style & (WS_CHILD | WS_DISABLED | WS_POPUP).0 == 0
+        && extended
+            & (WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE
+                | WS_EX_TOPMOST
+                | WS_EX_TRANSPARENT
+                | WS_EX_LAYERED)
+                .0
+            == 0
+}
+
+pub(super) fn resizable_frame(hwnd: HWND) -> Option<ScreenArea> {
     let mut cloaked = 0_u32;
     let mut rect = RECT::default();
     // SAFETY: all output buffers are local, with sizes matching the API types.
     unsafe {
-        let style = GetWindowLongW(hwnd, GWL_STYLE).cast_unsigned();
-        let extended = GetWindowLongW(hwnd, GWL_EXSTYLE).cast_unsigned();
-        let required = (WS_CAPTION | WS_THICKFRAME).0;
-        if style & required != required
-            || style & (WS_CHILD | WS_DISABLED | WS_POPUP).0 != 0
-            || extended
-                & (WS_EX_TOOLWINDOW
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_TOPMOST
-                    | WS_EX_TRANSPARENT
-                    | WS_EX_LAYERED)
-                    .0
-                != 0
+        if !has_resizable_style(hwnd)
             || GetAncestor(hwnd, GA_ROOT) != hwnd
             || GetWindow(hwnd, GW_OWNER).is_ok()
             || !IsWindowVisible(hwnd).as_bool()
             || IsIconic(hwnd).as_bool()
-            || IsZoomed(hwnd).as_bool()
             || IsHungAppWindow(hwnd).as_bool()
             || taskbar_suppressed(hwnd)
         {
-            return None;
-        }
-        GetGUIThreadInfo(thread, &raw mut gui).ok()?;
-        if gui.flags.0 & !GUI_CARETBLINKING.0 != 0 || !gui.hwndCapture.is_invalid() {
             return None;
         }
         DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).ok()?;
@@ -293,4 +310,21 @@ fn device_path(display: Display) -> Option<Arc<[u16]>> {
         }
     }
     path
+}
+
+#[test]
+fn resizable_frames_exclude_borderless_windows_and_overlays() {
+    let framed = WS_CAPTION | WS_THICKFRAME;
+    assert!(resizable_style(framed.0, 0));
+    for style in [WS_POPUP, WS_THICKFRAME, WS_CAPTION, WS_POPUP | framed] {
+        assert!(!resizable_style(style.0, 0));
+    }
+    for overlay in [
+        WS_EX_TOPMOST,
+        WS_EX_TOOLWINDOW,
+        WS_EX_NOACTIVATE,
+        WS_EX_LAYERED,
+    ] {
+        assert!(!resizable_style(framed.0, overlay.0));
+    }
 }

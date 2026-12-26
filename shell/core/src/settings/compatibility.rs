@@ -244,6 +244,8 @@ const INTEGER_BOUNDS: &[(&str, i64, i64)] = &[
     ("bottomOffset", 0, 96),
     ("screenEdgeInset", 0, 96),
     ("cornerRadius", 0, 48),
+    ("tileGap", 0, 32),
+    ("tileMargin", 0, 32),
     ("appearanceVersion", 0, 2_147_483_647),
     ("searchResultLimit", 1, 8),
 ];
@@ -292,6 +294,9 @@ const PROPERTY_NAMES: &[&str] = &[
     "searchEnabled",
     "searchOpenWithWindowsKey",
     "altTabEnabled",
+    "tilingEnabled",
+    "tileGap",
+    "tileMargin",
     "windowPickerStyle",
     "searchResultLimit",
     "applicationNameOverrides",

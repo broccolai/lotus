@@ -348,7 +348,7 @@ fn position<M: Clone + 'static>(
     )
 }
 
-fn dimension<M: Clone + 'static>(
+pub(super) fn dimension<M: Clone + 'static>(
     icon: Icon,
     label: &str,
     value: u32,

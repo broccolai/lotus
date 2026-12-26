@@ -300,6 +300,19 @@ fn route_key(state: &mut HookState, event: KeyEvent, release_tab: bool) -> HookO
     let shift = state.standalone && pressed.windows_chord(event, true);
     let shortcut = state.standalone && (shift || pressed.windows_chord(event, false));
     let decision = state.sequence.transition(event, readiness.switcher);
+    if state.standalone && !event.self_injected {
+        let alt = pressed.windows_alt_chord(event);
+        if key == key::ESCAPE && event.transition == Transition::Down {
+            crate::applications::tiling::cancel_drag();
+        }
+        if matches!(decision, HookDecision::Pass)
+            && ((shortcut && !shift) || alt)
+            && crate::applications::tiling::post_key(state.ui_thread, key, alt)
+        {
+            state.sequence.claim_key(key);
+            return HookOutcome::Suppress;
+        }
+    }
     if release_tab {
         return HookOutcome::Pass;
     }

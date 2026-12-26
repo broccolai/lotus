@@ -90,7 +90,10 @@ impl DesktopHost {
         let window =
             unsafe { NativeWindow::create(instance, CLASS, spec, Box::default())? };
         let view = match mode {
-            DesktopMode::Windows => DesktopView::start(window.hwnd(), true),
+            DesktopMode::Windows => {
+                super::choose_snap_owner();
+                DesktopView::start(window.hwnd(), true)
+            }
             DesktopMode::BrowserOnly => DesktopView::start(window.hwnd(), false),
             DesktopMode::Wallpaper | DesktopMode::Rehearsal => None,
         };

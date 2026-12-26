@@ -117,7 +117,9 @@ impl NativeController {
                     }
                     notify(result);
                 };
-                nickel_uwu::run_embedded_host(startup, false) == ExitCode::SUCCESS
+                let picker = super::replaces_snap()
+                    .then_some(super::start_route::snap_picker as fn());
+                nickel_uwu::run_embedded_host(startup, false, picker) == ExitCode::SUCCESS
             })?;
         Ok(Self {
             thread: Some(thread),

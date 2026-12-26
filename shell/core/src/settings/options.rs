@@ -45,9 +45,16 @@ options!(
     set_general_options {
         show_unpinned_running_apps: bool,
         alt_tab_enabled: bool,
+        tiling_enabled: bool,
+        tile_gap: u32,
+        tile_margin: u32,
         update_channel: UpdateChannel,
     }
 );
+
+impl GeneralOptions {
+    pub const TILE_SPACING: (u32, u32) = (0, 32);
+}
 
 options!(
     TaskbarOptions,

@@ -7,4 +7,5 @@ pub mod launch;
 pub mod placement;
 pub mod preview_move;
 pub mod restore_group;
+pub mod tiling;
 pub mod window_tracker;

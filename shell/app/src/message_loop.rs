@@ -63,6 +63,7 @@ pub(crate) fn run_message_loop(
         next_source: 0,
         pending_frame: None,
         auto_hide: lotus_dock::auto_hide::AutoHide::new(std::time::Instant::now()),
+        tiling: lotus_windows::applications::tiling::Tiling::start(),
     }
     .run()
 }
@@ -84,6 +85,7 @@ struct MessageLoop<'a, 'runtime> {
     next_source: usize,
     pending_frame: Option<FrameTrigger>,
     auto_hide: lotus_dock::auto_hide::AutoHide,
+    tiling: Option<lotus_windows::applications::tiling::Tiling>,
 }
 
 impl MessageLoop<'_, '_> {
@@ -256,6 +258,24 @@ impl MessageLoop<'_, '_> {
         timing: &mut MessageTiming,
     ) -> Result<(), AppError> {
         self.refresh_tracked_windows(timing)?;
+        if let Some(tiling) = &mut self.tiling {
+            if self.runtime.integration.owns_work_area() && self.window_tracker.is_running()
+            {
+                tiling.handle(
+                    message,
+                    self.window_tracker,
+                    &lotus_windows::applications::tiling::TilingContext {
+                        settings: self.shell.preferences(),
+                        theme: self.dock_model.scene().theme(),
+                        graphics: self.graphics,
+                    },
+                    self.shell.monitor_topology_generation(),
+                    self.heartbeat.matches(message) || self.heartbeat.due(),
+                );
+            } else {
+                tiling.suspend();
+            }
+        }
         if self.handle_desktop_shortcut(message) {
             return self.finish_pass(false, timing);
         }

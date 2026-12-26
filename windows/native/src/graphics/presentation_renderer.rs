@@ -26,7 +26,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_FAR, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory5,
     IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
 };
@@ -259,7 +260,13 @@ impl PresentationRenderer {
                 bounds,
                 style,
                 color,
-            } => self.draw_wrapped_text(value, *bounds, *style, *color)?,
+            } => self.draw_bounded_text(value, *bounds, *style, *color, true)?,
+            PresentationPrimitive::EllipsizedText {
+                value,
+                bounds,
+                style,
+                color,
+            } => self.draw_bounded_text(value, *bounds, *style, *color, false)?,
             PresentationPrimitive::EditableText(field) => self.draw_editable_text(field)?,
             PresentationPrimitive::Icon {
                 icon,
@@ -375,12 +382,13 @@ impl PresentationRenderer {
         Ok(())
     }
 
-    fn draw_wrapped_text(
+    fn draw_bounded_text(
         &mut self,
         value: &str,
         bounds: PresentationRect,
         style: TextStyle,
         color: Color,
+        wrap: bool,
     ) -> Result<(), WindowsError> {
         let format = self.text_format(style)?;
         let text = value.encode_utf16().collect::<Vec<_>>();
@@ -392,7 +400,19 @@ impl PresentationRenderer {
                 bounds.height(),
             )?
         };
-        unsafe { layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)? };
+        if wrap {
+            unsafe { layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)? };
+        } else {
+            // Trimming belongs to this layout. Other labels share the cached format.
+            let trim = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                ..Default::default()
+            };
+            unsafe {
+                let ellipsis = self.write_factory.CreateEllipsisTrimmingSign(&format)?;
+                layout.SetTrimming(&raw const trim, &ellipsis)?;
+            }
+        }
 
         let brush = self.brush(color)?;
         unsafe {

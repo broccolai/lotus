@@ -71,12 +71,16 @@ fn log_view_event_window_state(kind: &str, hwnd: usize) {
 type StartupCallback = Box<dyn FnOnce(Result<(), String>)>;
 
 #[cfg(target_os = "windows")]
-struct HostReadiness(Option<StartupCallback>);
+#[derive(Default)]
+struct HostReadiness {
+    notify: Option<StartupCallback>,
+    snap_picker: Option<fn()>,
+}
 
 #[cfg(target_os = "windows")]
 impl HostReadiness {
     fn ready(&mut self) {
-        if let Some(notify) = self.0.take() {
+        if let Some(notify) = self.notify.take() {
             tracing::info!("embedded UWP shell host ready");
             notify(Ok(()));
         }
@@ -84,7 +88,7 @@ impl HostReadiness {
 
     fn failed(&mut self, phase: &'static str, error: impl std::fmt::Display) {
         tracing::warn!(phase, %error, "embedded UWP shell host failed to start");
-        if let Some(notify) = self.0.take() {
+        if let Some(notify) = self.notify.take() {
             notify(Err(format!("{phase}: {error}")));
         }
     }
@@ -93,7 +97,7 @@ impl HostReadiness {
 #[cfg(target_os = "windows")]
 impl Drop for HostReadiness {
     fn drop(&mut self) {
-        if let Some(notify) = self.0.take() {
+        if let Some(notify) = self.notify.take() {
             notify(Err("UWP shell host exited before ready".into()));
         }
     }
@@ -122,7 +126,7 @@ pub fn run_host(pump_messages: bool) -> ExitCode {
         true,
         None,
         None,
-        HostReadiness(None),
+        HostReadiness::default(),
     )
 }
 
@@ -137,7 +141,7 @@ pub fn run_host_with_broker(pump_messages: bool) -> ExitCode {
         true,
         None,
         None,
-        HostReadiness(None),
+        HostReadiness::default(),
     )
 }
 
@@ -152,7 +156,7 @@ pub fn run_host_without_auto_present(publish_broker: bool) -> ExitCode {
         false,
         None,
         None,
-        HostReadiness(None),
+        HostReadiness::default(),
     )
 }
 
@@ -167,7 +171,7 @@ pub fn run_host_view_events(app_id: String) -> ExitCode {
         false,
         Some(ViewEventCallbackResult::Success),
         Some(app_id),
-        HostReadiness(None),
+        HostReadiness::default(),
     )
 }
 
@@ -183,7 +187,7 @@ pub fn run_host_view_events_fail_callback() -> ExitCode {
         false,
         Some(ViewEventCallbackResult::NotImplemented),
         Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_string()),
-        HostReadiness(None),
+        HostReadiness::default(),
     )
 }
 
@@ -269,6 +273,7 @@ pub fn run_runtimebroker_controller_probe(log_path: &std::path::Path) -> u32 {
 pub fn run_embedded_host(
     ready: impl FnOnce(Result<(), String>) + 'static,
     configure_process_dpi: bool,
+    snap_picker: Option<fn()>,
 ) -> ExitCode {
     // Reserve just Win+Z before the controller starts. The keyboard flyout
     // terminates this host on build 26100. Drag layouts use a separate window.
@@ -287,7 +292,10 @@ pub fn run_embedded_host(
         true,
         None,
         None,
-        HostReadiness(Some(Box::new(ready))),
+        HostReadiness {
+            notify: Some(Box::new(ready)),
+            snap_picker,
+        },
     )
 }
 
@@ -318,7 +326,7 @@ pub fn run_managed_host(parent_pid: u32) -> ExitCode {
         true,
         None,
         None,
-        HostReadiness(None),
+        HostReadiness::default(),
     )
 }
 
@@ -371,7 +379,7 @@ fn run_host_with_parent(
     }
     let mut presenter = auto_present::AutoPresent::new();
     // Only run_embedded_host supplies a readiness callback.
-    let embedded = readiness.0.is_some();
+    let embedded = readiness.notify.is_some();
     let desktop = if embedded {
         ShellWindowGuard::local_desktop()
     } else {
@@ -397,7 +405,9 @@ fn run_host_with_parent(
         }
     };
     let components = if embedded {
-        Components::Embedded
+        Components::Embedded {
+            replace_snap: readiness.snap_picker.is_some(),
+        }
     } else {
         Components::Standalone
     };
@@ -553,7 +563,9 @@ fn run_host_with_parent(
                 && message.hwnd.is_invalid()
                 && message.wParam.0 == SnapShortcut::ID as usize
             {
-                println!("phase=life win-z=reserved");
+                if let Some(open) = readiness.snap_picker {
+                    open();
+                }
                 continue;
             }
             if message.message == 0x0312 && matches!(message.wParam.0, 101 | 103..=106) {

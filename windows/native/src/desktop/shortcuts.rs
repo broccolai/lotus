@@ -1,4 +1,4 @@
-//! Only shortcuts owned by Lotus. Windows handles placement and drag gestures.
+//! Desktop commands shared by both snap owners.
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 

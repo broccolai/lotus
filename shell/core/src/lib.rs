@@ -7,4 +7,5 @@ pub mod fullscreen;
 pub mod input;
 pub mod session;
 pub mod settings;
+pub mod tiling;
 pub mod window;

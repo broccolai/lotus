@@ -17,8 +17,8 @@ pub fn apply_dock_settings(window: WindowHandle, settings: &DockSettings) {
     apply_material(window.raw(), DWMWCP_ROUNDSMALL, settings);
 }
 
-pub fn apply_context_menu_settings(window: WindowHandle, settings: &DockSettings) {
-    apply_material(window.raw(), DWMWCP_ROUNDSMALL, settings);
+pub fn apply_context_menu_settings(window: WindowHandle, settings: &DockSettings) -> bool {
+    apply_material(window.raw(), DWMWCP_ROUNDSMALL, settings)
 }
 
 pub fn apply_popup_settings(window: WindowHandle, settings: &DockSettings) {
@@ -29,13 +29,15 @@ fn apply_material(
     hwnd: HWND,
     corner: windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE,
     settings: &DockSettings,
-) {
+) -> bool {
     let tint = settings.use_acrylic.then(|| acrylic_tint(settings));
     initialize_frame(hwnd, corner);
     // SAFETY: Lotus owns this live window for the entire settings callback.
-    if !unsafe { apply_accent(hwnd, tint) } {
+    let applied = unsafe { apply_accent(hwnd, tint) };
+    if !applied {
         crate::diagnostics::record_message("desktop.backdrop", "Window accent rejected");
     }
+    applied
 }
 
 pub fn initialize_popup(window: WindowHandle) {

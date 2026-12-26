@@ -176,6 +176,9 @@ pub struct DockSettings {
     pub search_enabled: bool,
     pub search_open_with_windows_key: bool,
     pub alt_tab_enabled: bool,
+    pub tiling_enabled: bool,
+    pub tile_gap: u32,
+    pub tile_margin: u32,
     pub window_picker_style: WindowPickerStyle,
     pub search_result_limit: u32,
     pub application_name_overrides: BTreeMap<String, String>,
@@ -233,6 +236,9 @@ impl Default for DockSettings {
             search_enabled: true,
             search_open_with_windows_key: true,
             alt_tab_enabled: false,
+            tiling_enabled: false,
+            tile_gap: 8,
+            tile_margin: 8,
             window_picker_style: WindowPickerStyle::Thumbnails,
             search_result_limit: 5,
             application_name_overrides: BTreeMap::new(),
@@ -282,6 +288,8 @@ impl DockSettings {
         self.bottom_offset = clamp(self.bottom_offset, TaskbarOptions::EDGE_OFFSET);
         self.screen_edge_inset = clamp(self.screen_edge_inset, TaskbarOptions::EDGE_OFFSET);
         self.corner_radius = self.corner_radius.min(48);
+        self.tile_gap = clamp(self.tile_gap, super::GeneralOptions::TILE_SPACING);
+        self.tile_margin = clamp(self.tile_margin, super::GeneralOptions::TILE_SPACING);
         self.search_result_limit =
             clamp(self.search_result_limit, SearchOptions::RESULT_LIMIT);
     }

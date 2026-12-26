@@ -171,6 +171,9 @@ impl Session {
                 };
             }
             Edit::AltTab(value) => self.general.alt_tab_enabled = value,
+            Edit::Tiling(value) => self.general.tiling_enabled = value,
+            Edit::Gap(value) => self.general.tile_gap = value,
+            Edit::Margin(value) => self.general.tile_margin = value,
             Edit::RestoreImage => self.mascot = MascotSelection::Default,
             Edit::ChooseImage => {
                 self.pending = Some(Pending::PickMascot);

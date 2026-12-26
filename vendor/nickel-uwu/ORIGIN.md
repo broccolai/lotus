@@ -11,3 +11,6 @@ GameBarWindowControlImpl to FrameFactory::DestroyFrameWithWrapper, which
 dereferenced a null wrapper at 0xf2f35. Skipping the manager avoids registering
 that listener through this controller. Game Bar overlay display and window
 tracking may be unavailable in Lotus. Explorer and system settings are unchanged.
+
+When Lotus owns tiling for this sign-in, the embedded policy also omits the
+Shell Snap component by CLSID before Start. Standalone hosts are unchanged.

@@ -23,6 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Error;
 
 pub(crate) use self::enumeration::{process_image_path, taskbar_suppressed};
+pub(super) use self::foreground::content_bounds;
 pub use self::foreground::{FullscreenDisplay, MaximizedDisplays};
 use crate::NativeError;
 use crate::applications::identity::window_application_identity_in_apartment;

@@ -105,6 +105,15 @@ impl PressedKeys {
             && !self.any_non_windows_down()
     }
 
+    pub fn windows_alt_chord(mut self, event: KeyEvent) -> bool {
+        if !self.alt_down() {
+            return false;
+        }
+        self.set(key::LEFT_ALT, false);
+        self.set(key::RIGHT_ALT, false);
+        self.windows_chord(event, false)
+    }
+
     fn any_non_windows_down(&self) -> bool {
         self.0
             .iter()

@@ -255,6 +255,23 @@ pub fn is_search(message: &NativeMessage) -> bool {
 }
 
 fn deliver() -> bool {
+    deliver_foreground(DESKTOP_SHORTCUT, WPARAM(SEARCH), LPARAM(0))
+}
+
+/// The controller already reserves Win+Z before Start. Use that hotkey's
+/// foreground permission instead of swallowing a second copy in the dock.
+pub(super) fn snap_picker() {
+    let target = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if crate::applications::tiling::accepts_shortcut(target) {
+        deliver_foreground(
+            crate::window::messages::TILE_SHORTCUT,
+            WPARAM(0x5a),
+            LPARAM(target.0.addr().cast_signed()),
+        );
+    }
+}
+
+fn deliver_foreground(message: u32, command: WPARAM, target: LPARAM) -> bool {
     let Some(host) = super::host() else {
         return false;
     };
@@ -274,7 +291,7 @@ fn deliver() -> bool {
         if matches!(pid, 0 | u32::MAX)
             || current != pid
             || thread == 0
-            || !marked(dock)
+            || (message == DESKTOP_SHORTCUT && !marked(dock))
             || GetPropW(dock, super::READY).is_invalid()
         {
             return false;
@@ -283,7 +300,7 @@ fn deliver() -> bool {
             note("foreground declined");
             return false;
         }
-        PostThreadMessageW(thread, DESKTOP_SHORTCUT, WPARAM(SEARCH), LPARAM(0)).is_ok()
+        PostThreadMessageW(thread, message, command, target).is_ok()
     }
 }
 
