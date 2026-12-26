@@ -19,17 +19,16 @@ pub enum DockInteractionIntent {
 #[derive(Clone, Copy, Debug)]
 pub struct DockMove {
     source: usize,
-    insertion_slot: usize,
+    target: usize,
+    insert_after: bool,
 }
 
 impl DockMove {
     pub fn request(self, items: &[DockItem]) -> Option<DockReorderRequest> {
-        let insert_after = self.insertion_slot == items.len();
-        let target = self.insertion_slot.checked_sub(usize::from(insert_after))?;
         Some(DockReorderRequest {
             source_id: items.get(self.source)?.id.clone(),
-            target_id: items.get(target)?.id.clone(),
-            insert_after,
+            target_id: items.get(self.target)?.id.clone(),
+            insert_after: self.insert_after,
         })
     }
 }
@@ -54,6 +53,7 @@ struct DragCandidate {
     source_index: usize,
     origin_x: i32,
     origin_y: i32,
+    crossed_vertical: bool,
 }
 
 pub struct DockInteraction {
@@ -104,16 +104,39 @@ impl DockInteraction {
         x: i32,
         y: i32,
     ) -> bool {
-        let mut changed = scene.set_hovered(target);
-        if scene.drag().is_some() {
-            changed |= scene.update_drag(x);
-        } else if let Some(candidate) = self.candidate
-            && threshold_crossed(candidate, x, y, self.threshold)
-        {
-            changed |= scene.begin_drag(candidate.source_index, candidate.origin_x);
-            changed |= scene.update_drag(x);
+        if let Some(candidate) = &mut self.candidate {
+            // A vertical excursion disarms the click without lifting the icon.
+            candidate.crossed_vertical |=
+                candidate.origin_y.abs_diff(y) >= self.threshold.vertical;
         }
-        changed
+        self.track_drag(scene, x) | scene.set_hovered(target)
+    }
+
+    fn track_drag<Asset: Clone>(&mut self, scene: &mut DockScene<Asset>, x: i32) -> bool {
+        let pressed = scene.interaction().pressed;
+        if let Some(drag) = scene.drag() {
+            return if pressed == Some(DockHitTarget::Item(drag.source_index)) {
+                scene.update_drag(x)
+            } else {
+                self.cancel(scene)
+            };
+        }
+        let Some(candidate) = self.candidate else {
+            return false;
+        };
+        // A geometry refresh can invalidate the press independently of the model.
+        if pressed != Some(DockHitTarget::Item(candidate.source_index)) {
+            return self.cancel(scene);
+        }
+        if candidate.origin_x.abs_diff(x) < self.threshold.horizontal {
+            return false;
+        }
+        self.candidate = None;
+        if !scene.begin_drag(candidate.source_index, candidate.origin_x) {
+            return self.cancel(scene);
+        }
+        scene.update_drag(x);
+        true
     }
 
     pub fn pointer_pressed<Asset: Clone>(
@@ -128,6 +151,7 @@ impl DockInteraction {
                 source_index,
                 origin_x: x,
                 origin_y: y,
+                crossed_vertical: false,
             }),
             Some(
                 DockHitTarget::Jirachi
@@ -137,7 +161,7 @@ impl DockInteraction {
             )
             | None => None,
         };
-        scene.set_hovered(target) | scene.set_pressed(target)
+        scene.cancel_drag() | scene.set_hovered(target) | scene.set_pressed(target)
     }
 
     pub fn release(&mut self) {
@@ -155,17 +179,21 @@ impl DockInteraction {
         released_over: Option<DockHitTarget>,
         x: i32,
     ) -> DockInteractionOutcome {
+        // Capture can deliver button-up outside the dock, or before a move
+        // reaches us. Use that final x with the same placement as the preview.
+        let mut changed = self.track_drag(scene, x);
         let pressed = scene.interaction().pressed;
-        let mut changed = scene.set_pressed(None) | scene.set_hovered(released_over);
-        self.candidate = None;
+        changed |= scene.set_pressed(None) | scene.set_hovered(released_over);
+        let candidate = self.candidate.take();
 
         if scene.drag().is_some() {
-            scene.update_drag(x);
             let intent = drop_move(scene).map(DockInteractionIntent::Reorder);
             changed |= scene.cancel_drag();
             return DockInteractionOutcome { changed, intent };
         }
-        let intent = if pressed == released_over {
+        let click = !matches!(pressed, Some(DockHitTarget::Item(_)))
+            || candidate.is_some_and(|press| !press.crossed_vertical);
+        let intent = if click && pressed == released_over {
             pressed.map(DockInteractionIntent::Activate)
         } else {
             None
@@ -182,29 +210,11 @@ fn drop_move<Asset: Clone>(scene: &DockScene<Asset>) -> Option<DockMove> {
         return None;
     }
 
-    // Preserve hidden applications in the model by inserting before the next
-    // visible item, or directly after the last visible item at the right edge.
-    let destination = placement.destination;
-    let slot = destination + usize::from(destination > placement.source);
-    let insertion_slot = layout.items[slot..]
-        .iter()
-        .find(|item| !item.exiting)
-        .map_or_else(
-            || layout.items[destination].source_index.saturating_add(1),
-            |item| item.source_index,
-        );
+    // Anchor to the visible app we crossed. An adjacent model index can
+    // belong to a hidden app, and the saved order can include closed apps.
     Some(DockMove {
         source: layout.items[placement.source].source_index,
-        insertion_slot,
+        target: layout.items[placement.destination].source_index,
+        insert_after: placement.destination > placement.source,
     })
-}
-
-fn threshold_crossed(
-    candidate: DragCandidate,
-    x: i32,
-    y: i32,
-    threshold: DragThreshold,
-) -> bool {
-    candidate.origin_x.abs_diff(x) >= threshold.horizontal
-        || candidate.origin_y.abs_diff(y) >= threshold.vertical
 }
