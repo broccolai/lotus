@@ -35,16 +35,21 @@ $dockSources = @(
     'windows/native/src/applications/activation/restore.rs'
     'windows/native/src/applications/catalog/resolver.rs'
     'windows/native/src/applications/identity.rs'
+    'windows/native/src/applications/tiling/drag.rs'
     'windows/native/src/applications/window_tracker.rs'
     'windows/native/src/applications/window_tracker/enumeration.rs'
     'windows/native/src/applications/window_tracker/events.rs'
+    'windows/native/src/window/dock.rs'
+    'windows/native/src/window/status.rs'
 )
 
-# Mixed-use modules. Only these reviewed, directional Git blob transitions
-# leave Settings identity validation and supervisor startup/completions intact.
+# Mixed-use modules. Review the exact directional change, including any
+# supervisor shortcut checks and wallpaper display queries.
 $dockEdits = @{
     'shell/core/src/application.rs' = 'e5dab55bbd627f1c0105917d860c061dedaa0036 649d9959be4c9788ae2b2300b0b403aed6d6727c'
     'windows/native/src/applications/activation.rs' = '3688af2719b2051791591ce2927526ac64ff2f9f dd1dd219cb2ed44dd406d0df5216bcd81b0c0ccc'
+    'windows/native/src/applications/tiling/board.rs' = '896dc01fe19988abed4f8925572a58e4f9357b76 3011e4eb1237475d93e1443744e8cd73cab41587'
+    'windows/native/src/window/display.rs' = 'bfa13d92321fd2bb6893139969a25ac9b40d2cbe 8e5ca54082038cefd4659a7925a6816ed11a2c52'
 }
 
 function Get-ComponentPlan([string]$tag, $current) {

@@ -32,6 +32,7 @@ pub struct DockWindow {
     surface: DockSurface,
     class: Rc<WindowClass>,
     reservation: Cell<Option<ScreenArea>>,
+    tile_margin: Cell<u32>,
     secondary: RefCell<Vec<(ScreenArea, ScreenRect)>>,
     reservation_revision: Cell<u64>,
 }
@@ -66,6 +67,7 @@ impl DockWindow {
             surface: DockSurface::new(window),
             class,
             reservation: Cell::new(None),
+            tile_margin: Cell::new(0),
             secondary: RefCell::default(),
             reservation_revision: Cell::new(0),
         })
@@ -83,6 +85,18 @@ impl DockWindow {
     pub fn clear_appbar_ownership(&self) {
         self.reservation.set(None);
         self.set_secondary_reservations(Vec::new());
+    }
+
+    pub(crate) fn set_tile_margin(&self, margin: u32) {
+        self.tile_margin.set(margin);
+    }
+
+    pub(crate) fn work_area(
+        &self,
+        display: super::display::Display,
+        dpi: DpiScale,
+    ) -> ScreenArea {
+        display.without_margin(dpi.physical_i32(self.tile_margin.get()))
     }
 
     pub(crate) fn set_secondary_reservations(&self, areas: Vec<(ScreenArea, ScreenRect)>) {
@@ -176,12 +190,13 @@ impl DockWindow {
         let size = ContentSize::new(width, height)?;
         let dpi = DpiScale::from_system(self.dpi());
         let display = primary_display()?;
+        let work = self.work_area(display, dpi);
         // A display broadcast can arrive before the work-area lease is
         // renewed. Do not position against a strip left by the old display.
         let reservation = self
             .reservation
             .get()
-            .filter(|area| current_reservation(*area, display.bounds, display.work_area));
+            .filter(|area| current_reservation(*area, display.bounds, work));
         self.reservation.set(reservation);
         let reserved_gutter = dpi.physical_i32(settings.bottom_offset);
         let bottom_offset = if reservation.is_some() {
@@ -190,7 +205,7 @@ impl DockWindow {
             reserved_gutter
         };
         let (x, y) = normal_position(
-            reservation.unwrap_or(display.work_area),
+            reservation.unwrap_or(work),
             size,
             bottom_offset,
             settings.dock_zone,

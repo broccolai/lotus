@@ -95,6 +95,26 @@ pub struct Display {
 }
 
 impl Display {
+    /// Windows includes Lotus's outer margin in rcWork so standard Maximize
+    /// respects it. The dock itself and layouts that add the margin need the
+    /// underlying work area, with the dock strip still reserved.
+    pub(crate) fn without_margin(self, margin: i32) -> ScreenArea {
+        let work = self.work_area;
+        if margin > 0
+            && work.left.checked_sub(self.bounds.left) == Some(margin)
+            && work.top.checked_sub(self.bounds.top) == Some(margin)
+            && self.bounds.right.checked_sub(work.right) == Some(margin)
+            && self.bounds.bottom.saturating_sub(work.bottom) >= margin
+        {
+            ScreenArea {
+                bottom: work.bottom + margin,
+                ..self.bounds
+            }
+        } else {
+            work
+        }
+    }
+
     pub(crate) fn has_work_area(self, area: ScreenArea) -> bool {
         display_info(self.handle)
             .is_ok_and(|current| current.bounds == self.bounds && current.work_area == area)

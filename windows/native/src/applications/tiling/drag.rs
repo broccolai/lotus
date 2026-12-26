@@ -148,7 +148,7 @@ impl Drag {
             Target::Split(point)
         } else {
             if let Some(bar) = &self.bar
-                && (top > px(108)
+                && (y > bar.area.bottom.saturating_add(px(8))
                     || dx > dpi.physical(184)
                     || bar.work != display.work_area
                     || bar.dpi != dpi)

@@ -516,6 +516,7 @@ impl MessageLoop<'_, '_> {
                 settings.show_on_all_monitors,
                 settings.dock_height(),
                 settings.bottom_offset,
+                settings.tile_margin,
             )
         };
         let previous_reservation = reservation(self.shell.preferences());

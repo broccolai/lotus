@@ -114,16 +114,38 @@ pub(super) struct Monitor {
     pub display: Display,
     pub dpi: u32,
     pub space: Space,
+    workspace: ScreenArea,
 }
 
 impl Monitor {
     pub fn new(display: Display, gaps: (u32, u32)) -> Option<Self> {
-        let dpi = display.dpi().ok()?.dpi();
+        let scale = display.dpi().ok()?;
+        let dpi = scale.dpi();
+        let workspace = display.without_margin(scale.physical_i32(gaps.1));
         Some(Self {
             display,
             dpi,
-            space: Space::new(display.work_area.into(), dpi, gaps.0, gaps.1)?,
+            workspace,
+            space: Space::new(workspace.into(), dpi, gaps.0, gaps.1)?,
         })
+    }
+
+    fn refreshed(self, gaps: (u32, u32)) -> Option<Self> {
+        // A margin edit and its asynchronous work-area broadcast can arrive
+        // in either order. Retain the board only on the same usable desktop.
+        let bounds = self.display.bounds;
+        let now = nearest_display_to_point(bounds.left, bounds.top).ok()?;
+        if now == self.display && now.dpi().ok()?.dpi() == self.dpi {
+            return Some(Self {
+                space: Space::new(self.workspace.into(), self.dpi, gaps.0, gaps.1)?,
+                ..self
+            });
+        }
+        let mut previous = self.display;
+        previous.work_area = now.work_area;
+        let next = Self::new(now, gaps)?;
+        (now == previous && next.workspace == self.workspace && next.dpi == self.dpi)
+            .then_some(next)
     }
 
     fn current(self) -> bool {
@@ -347,9 +369,9 @@ impl Boards {
             {
                 return true;
             }
-            if !board.monitor.current() {
+            let Some(monitor) = board.monitor.refreshed(gaps) else {
                 return false;
-            }
+            };
             let mut next = board.layout.clone();
             for &(key, _) in &board.floating {
                 // Hidden, minimized or on another virtual desktop is not closed.
@@ -362,9 +384,6 @@ impl Boards {
                     next.remove(key);
                 }
             }
-            let Some(monitor) = Monitor::new(board.monitor.display, gaps) else {
-                return false;
-            };
             if next == board.layout && board.monitor == monitor {
                 return true;
             }
