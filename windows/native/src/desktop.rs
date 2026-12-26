@@ -2,6 +2,7 @@ use windows::Win32::System::Shutdown::LockWorkStation;
 
 mod command;
 pub(crate) mod taskbar;
+pub(crate) use command::explorer_ready;
 pub use command::{SystemCommand, return_to_windows};
 mod hover;
 pub use hover::DragHover;

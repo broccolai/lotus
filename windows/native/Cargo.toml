@@ -20,6 +20,7 @@ lotus-framework-update.workspace = true
 lotus-media.workspace = true
 lotus-ui.workspace = true
 lotus-update.workspace = true
+tempfile = "3"
 image.workspace = true
 resvg.workspace = true
 roxmltree.workspace = true

@@ -30,6 +30,7 @@ pub(crate) fn drain_settings_event(context: &mut SettingsEventContext<'_>) -> Op
     let (generation, request, replies) = window.next()?;
     // Onboarding accepts only Setup, and regular sessions cannot submit it.
     let reply = match (window.first_run(), request) {
+        (_, Request::Opened(_)) => None,
         (true, Request::Setup(action)) => {
             submit_setup(&shell.applied, persistence, action, &replies).map(Reply::Setup)
         }

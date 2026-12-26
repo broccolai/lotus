@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use lotus_windows::desktop::host::{self, Action, DesktopHost};
-use lotus_windows::diagnostics::record_message;
+use lotus_windows::diagnostics::{record_error, record_message};
+use lotus_windows::update::LiveTrial;
 use lotus_windows::window::dpi::enable_per_monitor_v2;
 
 use super::Result;
@@ -18,10 +19,13 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
     enable_per_monitor_v2()?;
 
     // On errors, drop the dock and session before the desktop host.
-    let (mut background, mut session) = Session::begin(mode)?;
-    let rehearsal = session.is_none();
-    let mut attempt = None;
-    let mut dock = Dock::start(executable, false, rehearsal, &mut attempt, true)?;
+    let rehearsal = matches!(mode, Mode::Rehearsal);
+    let mut attempt = startup_attempt(executable, rehearsal);
+    let (mut background, mut session) = Session::begin(mode, &mut attempt)?;
+    let mut dock = initial_dock(executable, rehearsal, &mut attempt, session.as_mut())?;
+    let mut trial: Option<LiveTrial> = None;
+    let mut checking = None;
+    let mut testing = false;
     let mut failures = 0;
     let end = loop {
         let action = background.next_action()?;
@@ -30,6 +34,11 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
         }
         match action {
             Action::SignOut => break End::SignOut,
+            Action::Trial(pid) if !rehearsal && trial.is_none() && checking.is_none() => {
+                checking = begin_trial(pid, &dock, session.as_ref());
+            }
+            Action::Trial(_) => {}
+            Action::Restart | Action::RestartSettings(_) if trial.is_some() => {}
             Action::Restart => {
                 attempt = None;
                 dock.stop(Next::Restart { settings: false });
@@ -40,6 +49,7 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
                     dock.stop(Next::Restart { settings: true });
                 }
             }
+            Action::FirstFrame(_) if testing => {}
             Action::FirstFrame(pid) => {
                 if let Some(session) = &mut session
                     && dock.first_frame(pid)
@@ -60,8 +70,33 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
                     session.material_ready(pid);
                 }
             }
-            Action::Return => dock.stop(Next::Quit),
+            Action::Return => {
+                checking = None;
+                trial = None;
+                testing = false;
+                dock.stop(Next::Quit);
+            }
             Action::Tick => {
+                if let Some(candidate) =
+                    checked_trial(&mut checking, &dock, session.as_ref())
+                {
+                    trial = Some(candidate);
+                    dock.stop(Next::Restart { settings: true });
+                }
+                if testing {
+                    if host::another_desktop(dock.id()) {
+                        break End::Return;
+                    }
+                    if let Some(committed) = finish_trial(&mut dock, &mut trial)? {
+                        testing = false;
+                        if committed {
+                            failures = 0;
+                        } else {
+                            dock = Dock::start(executable, true, rehearsal, &mut attempt)?;
+                        }
+                    }
+                    continue;
+                }
                 match tick(
                     &mut dock,
                     session.as_mut(),
@@ -72,13 +107,20 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
                     None => {}
                     Some(Next::Quit) => break End::Return,
                     Some(Next::Restart { settings }) => {
-                        dock = Dock::start(
-                            executable,
-                            settings,
-                            rehearsal,
-                            &mut attempt,
-                            false,
-                        )?;
+                        if let Some(candidate) = &trial {
+                            match Dock::trial(candidate.candidate(), settings) {
+                                Ok(replacement) => {
+                                    dock = replacement;
+                                    testing = true;
+                                    continue;
+                                }
+                                Err(e) => {
+                                    record_error("update.rollback_live", e.as_ref());
+                                    trial = None;
+                                }
+                            }
+                        }
+                        dock = Dock::start(executable, settings, rehearsal, &mut attempt)?;
                     }
                 }
             }
@@ -92,6 +134,95 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
         session.finish(&mut background);
     }
     Ok(end)
+}
+
+fn initial_dock(
+    executable: &Path,
+    rehearsal: bool,
+    attempt: &mut Option<lotus_windows::update::StartupAttempt>,
+    session: Option<&mut Session>,
+) -> Result<Dock> {
+    Dock::start(executable, false, rehearsal, attempt).inspect_err(|_| {
+        if let (Some(session), Some(token)) = (session, attempt.take())
+            && let Err(e) = session.failed_startup(token)
+        {
+            record_message("update.rollback_failure", &e.to_string());
+        }
+    })
+}
+
+fn startup_attempt(
+    executable: &Path,
+    rehearsal: bool,
+) -> Option<lotus_windows::update::StartupAttempt> {
+    if rehearsal {
+        return None;
+    }
+    lotus_windows::update::StartupAttempt::begin(executable).unwrap_or_else(|e| {
+        record_error("update.rollback_begin", &e);
+        None
+    })
+}
+
+type Check = std::sync::mpsc::Receiver<LiveTrial>;
+
+fn begin_trial(pid: u32, dock: &Dock, session: Option<&Session>) -> Option<Check> {
+    if pid != dock.id() || !dock.ready() || !session.is_some_and(Session::update_ready) {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("lotus-verify-update".into())
+        .spawn(move || match LiveTrial::claim(pid) {
+            Ok(candidate) => {
+                let _ = tx.send(candidate);
+            }
+            Err(e) => record_error("update.trial_declined", &e),
+        })
+        .inspect_err(|e| record_error("update.verify_worker", e))
+        .ok()?;
+    Some(rx)
+}
+
+fn checked_trial(
+    check: &mut Option<Check>,
+    dock: &Dock,
+    session: Option<&Session>,
+) -> Option<LiveTrial> {
+    use std::sync::mpsc::TryRecvError;
+    let candidate = match check.as_ref()?.try_recv() {
+        Err(TryRecvError::Empty) => return None,
+        result => {
+            *check = None;
+            result.ok()?
+        }
+    };
+    if !dock.ready() || !session.is_some_and(Session::update_ready) {
+        return None;
+    }
+    candidate
+        .accept(dock.id())
+        .inspect_err(|e| record_error("update.trial_declined", e))
+        .ok()?;
+    Some(candidate)
+}
+
+// Keep the session's recovery budget and grants independent of an uncommitted dock.
+fn finish_trial(dock: &mut Dock, trial: &mut Option<LiveTrial>) -> Result<Option<bool>> {
+    let status = dock.poll()?;
+    if matches!(status, Poll::Waiting) {
+        return Ok(None);
+    }
+    let candidate = trial.take().ok_or("Missing live update transaction")?;
+    if matches!(status, Poll::Responsive { .. }) && dock.ready() {
+        match candidate.commit(dock.id()) {
+            Ok(()) => return Ok(Some(true)),
+            Err(e) => record_error("update.live_commit", &e),
+        }
+    }
+    dock.terminate()?;
+    record_message("update.rollback_live", "Restoring the previous dock");
+    Ok(Some(false))
 }
 
 // A replacement is requested only after the old process has exited.
@@ -156,6 +287,7 @@ fn tick(
             if let Some(session) = session {
                 session.first_frame(dock.id())?;
                 session.confirm_native(desktop);
+                dock.update_ready(session.update_ready());
             }
             if stable {
                 *failures = 0;

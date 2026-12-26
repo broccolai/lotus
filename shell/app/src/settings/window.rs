@@ -26,6 +26,7 @@ pub(crate) type SettingsReplies = SyncSender<Reply>;
 struct Inbox {
     pending: VecDeque<Request>,
     disconnected: bool,
+    acknowledged: bool,
 }
 
 impl Inbox {
@@ -57,6 +58,7 @@ pub(super) struct SettingsWindow {
     generation: u64,
     session: Option<Session>,
     reopen: Option<Reopen>,
+    refused: Option<std::path::PathBuf>,
 }
 
 pub(super) struct Reopen {
@@ -96,7 +98,35 @@ impl SettingsWindow {
             });
             return Ok(true);
         }
-        let mut session = Session::start(settings.into(), updates, desktop_mode, setup)?;
+        let default = std::env::current_exe()?.with_file_name(protocol::EXECUTABLE);
+        let route = (desktop_mode == protocol::DesktopMode::Shell && setup.is_none())
+            .then(|| lotus_windows::update::settings_payload(&default))
+            .filter(|path| path != &default && self.refused.as_ref() != Some(path));
+        let start = |path: &std::path::Path| {
+            Session::start(path, settings.into(), updates, desktop_mode, setup)
+        };
+        let mut session = if let Some(path) = route {
+            match start(&path) {
+                Ok(mut child) => {
+                    child.fallback = Some((
+                        path,
+                        Reopen {
+                            focus: focus.cloned(),
+                            setup,
+                        },
+                    ));
+                    child.watch_opening()?;
+                    child
+                }
+                Err(error) => {
+                    lotus_windows::diagnostics::record_error("settings.route", &error);
+                    self.refused = Some(path);
+                    start(&default)?
+                }
+            }
+        } else {
+            start(&default)?
+        };
         if focus.is_some() && !session.activate(focus) {
             return Ok(false);
         }
@@ -112,7 +142,21 @@ impl SettingsWindow {
     }
 
     pub(super) fn close(&mut self) -> Option<Reopen> {
-        self.session = None;
+        if let Some(mut child) = self.session.take()
+            && let Some((path, fallback)) = child.fallback.take()
+            && !child
+                .inbox
+                .lock()
+                .expect("Settings inbox poisoned")
+                .acknowledged
+        {
+            lotus_windows::diagnostics::record_message(
+                "settings.route",
+                "Retrying the dock's editor",
+            );
+            self.refused = Some(path);
+            self.reopen.get_or_insert(fallback);
+        }
         self.reopen.take()
     }
 
@@ -217,6 +261,7 @@ struct Session {
     replies: SettingsReplies,
     images: ImageDraft,
     first_run: bool,
+    fallback: Option<(std::path::PathBuf, Reopen)>,
 }
 
 impl Session {
@@ -230,19 +275,49 @@ impl Session {
         }
     }
 
+    fn watch_opening(&self) -> io::Result<()> {
+        let inbox = Arc::downgrade(&self.inbox);
+        let wake = UiThreadWake::settings_persistence();
+        thread::Builder::new()
+            .name("lotus-editor-start".into())
+            .spawn(move || {
+                thread::sleep(std::time::Duration::from_secs(20));
+                if let Some(inbox) = inbox.upgrade() {
+                    let mut state = inbox.lock().expect("Settings inbox poisoned");
+                    if !state.acknowledged && !state.disconnected {
+                        state.disconnected = true;
+                        drop(state);
+                        let _ = wake.wake();
+                    }
+                }
+            })?;
+        Ok(())
+    }
+
     fn start(
+        executable: &std::path::Path,
         settings: SettingsSnapshot,
         updates: protocol::UpdateState,
         desktop_mode: lotus_settings_protocol::DesktopMode,
         setup: Option<SetupOptions>,
     ) -> io::Result<Self> {
-        let executable = std::env::current_exe()?.with_file_name(protocol::EXECUTABLE);
-        let executable = if desktop_mode == protocol::DesktopMode::Shell {
-            lotus_windows::update::settings_payload(&executable)
+        let routed =
+            executable != std::env::current_exe()?.with_file_name(protocol::EXECUTABLE);
+        let mut command = Command::new(executable);
+        let expected = if routed {
+            command.env("LOTUS_SETTINGS_HANDSHAKE", "1");
+            Some(
+                executable
+                    .parent()
+                    .and_then(std::path::Path::file_name)
+                    .and_then(std::ffi::OsStr::to_str)
+                    .ok_or_else(|| io::Error::other("Invalid editor version"))?
+                    .to_owned(),
+            )
         } else {
-            executable
+            None
         };
-        let child = Command::new(executable)
+        let child = command
             .arg(protocol::ARGUMENT)
             .args(setup.is_some().then_some(protocol::FIRST_RUN))
             .stdin(Stdio::piped())
@@ -258,6 +333,7 @@ impl Session {
             replies,
             images: ImageDraft::default(),
             first_run: setup.is_some(),
+            fallback: None,
         };
         let reader = session
             .child
@@ -296,6 +372,17 @@ impl Session {
             .name("lotus-settings-reader".into())
             .spawn(move || {
                 let mut reader = BufReader::new(reader);
+                if let Some(expected) = expected {
+                    if !matches!(protocol::read(&mut reader), Ok(Some(Request::Opened(version))) if version == expected) {
+                        disconnect(&inbox, wake);
+                        return;
+                    }
+                    let mut state = inbox.lock().expect("Settings inbox poisoned");
+                    if state.disconnected {
+                        return;
+                    }
+                    state.acknowledged = true;
+                }
                 while let Ok(Some(request)) = protocol::read(&mut reader) {
                     let mut state = inbox.lock().expect("Settings inbox poisoned");
                     if !state.enqueue(request) {

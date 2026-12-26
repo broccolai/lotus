@@ -39,6 +39,8 @@ pub(super) fn check_target(root: &Path, target: &str) -> Result<Option<Selection
             SHELL,
             DOCK,
             "lotus-settings.exe",
+            lotus_update::package::MANIFEST,
+            "lotus-notices.txt",
             POST_INSTALL_HEALTH_MARKER_NAME,
         ] {
             if !plain(&dir.join(name))? {
@@ -66,7 +68,7 @@ pub(super) fn supervisor_version(root: &Path) -> Result<String, Error> {
 
 // Setup's DisplayVersion can advance before publication. Read the exact
 // prerelease string emitted by windows/resource.rs, not the numeric tuple.
-fn product_version(image: &Path) -> Result<String, Error> {
+pub(super) fn product_version(image: &Path) -> Result<String, Error> {
     let name = HSTRING::from(image);
     // SAFETY: The path is terminated and the buffer holds at least size bytes.
     let size = unsafe { GetFileVersionInfoSizeW(&name, None) };

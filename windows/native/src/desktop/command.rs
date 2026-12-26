@@ -1,5 +1,6 @@
 mod recovery;
 
+pub(crate) use recovery::explorer_ready;
 pub use recovery::return_to_windows;
 
 use crate::applications::activation::{ActivationError, LaunchTicket, launch_target};

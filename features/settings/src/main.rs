@@ -407,6 +407,9 @@ impl Settings {
             }) => {
                 self.confirm_close = None;
                 self.deferred_close = None;
+                if connection::acknowledge_open().is_err() {
+                    return self.receive(None);
+                }
                 self.version = version;
                 let mut session = Session::new(settings);
                 if matches!(updates, UpdateState::Preparing { .. }) {

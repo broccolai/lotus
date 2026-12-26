@@ -41,6 +41,7 @@ pub enum Action {
     FirstFrame(u32),
     Restart,
     RestartSettings(u32),
+    Trial(u32),
     Material(bool),
     MaterialReady(u32),
     Return,
@@ -201,6 +202,11 @@ impl DesktopHost {
                         if let Ok(pid) = u32::try_from(message.parameter()) {
                             return Ok(Action::FirstFrame(pid));
                         }
+                    }
+                    super::TRIAL if !self.rehearsal => {
+                        return Ok(Action::Trial(
+                            u32::try_from(message.parameter()).unwrap_or_default(),
+                        ));
                     }
                     RESTART => {
                         return Ok(Action::RestartSettings(

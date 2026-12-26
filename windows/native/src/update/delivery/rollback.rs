@@ -22,6 +22,7 @@ use crate::update::{
     POST_INSTALL_HEALTH_MARKER_NAME as MARKER, lock_update_journal, owner,
 };
 
+const PREPARED: &str = "lotus-rollback.next.json";
 const STATE: &str = "lotus-rollback.json";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 type Hash = [u8; 32];
@@ -48,7 +49,7 @@ enum Phase {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+pub(super) struct Record {
     launcher: Hash,
     receipt: Option<Hash>,
     current: Release,
@@ -131,7 +132,7 @@ impl Release {
 
 // Canonical pre.13 bytes can identify a healthy baseline. Only a new writer's
 // generation can identify a failure trial. Unknown routing cannot round-trip.
-fn receipt(root: &Path) -> Result<Option<Hash>, Error> {
+pub(super) fn receipt(root: &Path) -> Result<Option<Hash>, Error> {
     let path = root.join(RECEIPT);
     if !plain(&path)? {
         return Ok(None);
@@ -149,7 +150,21 @@ fn receipt(root: &Path) -> Result<Option<Hash>, Error> {
 
 fn read(root: &Path) -> Result<Option<Record>, Error> {
     plain(root)?;
-    let path = root.join(STATE);
+    let current = load(root, STATE)?;
+    if plain(&root.join(PREPARED))?
+        && let Some(prepared) = load(root, PREPARED)?
+        && current
+            .as_ref()
+            .is_none_or(|c| c.receipt != prepared.receipt)
+        && prepared.selected(root)?
+    {
+        return Ok(Some(prepared));
+    }
+    Ok(current)
+}
+
+fn load(root: &Path, name: &str) -> Result<Option<Record>, Error> {
+    let path = root.join(name);
     plain(&path)?;
     JsonFile::new(&path)
         .with_limit(8192)
@@ -160,7 +175,11 @@ fn read(root: &Path) -> Result<Option<Record>, Error> {
 
 impl Record {
     fn save(&self, root: &Path) -> Result<(), Error> {
-        let path = root.join(STATE);
+        self.store(root, STATE)
+    }
+
+    fn store(&self, root: &Path, name: &str) -> Result<(), Error> {
+        let path = root.join(name);
         plain(&path)?;
         JsonFile::new(&path)
             .with_limit(8192)
@@ -193,7 +212,7 @@ impl Record {
     }
 }
 
-fn generation() -> Result<String, Error> {
+pub(super) fn generation() -> Result<String, Error> {
     // SAFETY: CoCreateGuid has no input pointers or apartment requirement.
     Ok(format!(
         "{:?}",
@@ -202,51 +221,56 @@ fn generation() -> Result<String, Error> {
 }
 
 pub(super) fn publish(root: &Path, mut next: Selection) -> Result<(), Error> {
-    next.generation = Some(generation()?);
-    // Even a damaged sidecar must not strand a successfully staged release.
-    // Replace it with a durable tombstone before publishing a new generation.
-    let mut previous = read(root).ok().flatten();
-    if let Some(old) = &mut previous {
-        if old.selected(root).unwrap_or(false) {
-            if old.phase == Phase::Healthy {
-                old.prior = Some(old.current.clone());
-            }
-            old.phase = Phase::Closed;
-            old.save(root)?;
-        } else {
-            previous = None;
-        }
-    }
-    if previous.is_none() && plain(&root.join(STATE))? {
-        JsonFile::new(&root.join(STATE))
-            .write(&(), JsonFormat::Compact, WriteMode::Replace)
-            .map_err(delivery)?;
-    }
-    write_selection(root, &next)?;
-    // A failed arm cannot turn a committed update into a failed installation.
-    if let Some(old) = previous
-        && let Err(error) = arm(root, &next, old)
-    {
-        crate::diagnostics::record_error("update.rollback_arm", &error);
-    }
-    Ok(())
+    let record = prepare(root, &mut next)?;
+    commit(root, &next, &record)
 }
 
-fn arm(root: &Path, next: &Selection, old: Record) -> Result<(), Error> {
-    let mut record = Record {
-        launcher: old.launcher,
-        receipt: Some(Sha256::digest(serde_json::to_vec(next).map_err(delivery)?).into()),
-        current: identify(root, false, &next.version)?,
-        prior: old.prior,
-        phase: Phase::Armed,
-    };
-    if record.fallback(root)?.is_none() {
-        // A future complete sign-in can establish a baseline even when
-        // the previous release is no longer usable.
-        record.phase = Phase::Closed;
-        record.prior = None;
+pub(super) fn prepare(root: &Path, next: &mut Selection) -> Result<Record, Error> {
+    next.generation = Some(generation()?);
+    // Preserve the committed generation until the single boot pointer flips.
+    // If a previous commit stopped mid-promotion, finish it before reusing PREPARED.
+    plain(&root.join(STATE))?;
+    let mut prior = None;
+    if let Some(old) = read(root)?
+        && old.selected(root)?
+    {
+        if plain(&root.join(PREPARED))? {
+            old.save(root)?;
+        }
+        prior = if old.phase == Phase::Healthy {
+            Some(old.current)
+        } else {
+            old.prior
+        };
     }
-    record.save(root)
+    let current = identify(root, false, &next.version)?;
+    if !current.pending(root)? {
+        return Err(Error::InvalidSource);
+    }
+    let record = Record {
+        launcher: hash(&root.join(SHELL))?,
+        receipt: Some(Sha256::digest(serde_json::to_vec(&next).map_err(delivery)?).into()),
+        current,
+        phase: if prior.is_some() {
+            Phase::Armed
+        } else {
+            Phase::Closed
+        },
+        prior,
+    };
+    Ok(record)
+}
+
+pub(super) fn commit(root: &Path, next: &Selection, record: &Record) -> Result<(), Error> {
+    record.store(root, PREPARED)?;
+    write_selection(root, next)?;
+    match record.save(root) {
+        Ok(()) => {
+            let _ = fs::remove_file(root.join(PREPARED));
+        }
+        Err(error) => crate::diagnostics::record_error("update.rollback_arm", &error),
+    }
+    Ok(())
 }
 
 /// Held by the sign-in event loop only until a responsive frame, intentional
@@ -393,11 +417,22 @@ pub(in crate::update) fn checking() -> Result<Option<PathBuf>, Error> {
     Ok(None)
 }
 
+pub(super) fn healthy(root: &Path) -> Result<bool, Error> {
+    let Some(record) = read(root)? else {
+        return Ok(false);
+    };
+    Ok(record.phase == Phase::Healthy
+        && record.current.version == VERSION
+        && record.prior.is_none()
+        && record.selected(root)?
+        && !record.current.pending(root)?)
+}
+
 pub(in crate::update) fn confirm() -> Result<(), Error> {
     if let Some(root) = checking()?
         && let Some(mut record) = read(&root)?
         && record.current == identify(&root, record.current.fixed, VERSION)?
-        && host::Supervisor::inherited().is_some_and(|s| s.confirmed_sign_in_ready())
+        && host::Supervisor::inherited().is_some_and(|s| s.update_ready())
     {
         // Both a cleared marker and the exact pending version are valid
         // for a new positive readiness signal.
@@ -405,8 +440,9 @@ pub(in crate::update) fn confirm() -> Result<(), Error> {
         record.phase = Phase::Healthy;
         record.prior = None;
         record.save(&root)?;
+        return Ok(());
     }
-    Ok(())
+    Err(Error::StaleHealthCompletion)
 }
 
 /// Reject a directly invoked trial before it can claim sign-in permission.
@@ -513,4 +549,46 @@ pub fn recover_startup(
     };
     restored.save(&root)?;
     Ok(Some(target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DOCK, MARKER, PREPARED, Phase, Record, SHELL, Selection, fs, hash, identify,
+        prepare, read, write_selection,
+    };
+    use crate::update::InstallTiming;
+
+    #[test]
+    fn interrupted_commit_follows_exact_boot_pointer() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let version = "2.0.0-pre.21";
+        let dir = root.join("releases").join(version);
+        fs::create_dir_all(&dir).unwrap();
+        for name in [SHELL, DOCK, "lotus-settings.exe"] {
+            fs::write(root.join(name), name).unwrap();
+            fs::write(dir.join(name), version).unwrap();
+        }
+        fs::write(dir.join(MARKER), version).unwrap();
+        let baseline = Record {
+            launcher: hash(&root.join(SHELL)).unwrap(),
+            receipt: None,
+            current: identify(root, true, "2.0.0-pre.20").unwrap(),
+            prior: None,
+            phase: Phase::Healthy,
+        };
+        baseline.save(root).unwrap();
+        let mut route =
+            Selection::for_update(version.into(), InstallTiming::RestartDock, None);
+        let mut next = prepare(root, &mut route).unwrap();
+        next.store(root, PREPARED).unwrap();
+        assert_eq!(read(root).unwrap(), Some(baseline.clone()));
+        write_selection(root, &route).unwrap();
+        assert_eq!(read(root).unwrap(), Some(next.clone()));
+        assert_eq!(next.fallback(root).unwrap(), Some(&baseline.current));
+        next.phase = Phase::Failed;
+        next.save(root).unwrap();
+        assert_eq!(read(root).unwrap(), Some(next));
+    }
 }

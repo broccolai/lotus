@@ -54,11 +54,15 @@ pub(super) struct Session {
     startup: Option<Startup>,
     services: Services,
     probe: SessionProbe,
+    requires_services: bool,
     warn_on_degradation: bool,
 }
 
 impl Session {
-    pub(super) fn begin(mode: Mode) -> Result<(DesktopHost, Option<Self>)> {
+    pub(super) fn begin(
+        mode: Mode,
+        attempt: &mut Option<lotus_windows::update::StartupAttempt>,
+    ) -> Result<(DesktopHost, Option<Self>)> {
         let warn_on_degradation = matches!(mode, Mode::Full(..));
         let (daily, native) = match mode {
             Mode::Rehearsal => {
@@ -68,13 +72,26 @@ impl Session {
             Mode::Daily(grant, native) => (Some(grant), native),
             Mode::Full(grant, native) => (Some(grant), Native::Recurring(native)),
         };
+        let requires_services = matches!(native, Native::Recurring(_) | Native::Trial);
+        let mut failed = || {
+            if let Some(token) = attempt.take() {
+                let result = if let Some(grant) = &daily {
+                    grant.failed_startup(token)
+                } else {
+                    token.exhausted().map_err(Into::into)
+                };
+                if let Err(e) = result {
+                    record_message("update.rollback_failure", &e.to_string());
+                }
+            }
+        };
         let mode = match native {
             Native::Recurring(_) => DesktopMode::Windows,
             Native::DesktopOnly => DesktopMode::BrowserOnly,
             Native::Off | Native::Trial => DesktopMode::Wallpaper,
         };
         let started = Instant::now();
-        let desktop = DesktopHost::create(mode)?;
+        let desktop = DesktopHost::create(mode).inspect_err(|_| failed())?;
         let desktop_created = Instant::now();
         let probe = SessionProbe::begin();
         let (services, mode_name) = match native {
@@ -94,7 +111,9 @@ impl Session {
             ),
             Native::Recurring(grant) => (
                 Services::active(
-                    Controller::Local(NativeController::begin_desktop()?),
+                    Controller::Local(
+                        NativeController::begin_desktop().inspect_err(|_| failed())?,
+                    ),
                     Some(grant),
                 ),
                 "Recurring local controller",
@@ -110,6 +129,7 @@ impl Session {
             services,
             probe,
             warn_on_degradation,
+            requires_services,
         };
         if desktop.has_desktop_view()
             && !desktop.original_desktop_ready()
@@ -123,6 +143,18 @@ impl Session {
             session.material(true);
         }
         Ok((desktop, Some(session)))
+    }
+
+    pub(super) fn update_ready(&self) -> bool {
+        self.startup.is_none()
+            && (!self.requires_services
+                || matches!(
+                    self.services,
+                    Services::Active {
+                        check: ServiceCheck::Passed,
+                        ..
+                    }
+                ))
     }
 
     pub(super) fn material(&mut self, enable: bool) {

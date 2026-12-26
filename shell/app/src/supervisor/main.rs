@@ -68,6 +68,10 @@ fn run() -> Result<()> {
         Some("--repair-welcome") => return host::setup::apply_repair(&executable),
         Some("--select-lotus") => return host::setup::apply(&executable, true),
         Some("--restore-windows") => return host::setup::apply(&executable, false),
+        Some("--remove-update-files") => {
+            let _profile = permission::claim_profile()?;
+            return Ok(lotus_windows::update::uninstall_releases()?);
+        }
         Some("--check-installed-update") => {
             return Ok(lotus_windows::update::check_installed_update()?);
         }

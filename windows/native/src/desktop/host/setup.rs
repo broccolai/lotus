@@ -42,7 +42,7 @@ fn launcher(exe: &Path) -> Result<PathBuf> {
         .join("releases")
         .join(env!("CARGO_PKG_VERSION"))
         .join("lotus-shell.exe");
-    if exe != fixed && exe != versioned {
+    if exe != fixed && exe != versioned && exe != root.join("lotus-recovery.exe") {
         return Err("Use the installed Lotus desktop choice with the same account.".into());
     }
     Ok(fixed)

@@ -5,11 +5,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+pub use delivery::cleanup::uninstall_releases;
 use delivery::rollback;
 pub use delivery::rollback::{StartupAttempt, failed_startup, recover_startup};
 pub use delivery::{
-    boot_payload, check_installed_update, dock_payload, installed_root, installed_version,
-    pending_sign_in, settings_payload, stage_installed_update, start_install,
+    LiveTrial, boot_payload, check_installed_update, dock_payload, installed_root,
+    installed_version, pending_sign_in, settings_payload, stage_installed_update,
+    start_install,
 };
 pub use lotus_core::settings::UpdateChannel;
 use lotus_framework_storage::{JsonError, JsonFile, JsonFormat, WriteMode};
@@ -58,6 +60,7 @@ impl UpdateChecker {
                 current_version,
                 std::env::var("LOTUS_SUPERVISOR_VERSION").ok(),
                 channel,
+                delivery::bundle::plan_offer,
                 self.wake(),
             )
             .map_err(UpdateStartError::Thread)
@@ -190,6 +193,9 @@ pub fn complete_post_install_runtime_readiness(
                 "update.runtime_readiness",
                 "the installed runtime produced a usable frame and made UI progress",
             );
+            if let Err(e) = delivery::cleanup::after_health() {
+                crate::diagnostics::record_error("update.cleanup", &e);
+            }
             for error in cleanup_stale_staging() {
                 crate::diagnostics::record_error("update.cleanup_stale", &error);
             }
@@ -201,9 +207,18 @@ pub fn complete_post_install_runtime_readiness(
 fn commit_post_install_runtime_readiness(
     health: &PostInstallHealthCheck,
 ) -> Result<(), UpdateInstallError> {
+    let supervisor = crate::desktop::host::Supervisor::inherited()
+        .ok_or(UpdateInstallError::StaleHealthCompletion)?;
+    let started = std::time::Instant::now();
+    while !supervisor.update_ready() {
+        if started.elapsed().as_secs() >= 40 || !supervisor.is_attached() {
+            return Err(UpdateInstallError::StaleHealthCompletion);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let _journal_guard = lock_update_journal()?;
 
-    if health.expected_version != env!("CARGO_PKG_VERSION") {
+    if !supervisor.update_ready() || health.expected_version != env!("CARGO_PKG_VERSION") {
         return Err(UpdateInstallError::StaleHealthCompletion);
     }
     let marker = post_install_health_marker()?;

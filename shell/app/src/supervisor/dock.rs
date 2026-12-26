@@ -50,7 +50,6 @@ impl Dock {
         settings: bool,
         rehearsal: bool,
         attempt: &mut Option<StartupAttempt>,
-        initial: bool,
     ) -> Result<Self> {
         if dock_blocked() || host::ending_session() {
             return Err("A desktop appeared or sign-out began during startup".into());
@@ -60,18 +59,27 @@ impl Dock {
         } else {
             lotus_windows::update::dock_payload(executable)?
         };
-        if initial && !rehearsal {
-            match StartupAttempt::begin(&payload) {
-                Ok(startup) => *attempt = startup,
-                Err(error) => record_error("update.rollback_begin", &error),
-            }
-        } else if attempt
+        if attempt
             .as_ref()
             .is_some_and(|a| !a.replacement_matches(&payload))
         {
             *attempt = None;
         }
-        let mut command = Command::new(&payload);
+        let mut command = Command::new(payload);
+        command.env_remove("LOTUS_VERIFY_SWAP");
+        Self::spawn(command, settings, rehearsal)
+    }
+
+    pub(super) fn trial(payload: &Path, settings: bool) -> Result<Self> {
+        let mut command = Command::new(payload);
+        command.env("LOTUS_VERIFY_SWAP", "1");
+        Self::spawn(command, settings, false)
+    }
+
+    fn spawn(mut command: Command, settings: bool, rehearsal: bool) -> Result<Self> {
+        if dock_blocked() || host::ending_session() {
+            return Err("Desktop no longer available".into());
+        }
         command.arg("--standalone-shell");
         host::attach(&mut command, rehearsal);
         if settings {
@@ -103,8 +111,12 @@ impl Dock {
         self.report.dock_failure(consecutive, retry);
     }
 
+    pub(super) fn update_ready(&self, ready: bool) {
+        self.claim.update_ready(ready && self.ready());
+    }
+
     pub(super) fn ready(&self) -> bool {
-        matches!(self.phase, Phase::Ready { .. }) && self.misses == 0
+        matches!(self.phase, Phase::Ready { published: true }) && self.misses == 0
     }
 
     pub(super) fn quitting(&self) -> bool {
@@ -222,7 +234,7 @@ impl Dock {
         })
     }
 
-    fn terminate(&mut self) -> Result<()> {
+    pub(super) fn terminate(&mut self) -> Result<()> {
         // Only terminate the child represented by our process handle.
         if self.child.try_wait()?.is_none() {
             self.child.kill()?;

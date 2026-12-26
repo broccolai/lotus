@@ -42,9 +42,11 @@ use crate::{NativeError, WindowHandle};
 
 const CLASS: PCWSTR = w!("Lotus.DesktopHost");
 const DOCK: PCWSTR = w!("Lotus.Standalone.Dock");
+const HEALTHY: PCWSTR = w!("Lotus.Standalone.ServicesConfirmed");
 const RESPONSIVE_DOCK: PCWSTR = w!("Lotus.Standalone.ResponsiveDock");
 const READY: PCWSTR = w!("Lotus.Standalone.Ready");
 const RESTART: u32 = WM_APP + 52;
+const TRIAL: u32 = WM_APP + 62;
 const FIRST_FRAME: u32 = WM_APP + 60;
 
 /// The folder predates daily sign-in. Keep the live profile and its launch
@@ -150,9 +152,14 @@ pub(crate) fn replaces_snap() -> bool {
     })
 }
 
+pub(crate) fn supports_trials() -> bool {
+    std::env::var("LOTUS_LIVE_UPDATE").as_deref() == Ok("1")
+}
+
 pub fn attach(command: &mut std::process::Command, rehearsal: bool) {
     command
         .env(SUPERVISOR, std::process::id().to_string())
+        .env("LOTUS_LIVE_UPDATE", "1")
         .env("LOTUS_SUPERVISOR_VERSION", env!("CARGO_PKG_VERSION"))
         .env_remove(SIGN_IN)
         .env_remove(TILING);
@@ -239,6 +246,13 @@ impl Supervisor {
             })
     }
 
+    pub(crate) fn update_ready(&self) -> bool {
+        self.confirmed_sign_in_ready()
+            && self.window().is_some_and(|window| unsafe {
+                GetPropW(window, HEALTHY).0.addr() == std::process::id() as usize
+            })
+    }
+
     fn owned_shell(&self) -> Option<HWND> {
         if !self.sign_in {
             return None;
@@ -301,6 +315,14 @@ impl Supervisor {
     }
 
     pub fn request_restart(&self) -> std::io::Result<()> {
+        self.post_restart(RESTART)
+    }
+
+    pub(crate) fn request_trial(&self) -> std::io::Result<()> {
+        self.post_restart(TRIAL)
+    }
+
+    fn post_restart(&self, message: u32) -> std::io::Result<()> {
         let window = self
             .window()
             .ok_or_else(|| std::io::Error::other("Desktop host exited"))?;
@@ -308,7 +330,7 @@ impl Supervisor {
             PostMessageW(Some(window), WM_CANCELMODE, WPARAM(0), LPARAM(0))?;
             PostMessageW(
                 Some(window),
-                RESTART,
+                message,
                 WPARAM(std::process::id() as usize),
                 LPARAM(0),
             )?;
@@ -516,6 +538,22 @@ fn claimed_dock(window: HWND) -> u32 {
 }
 
 impl DockClaim {
+    pub fn update_ready(&self, ready: bool) {
+        // SAFETY: Only this supervisor owns the host. Bind proof to its current child.
+        unsafe {
+            if claimed_dock(self.window) != self.pid {
+                return;
+            }
+            let previous = GetPropW(self.window, HEALTHY).0.addr();
+            if ready && previous != self.pid as usize {
+                let marker = HANDLE(std::ptr::without_provenance_mut(self.pid as usize));
+                let _ = SetPropW(self.window, HEALTHY, Some(marker));
+            } else if !ready && previous != 0 {
+                let _ = RemovePropW(self.window, HEALTHY);
+            }
+        }
+    }
+
     pub fn publish(pid: u32) -> Result<Self, NativeError> {
         let window = unsafe { FindWindowW(CLASS, PCWSTR::null())? };
         if pid == 0 || window_pid(window) != Some(std::process::id()) {
@@ -526,6 +564,7 @@ impl DockClaim {
         }
         // SAFETY: Clear the preceding generation's readiness first.
         unsafe {
+            let _ = RemovePropW(window, HEALTHY);
             let _ = RemovePropW(window, RESPONSIVE_DOCK);
             SetPropW(
                 window,
@@ -556,6 +595,7 @@ impl Drop for DockClaim {
         if claimed_dock(self.window) == self.pid {
             // SAFETY: The host outlives the dock and its retained process handle.
             unsafe {
+                let _ = RemovePropW(self.window, HEALTHY);
                 let _ = RemovePropW(self.window, RESPONSIVE_DOCK);
                 let _ = RemovePropW(self.window, DOCK);
             }

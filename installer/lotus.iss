@@ -34,7 +34,13 @@ VersionInfoVersion={#MyVersionInfoVersion}
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyVersionInfoVersion}
 
+#define PackageDir GetEnv("LOTUS_PACKAGE_DIR")
 [Files]
+Source: "..\target\release\lotus-shell.exe"; DestDir: "{app}"; DestName: "lotus-recovery.exe"; Flags: ignoreversion
+Source: "{#PackageDir}\lotus-package.json"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion onlyifdoesntexist; Check: IsPayloadUpdate
+Source: "{#PackageDir}\lotus-notices.txt"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion onlyifdoesntexist; Check: IsPayloadUpdate
+Source: "{#PackageDir}\lotus-package.json"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsPayloadUpdate
+Source: "{#PackageDir}\lotus-notices.txt"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsPayloadUpdate
 Source: "..\target\release\lotus-settings.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsPayloadUpdate
 Source: "..\target\release\lotus-settings.exe"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion onlyifdoesntexist; Check: IsPayloadUpdate
 Source: "..\target\release\lotus.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsPayloadUpdate
@@ -61,7 +67,12 @@ Type: files; Name: "{group}\lotus.lnk"
 Type: files; Name: "{app}\lotus-release.json"; Check: not IsPayloadUpdate
 Type: files; Name: "{app}\lotus-rollback.json"; Check: not IsPayloadUpdate
 
+Type: files; Name: "{app}\lotus-rollback.next.json"; Check: not IsPayloadUpdate
+
 [UninstallDelete]
+Type: files; Name: "{app}\lotus-rollback.next.json"
+Type: files; Name: "{app}\lotus-live.lock"
+Type: files; Name: "{app}\lotus-live.json"
 Type: files; Name: "{app}\lotus-release.json"
 Type: files; Name: "{app}\lotus-rollback.json"
 Type: files; Name: "{app}\lotus-first-run.pending"
@@ -71,8 +82,8 @@ Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: 
 Filename: "{app}\lotus-shell.exe"; Parameters: "--choose-desktop"; Description: "Use Lotus at sign-in (admin approval)"; Check: OfferDesktopChoice(True); Flags: postinstall skipifsilent runasoriginaluser nowait unchecked
 
 [Icons]
-Name: "{group}\Lotus desktop choice"; Filename: "{code:PayloadDir}\lotus-shell.exe"; Parameters: "--choose-desktop"
-Name: "{group}\Restore Windows at sign-in"; Filename: "{code:PayloadDir}\lotus-shell.exe"; Parameters: "--restore-desktop"
+Name: "{group}\Lotus desktop choice"; Filename: "{app}\lotus-recovery.exe"; Parameters: "--choose-desktop"
+Name: "{group}\Restore Windows at sign-in"; Filename: "{app}\lotus-recovery.exe"; Parameters: "--restore-desktop"
 Name: "{group}\Lotus setup and recovery"; Filename: "{app}\Lotus setup and recovery.txt"
 
 [Code]
@@ -234,6 +245,8 @@ begin
     MatchesPayloadFile('lotus.exe', '{#GetSHA256OfFile("..\target\release\lotus.exe")}') and
     MatchesPayloadFile('lotus-shell.exe', '{#GetSHA256OfFile("..\target\release\lotus-shell.exe")}') and
     MatchesPayloadFile('lotus-settings.exe', '{#GetSHA256OfFile("..\target\release\lotus-settings.exe")}') and
+    MatchesPayloadFile('lotus-package.json', '{#GetSHA256OfFile(PackageDir + "\lotus-package.json")}') and
+    MatchesPayloadFile('lotus-notices.txt', '{#GetSHA256OfFile(PackageDir + "\lotus-notices.txt")}') and
     MatchesPayloadFile('lotus-health.pending', '{#GetSHA256OfFile(FrameworkHealthMarker)}');
 end;
 
@@ -476,7 +489,17 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Status: Integer;
 begin
   if CurUninstallStep = usUninstall then
+  begin
     RemoveLegacyStartupEntry();
+    { Remove the pointer only during a confirmed uninstall. Direct packages
+      are outside Inno's file list. The helper verifies each one independently. }
+    DeleteFile(ExpandConstant('{app}\lotus-release.json'));
+    if not Exec(ExpandConstant('{app}\lotus-recovery.exe'), '--remove-update-files',
+        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Status) or (Status <> 0) then
+      Log('Retained unverified update files.');
+  end;
 end;

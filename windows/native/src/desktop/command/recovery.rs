@@ -143,6 +143,11 @@ impl Phase {
     }
 }
 
+pub(crate) fn explorer_ready() -> bool {
+    host::windows_directory()
+        .is_ok_and(|dir| matches!(observe(&dir.join("explorer.exe")), State::Ready))
+}
+
 fn observe(explorer: &Path) -> State {
     let Some(owner @ (desktop, pid)) = host::desktop_owner() else {
         return if shell_present() {

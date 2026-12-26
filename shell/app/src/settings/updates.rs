@@ -282,10 +282,12 @@ fn install(
         UpdateIssue::InstallFailed
     })?;
     let plan = schedule(staged.timing);
-    if !matches!(
-        plan,
-        UpdateSchedule::RestartRequested | UpdateSchedule::RestartAndSignIn
-    ) {
+    if staged.package.is_some()
+        || !matches!(
+            plan,
+            UpdateSchedule::RestartRequested | UpdateSchedule::RestartAndSignIn
+        )
+    {
         return Ok(plan);
     }
     match supervisor.request_restart() {

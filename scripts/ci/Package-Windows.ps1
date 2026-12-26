@@ -64,9 +64,14 @@ Compress-Archive -Path "$stage\*" -DestinationPath $archive
 $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $(Split-Path $archive -Leaf)" | Set-Content "$archive.sha256" -Encoding ascii
 
-$setup = ./vendor/lotus-framework/scripts/Build-WindowsInstaller.ps1 `
-    -Product lotus -Version $Version -Script installer/lotus.iss `
-    -OutputDirectory $OutputDirectory -MaximumInstallerBytes 64MB
+./scripts/ci/Write-UpdatePackage.ps1 -Version $Version -Stage $stage -Destination $bundle
+$oldPackage = $env:LOTUS_PACKAGE_DIR
+try {
+    $env:LOTUS_PACKAGE_DIR = (Resolve-Path -LiteralPath $stage).ProviderPath
+    $setup = ./vendor/lotus-framework/scripts/Build-WindowsInstaller.ps1 `
+        -Product lotus -Version $Version -Script installer/lotus.iss `
+        -OutputDirectory $OutputDirectory -MaximumInstallerBytes 64MB
+} finally { $env:LOTUS_PACKAGE_DIR = $oldPackage }
 foreach ($exe in $executables) {
     if ((Get-FileHash -LiteralPath $exe.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path $stage $exe.Name)).Hash) {
         throw "$($exe.Name) changed while packaging"

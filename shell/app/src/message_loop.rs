@@ -122,6 +122,8 @@ impl MessageLoop<'_, '_> {
             if self.graphics.health() == GraphicsDeviceHealth::Lost {
                 self.schedule_graphics_recovery()?;
             } else {
+                // A worker can become ready on a wake with no new paint.
+                self.publish_first_frame()?;
                 self.complete_post_install_health_if_ready();
             }
         }
@@ -183,6 +185,13 @@ impl MessageLoop<'_, '_> {
     // Keep readiness pending through recovery, including on a quiet desktop.
     fn publish_first_frame(&mut self) -> Result<(), AppError> {
         if self.awaiting_first_frame && self.dock_ready() && !self.primary_dock.is_dirty() {
+            // The old dock is still selected until the replacement can actually
+            // handle input, track windows and own the reserved desktop area.
+            if std::env::var_os("LOTUS_VERIFY_SWAP").is_some()
+                && (!self.runtime_ready() || !self.runtime.integration.owns_work_area())
+            {
+                return Ok(());
+            }
             lotus_windows::desktop::host::ready(self.primary_dock.window().handle())?;
             self.awaiting_first_frame = false;
             if self.runtime.open_onboarding
@@ -457,7 +466,6 @@ impl MessageLoop<'_, '_> {
                         &format!("generation={}", self.graphics.generation()),
                     );
                 }
-                self.publish_first_frame()?;
             }
         }
         METRICS.record_ui_work(drained, synced, frame.is_some());

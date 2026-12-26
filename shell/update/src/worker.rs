@@ -47,6 +47,7 @@ impl UpdateWorker {
         current_version: String,
         supervisor: Option<String>,
         channel: UpdateChannel,
+        plan: impl FnOnce(&mut crate::Release) + Send + 'static,
         wake: impl FnOnce() + Send + 'static,
     ) -> io::Result<bool> {
         if self
@@ -63,7 +64,12 @@ impl UpdateWorker {
             .spawn(move || {
                 // Each operation owns its inputs; no partially unwound state is reused.
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    crate::check(&current_version, supervisor.as_deref(), channel)
+                    let mut status =
+                        crate::check(&current_version, supervisor.as_deref(), channel)?;
+                    if let UpdateStatus::Available { release, .. } = &mut status {
+                        plan(release);
+                    }
+                    Ok(status)
                 }))
                 .unwrap_or(Err(UpdateError::WorkerPanicked));
                 if sender

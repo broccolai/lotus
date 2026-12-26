@@ -171,6 +171,7 @@ pub struct SettingsChange {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum Request {
+    Opened(String),
     Apply(Box<SettingsChange>),
     ChooseMascot,
     Apps(AppRequest),

@@ -1,6 +1,10 @@
 //! Setup stages a complete version beside the live binaries. Only an atomic
 //! receipt selects it. The policy and permission files always name the fixed
 //! launcher, never a version directory.
+pub(super) mod bundle;
+pub(super) mod cleanup;
+mod trial;
+pub use trial::LiveTrial;
 mod installed;
 pub(crate) mod rollback;
 use std::env;
@@ -41,10 +45,12 @@ fn payload(root: &Path, version: &str) -> Result<PathBuf, Error> {
         return Err(Error::InvalidSource);
     }
     let path = root.join("releases").join(version);
-    if ![SHELL, DOCK, "lotus-settings.exe"]
-        .iter()
-        .all(|file| path.join(file).is_file())
-    {
+    rollback::plain(root)?;
+    rollback::plain(&root.join("releases"))?;
+    rollback::plain(&path)?;
+    if ![SHELL, DOCK, "lotus-settings.exe"].iter().all(|file| {
+        rollback::plain(&path.join(file)).unwrap_or(false) && path.join(file).is_file()
+    }) {
         return Err(Error::InvalidInstallDirectory);
     }
     Ok(path)
@@ -71,7 +77,9 @@ pub fn installed_root(exe: &Path) -> Option<PathBuf> {
 }
 
 fn selection(root: &Path) -> Result<Option<Selection>, Error> {
+    rollback::plain(&root.join(RECEIPT))?;
     JsonFile::new(&root.join(RECEIPT))
+        .with_limit(4096)
         .read()
         .map_err(|e| Error::Delivery(e.to_string()))
 }
@@ -178,7 +186,6 @@ pub fn settings_payload(default: &Path) -> PathBuf {
 }
 
 pub fn start_install(update: &StagedUpdate) -> Result<(), Error> {
-    let _lease = super::lock_update_journal()?;
     let exe = env::current_exe().map_err(Error::CurrentExecutable)?;
     let root = installed_root(&exe).ok_or(Error::InvalidInstallDirectory)?;
     if !super::is_installed()?
@@ -187,9 +194,46 @@ pub fn start_install(update: &StagedUpdate) -> Result<(), Error> {
     {
         return Err(Error::UpdatesUnavailable);
     }
+    let activation = trial::available(&root)?;
+    let journal = super::lock_update_journal()?;
     let version = &update.version;
     installed::check_target(&root, version)?;
     installed::require_newer(version, env!("CARGO_PKG_VERSION"))?;
+    if let Some(info) = &update.package {
+        info.validate(version).map_err(bundle::error)?;
+        drop(journal);
+        bundle::prepare(&root, info, &update.executable)?;
+        let lock = super::lock_update_journal()?;
+        let supervisor = host::Supervisor::inherited()
+            .filter(host::Supervisor::active_sign_in)
+            .ok_or(Error::UpdatesUnavailable)?;
+        installed::check_target(&root, version)?;
+        let timing = bundle::running_plan(&root, &exe, info, host::supports_trials())?;
+        if timing != update.timing
+            || host::ending_session()
+            || !host::selected_by_policy(&root.join(SHELL))
+        {
+            return Err(Error::UpdatesUnavailable);
+        }
+        if matches!(
+            timing,
+            InstallTiming::RestartDock | InstallTiming::RestartDockAndSignIn
+        ) {
+            trial::propose(&root, info.clone())?;
+            drop(lock);
+            drop(activation);
+            return trial::dispatch(&root, &supervisor);
+        }
+        return publish(
+            &root,
+            Selection::for_update(
+                version.clone(),
+                timing,
+                (!paths_equal(&exe, &root.join(DOCK)))
+                    .then(|| env!("CARGO_PKG_VERSION").to_owned()),
+            ),
+        );
+    }
     let installer = lotus_update::verify_staged_installer(
         &update.directory,
         &update.version,
@@ -204,6 +248,10 @@ pub fn start_install(update: &StagedUpdate) -> Result<(), Error> {
     if !status.success() {
         return Err(Error::Delivery(format!("Setup exited with {status}")));
     }
+    let dir = payload(&root, version)?;
+    let manifest =
+        lotus_update::package::Manifest::load(&dir, version).map_err(bundle::error)?;
+    bundle::verify(&dir, &manifest)?;
     publish(
         &root,
         Selection::for_update(
@@ -235,7 +283,12 @@ pub fn stage_installed_update() -> Result<(), Error> {
     {
         return Err(Error::UpdatesUnavailable);
     }
+    let _activation = trial::available(&root)?;
     let previous = installed::check_target(&root, version)?;
+    let dir = payload(&root, version)?;
+    let manifest =
+        lotus_update::package::Manifest::load(&dir, version).map_err(bundle::error)?;
+    bundle::verify(&dir, &manifest)?;
     // During startup or shutdown the host can be absent while the supervisor
     // still owns the desktop. Only a free lease proves inactivity.
     let idle = crate::system::single_instance::SingleInstance::acquire_shell_lease()

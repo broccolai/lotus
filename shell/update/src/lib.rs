@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod package;
 mod worker;
 
 use std::io::{self, Read};
@@ -41,6 +42,7 @@ pub struct Release {
     pub timing: InstallTiming,
     pub version: String,
     pub page_url: String,
+    pub package: Option<package::Manifest>,
     installer_size: Option<NonZeroU64>,
     installer_url: String,
     checksum_url: String,
@@ -53,13 +55,15 @@ pub enum UpdateStatus {
     Ahead { current: String, release: Release },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub struct StagedUpdate {
     pub timing: InstallTiming,
     pub version: String,
     pub executable: PathBuf,
     pub directory: PathBuf,
     installer_digest: Sha256Digest,
+    pub package: Option<package::Manifest>,
+    _temporary: Option<tempfile::TempDir>,
 }
 
 impl StagedUpdate {
@@ -70,6 +74,8 @@ impl StagedUpdate {
 
 #[derive(Debug, Error)]
 pub enum UpdateError {
+    #[error("Invalid or incompatible Lotus update package")]
+    InvalidPackage,
     #[error("Lotus has an invalid current version: {0}")]
     CurrentVersion(#[source] semver::Error),
     #[error("GitHub could not be reached: {0}")]
@@ -98,7 +104,7 @@ pub fn check(
     channel: UpdateChannel,
 ) -> Result<UpdateStatus, UpdateError> {
     let current = Version::parse(current_version).map_err(UpdateError::CurrentVersion)?;
-    let (latest, release) = fetch_release(channel, supervisor)?;
+    let (latest, release) = fetch_release(channel, supervisor, &current)?;
     match compare(&current, &latest) {
         ReleaseStatus::Available => Ok(UpdateStatus::Available {
             current: current.to_string(),
@@ -142,6 +148,36 @@ pub fn stage(
     report: impl FnMut(u8),
 ) -> Result<StagedUpdate, UpdateError> {
     let client = client(Duration::from_secs(30));
+    if let Some(package) = &release.package {
+        package.validate(&release.version)?;
+        let url = asset_url(&release.version, "update.gz");
+        let input = client.stream(&url).map_err(UpdateError::Request)?;
+        let artifact = package.archive.artifact()?;
+        let download = Download {
+            source: input,
+            total: artifact.size,
+            read: 0,
+            percent: 0,
+            report,
+        };
+        let temp = tempfile::Builder::new()
+            .prefix("lotus-bundle-")
+            .tempdir()
+            .map_err(UpdateError::Staging)?;
+        let executable = temp.path().join("update.gz");
+        artifact
+            .stage(download, &executable, INSTALLER_DOWNLOAD_LIMIT)
+            .map_err(artifact_error)?;
+        return Ok(StagedUpdate {
+            timing: release.timing,
+            version: release.version.clone(),
+            directory: temp.path().to_owned(),
+            executable,
+            installer_digest: artifact.digest,
+            package: Some(package.clone()),
+            _temporary: Some(temp),
+        });
+    }
     let digest = client
         .checksum(&release.checksum_url)
         .map_err(|error| match error {
@@ -184,6 +220,8 @@ fn stage_installer(
         executable: layout.installer_path(&directory),
         directory,
         installer_digest: artifact.digest,
+        package: None,
+        _temporary: None,
     })
 }
 
@@ -235,9 +273,16 @@ fn stage_error(error: StageError) -> UpdateError {
     }
 }
 
+fn asset_url(version: &str, suffix: &str) -> String {
+    format!(
+        "https://github.com/broccolai/lotus/releases/download/v{version}/lotus-v{version}-{suffix}"
+    )
+}
+
 fn fetch_release(
     channel: UpdateChannel,
     supervisor: Option<&str>,
+    current: &Version,
 ) -> Result<(Version, Release), UpdateError> {
     let channel = match channel {
         UpdateChannel::Stable => Channel::Stable,
@@ -264,7 +309,34 @@ fn fetch_release(
             ))
             .is_some()
     });
+    let version = release.version.to_string();
+    let manifest_name = format!("lotus-v{version}-update.json");
+    let package = if compare(current, &release.version) != ReleaseStatus::Available {
+        None
+    } else if let Some(url) = release.asset(&manifest_name) {
+        if url != asset_url(&version, "update.json")
+            || release.asset(&format!("lotus-v{version}-update.gz"))
+                != Some(asset_url(&version, "update.gz").as_str())
+        {
+            return Err(UpdateError::InvalidPackage);
+        }
+        let client = client(Duration::from_secs(30));
+        let info: package::Manifest =
+            client
+                .json(url, package::MANIFEST_LIMIT)
+                .map_err(|e| match e {
+                    MetadataError::Request(e) => UpdateError::Request(e),
+                    MetadataError::Feed(e) => UpdateError::Metadata(e),
+                })?;
+        info.validate(&version)?;
+        Some(info)
+    } else if release.version > Version::parse("2.0.0-pre.19").expect("legacy boundary") {
+        return Err(UpdateError::InvalidPackage);
+    } else {
+        None
+    };
     let selected = Release {
+        package,
         timing,
         version: release.version.to_string(),
         page_url: release.page_url,
