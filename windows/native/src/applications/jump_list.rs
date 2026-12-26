@@ -90,7 +90,11 @@ impl RecentMenu {
                     let _ = PostThreadMessageW(thread, WM_NULL, WPARAM(0), LPARAM(0));
                 };
                 {
-                    let labels = recent_labels(&font, dpi, documents.labels());
+                    // Fit the entire bounded snapshot first. Distinct paths can
+                    // share a basename or collide after trimming. Suppress both
+                    // and let later unambiguous rows fill the menu in shell order.
+                    let mut labels = recent_labels(&font, dpi, documents.labels());
+                    labels.truncate(MAX_ROWS);
                     if labels.is_empty() || !history_enabled() {
                         return;
                     }
@@ -187,6 +191,8 @@ impl RecentDocuments {
         if !current() || !history_enabled() {
             return None;
         }
+        // GetList can include pinned destinations without identifying them as
+        // such. It does not expose another application's custom tasks.
         let items: IEnumObjects = unsafe { lists.GetList(ADLT_RECENT, LIMIT) }.ok()?;
         let mut paths: Vec<PathBuf> = Vec::new();
         for _ in 0..LIMIT {
@@ -208,12 +214,9 @@ impl RecentDocuments {
             }
             if let Some(path) = document_path(&object)
                 && supported.contains(&extension(&path)?.as_str())
-                && !paths.iter().any(|p| p.file_name() == path.file_name())
+                && !paths.contains(&path)
             {
                 paths.push(path);
-                if paths.len() == MAX_ROWS {
-                    break;
-                }
             }
         }
         (!paths.is_empty() && history_enabled()).then(|| Self {

@@ -19,10 +19,9 @@ struct Source {
 impl Source {
     fn resolve(items: &[DockItem], index: usize) -> Option<Self> {
         let item = items.get(index)?;
-        let id = window_id(item.windows.first()?)?;
+        let id = item.app_user_model_id.as_deref()?;
         let launch = item.launch.as_ref()?;
         if !id.contains('!')
-            || item.app_user_model_id.as_deref() != Some(id)
             || !matches!(&item.application_key, ApplicationKey::Registered(key) if key.eq_ignore_ascii_case(id))
             || launch.arguments.is_some()
             || !same_target(item, launch, id)
@@ -64,13 +63,16 @@ fn apps_folder_id(target: &str) -> Option<&str> {
 
 fn same_target(item: &DockItem, launch: &LaunchSpec, id: &str) -> bool {
     if let Some(target) = apps_folder_id(&launch.target) {
-        return target == id;
+        // A closed pin can identify the package directly. The native worker
+        // still requires its exact registered file handler before reading Recent.
+        return target == id && (item.is_pinned || item.is_running());
     }
     // Before catalog hydration running_launch can supply the actual EXE.
     // Only accept a direct target corroborated by every OS package identity.
     // It never becomes the history key or an activation command.
     let path = std::path::Path::new(&launch.target);
-    path.is_absolute()
+    item.is_running()
+        && path.is_absolute()
         && path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
