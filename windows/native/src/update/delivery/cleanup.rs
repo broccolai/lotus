@@ -1,12 +1,9 @@
 //! Collect only complete, identifiable releases. Never recursively remove a
 //! directory or scan the user's profile. Legacy Setup owns pre-bundle files.
-use std::fs::{self, File};
-use std::os::windows::fs::OpenOptionsExt;
+use std::fs;
 use std::path::Path;
 
 use lotus_update::package::{FILES, MANIFEST, Manifest};
-use windows::Win32::Foundation::GENERIC_READ;
-use windows::Win32::Storage::FileSystem::DELETE;
 
 use super::super::{POST_INSTALL_HEALTH_MARKER_NAME as MARKER, lock_update_journal};
 use super::bundle::{error, verify};
@@ -98,20 +95,5 @@ fn retire(dir: &Path, version: &str) -> Result<(), Error> {
     }
     let manifest = Manifest::load(dir, version).map_err(error)?;
     verify(dir, &manifest)?;
-    // Refuse an in-use image or any open handle before removing the first file.
-    let handles = names
-        .iter()
-        .map(|name| {
-            File::options()
-                .access_mode(GENERIC_READ.0 | DELETE.0)
-                .share_mode(0)
-                .open(dir.join(name))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(error)?;
-    drop(handles);
-    for name in names {
-        fs::remove_file(dir.join(name)).map_err(error)?;
-    }
-    fs::remove_dir(dir).map_err(error)
+    lotus_framework_update::package::retire(dir, &names).map_err(error)
 }

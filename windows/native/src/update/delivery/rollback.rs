@@ -3,14 +3,12 @@
 //! A legacy root can delegate to a participating payload. Only the selected
 //! direct child may recover, and only to a confirmed versioned predecessor.
 use std::fs::{self, File};
-use std::io::{self, Read};
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use lotus_framework_storage::{JsonFile, JsonFormat, WriteMode, read_bounded};
-use serde::{Deserialize, Serialize};
+use lotus_framework_storage::read_bounded;
+use lotus_framework_update::activation::{Activation, Hash, Phase, Release};
+use lotus_framework_update::package;
 use sha2::{Digest, Sha256};
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::Win32::System::Com::CoCreateGuid;
 
 use super::{
@@ -25,65 +23,18 @@ use crate::update::{
 const PREPARED: &str = "lotus-rollback.next.json";
 const STATE: &str = "lotus-rollback.json";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-type Hash = [u8; 32];
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Release {
-    version: String,
-    fixed: bool,
-    digest: Hash,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-enum Phase {
-    Armed,
-    Checking {
-        supervisor: owner::UpdateOwner,
-        eligible: bool,
-    },
-    Healthy,
-    Failed,
-    Closed,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Record {
-    launcher: Hash,
-    receipt: Option<Hash>,
-    current: Release,
-    prior: Option<Release>,
-    phase: Phase,
-}
+pub(super) type Record = Activation<owner::UpdateOwner>;
 
 fn delivery(error: impl std::fmt::Display) -> Error {
     Error::Delivery(error.to_string())
 }
 
 pub(super) fn plain(path: &Path) -> Result<bool, Error> {
-    match path.symlink_metadata() {
-        Ok(m) if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 => {
-            Err(Error::InvalidSource)
-        }
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(delivery(e)),
-    }
+    package::plain(path).map_err(delivery)
 }
 
 fn hash(path: &Path) -> Result<Hash, Error> {
-    plain(path)?;
-    let mut file = File::open(path).map_err(delivery)?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0; 8192];
-    loop {
-        let n = file.read(&mut buffer).map_err(delivery)?;
-        if n == 0 {
-            return Ok(digest.finalize().into());
-        }
-        digest.update(&buffer[..n]);
-    }
+    package::hash(path).map_err(delivery)
 }
 
 fn directory(root: &Path, fixed: bool, version: &str) -> Result<PathBuf, Error> {
@@ -98,19 +49,16 @@ fn directory(root: &Path, fixed: bool, version: &str) -> Result<PathBuf, Error> 
 }
 
 fn identify(root: &Path, fixed: bool, version: &str) -> Result<Release, Error> {
-    let dir = directory(root, fixed, version)?;
-    let mut digest = Sha256::new();
-    for name in [SHELL, DOCK, "lotus-settings.exe"] {
-        digest.update(hash(&dir.join(name))?);
-    }
-    Ok(Release {
-        version: version.to_owned(),
-        fixed,
-        digest: digest.finalize().into(),
-    })
+    Release::identify(root, fixed, version, &[SHELL, DOCK, "lotus-settings.exe"])
+        .map_err(delivery)
 }
 
-impl Release {
+trait InstalledRelease {
+    fn pending(&self, root: &Path) -> Result<bool, Error>;
+    fn matches(&self, root: &Path, pending: bool) -> Result<bool, Error>;
+}
+
+impl InstalledRelease for Release {
     fn pending(&self, root: &Path) -> Result<bool, Error> {
         let marker = directory(root, self.fixed, &self.version)?.join(MARKER);
         if !plain(&marker)? {
@@ -164,27 +112,23 @@ fn read(root: &Path) -> Result<Option<Record>, Error> {
 }
 
 fn load(root: &Path, name: &str) -> Result<Option<Record>, Error> {
-    let path = root.join(name);
-    plain(&path)?;
-    JsonFile::new(&path)
-        .with_limit(8192)
-        .read::<Option<Record>>()
-        .map(Option::flatten)
-        .map_err(delivery)
+    Record::load(&root.join(name)).map_err(delivery)
 }
 
-impl Record {
-    fn save(&self, root: &Path) -> Result<(), Error> {
+trait InstalledRecord {
+    fn persist(&self, root: &Path) -> Result<(), Error>;
+    fn store(&self, root: &Path, name: &str) -> Result<(), Error>;
+    fn selected(&self, root: &Path) -> Result<bool, Error>;
+    fn fallback(&self, root: &Path) -> Result<Option<&Release>, Error>;
+}
+
+impl InstalledRecord for Record {
+    fn persist(&self, root: &Path) -> Result<(), Error> {
         self.store(root, STATE)
     }
 
     fn store(&self, root: &Path, name: &str) -> Result<(), Error> {
-        let path = root.join(name);
-        plain(&path)?;
-        JsonFile::new(&path)
-            .with_limit(8192)
-            .write(self, JsonFormat::Compact, WriteMode::Replace)
-            .map_err(delivery)
+        self.save(&root.join(name)).map_err(delivery)
     }
 
     fn selected(&self, root: &Path) -> Result<bool, Error> {
@@ -196,15 +140,10 @@ impl Record {
     }
 
     fn fallback(&self, root: &Path) -> Result<Option<&Release>, Error> {
-        let Some(prior) = &self.prior else {
+        let Some(prior) = self.predecessor() else {
             return Ok(None);
         };
-        let parse = |s: &str| semver::Version::parse(s).map_err(delivery);
-        Ok((!self.current.fixed
-            && parse(&self.current.version)?
-                .cmp_precedence(&parse(&prior.version)?)
-                .is_gt()
-            && self.selected(root)?
+        Ok((self.selected(root)?
             && selection(root)?.is_some_and(|s| s.generation.is_some())
             && self.current.matches(root, true)?
             && prior.matches(root, false)?)
@@ -230,41 +169,31 @@ pub(super) fn prepare(root: &Path, next: &mut Selection) -> Result<Record, Error
     // Preserve the committed generation until the single boot pointer flips.
     // If a previous commit stopped mid-promotion, finish it before reusing PREPARED.
     plain(&root.join(STATE))?;
-    let mut prior = None;
+    let mut previous = None;
     if let Some(old) = read(root)?
         && old.selected(root)?
     {
         if plain(&root.join(PREPARED))? {
-            old.save(root)?;
+            old.persist(root)?;
         }
-        prior = if old.phase == Phase::Healthy {
-            Some(old.current)
-        } else {
-            old.prior
-        };
+        previous = Some(old);
     }
     let current = identify(root, false, &next.version)?;
     if !current.pending(root)? {
         return Err(Error::InvalidSource);
     }
-    let record = Record {
-        launcher: hash(&root.join(SHELL))?,
-        receipt: Some(Sha256::digest(serde_json::to_vec(&next).map_err(delivery)?).into()),
+    Ok(Record::stage(
+        hash(&root.join(SHELL))?,
+        Some(Sha256::digest(serde_json::to_vec(&next).map_err(delivery)?).into()),
         current,
-        phase: if prior.is_some() {
-            Phase::Armed
-        } else {
-            Phase::Closed
-        },
-        prior,
-    };
-    Ok(record)
+        previous,
+    ))
 }
 
 pub(super) fn commit(root: &Path, next: &Selection, record: &Record) -> Result<(), Error> {
     record.store(root, PREPARED)?;
     write_selection(root, next)?;
-    match record.save(root) {
+    match record.persist(root) {
         Ok(()) => {
             let _ = fs::remove_file(root.join(PREPARED));
         }
@@ -352,11 +281,8 @@ impl StartupAttempt {
         let eligible = record.phase == Phase::Armed && record.current.pending(&root)?;
         let supervisor =
             owner::capture_owner(std::process::id())?.ok_or(Error::InvalidSource)?;
-        record.phase = Phase::Checking {
-            supervisor,
-            eligible,
-        };
-        record.save(&root)?;
+        record.begin(supervisor, eligible);
+        record.persist(&root)?;
         Ok(Some(Self { root, record }))
     }
 
@@ -379,9 +305,9 @@ impl StartupAttempt {
             && record.fallback(&self.root)?.is_some()
             && !host::ending_session()
             && !crate::desktop::dock_blocked()
+            && record.fail()
         {
-            record.phase = Phase::Failed;
-            record.save(&self.root)?;
+            record.persist(&self.root)?;
         }
         Ok(())
     }
@@ -437,9 +363,8 @@ pub(in crate::update) fn confirm() -> Result<(), Error> {
         // Both a cleared marker and the exact pending version are valid
         // for a new positive readiness signal.
         record.current.pending(&root)?;
-        record.phase = Phase::Healthy;
-        record.prior = None;
-        record.save(&root)?;
+        record.confirm();
+        record.persist(&root)?;
         return Ok(());
     }
     Err(Error::StaleHealthCompletion)
@@ -508,8 +433,10 @@ pub fn recover_startup(
         };
         Some(parent)
     };
-    record.phase = Phase::Closed;
-    record.save(&root)?;
+    if !record.consume_failure() {
+        return Ok(None);
+    }
+    record.persist(&root)?;
     let Some(prior) = record.fallback(&root)? else {
         return Ok(None);
     };
@@ -547,15 +474,15 @@ pub fn recover_startup(
         prior: None,
         phase: Phase::Healthy,
     };
-    restored.save(&root)?;
+    restored.persist(&root)?;
     Ok(Some(target))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DOCK, MARKER, PREPARED, Phase, Record, SHELL, Selection, fs, hash, identify,
-        prepare, read, write_selection,
+        DOCK, InstalledRecord, MARKER, PREPARED, Phase, Record, SHELL, Selection, fs, hash,
+        identify, prepare, read, write_selection,
     };
     use crate::update::InstallTiming;
 
@@ -578,7 +505,7 @@ mod tests {
             prior: None,
             phase: Phase::Healthy,
         };
-        baseline.save(root).unwrap();
+        baseline.persist(root).unwrap();
         let mut route =
             Selection::for_update(version.into(), InstallTiming::RestartDock, None);
         let mut next = prepare(root, &mut route).unwrap();
@@ -588,7 +515,7 @@ mod tests {
         assert_eq!(read(root).unwrap(), Some(next.clone()));
         assert_eq!(next.fallback(root).unwrap(), Some(&baseline.current));
         next.phase = Phase::Failed;
-        next.save(root).unwrap();
+        next.persist(root).unwrap();
         assert_eq!(read(root).unwrap(), Some(next));
     }
 }

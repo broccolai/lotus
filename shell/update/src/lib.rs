@@ -152,7 +152,10 @@ pub fn stage(
         package.validate(&release.version)?;
         let url = asset_url(&release.version, "update.gz");
         let input = client.stream(&url).map_err(UpdateError::Request)?;
-        let artifact = package.archive.artifact()?;
+        let artifact = package
+            .archive
+            .artifact()
+            .map_err(|_| UpdateError::InvalidChecksum)?;
         let download = Download {
             source: input,
             total: artifact.size,

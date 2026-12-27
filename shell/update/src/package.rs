@@ -5,7 +5,9 @@ use std::num::NonZeroU64;
 use std::path::Path;
 
 use flate2::bufread::GzDecoder;
-use lotus_framework_update::{Artifact, Sha256Digest};
+use lotus_framework_update::Sha256Digest;
+pub use lotus_framework_update::package::Member;
+use lotus_framework_update::package::{Contents, Error as PackageError};
 use serde::{Deserialize, Serialize};
 
 use super::{INSTALLER_DOWNLOAD_LIMIT, InstallTiming, UpdateError};
@@ -20,23 +22,14 @@ pub const FILES: [&str; 4] = [
 const EXPANDED: NonZeroU64 = NonZeroU64::new(192 * 1024 * 1024).unwrap();
 pub const MANIFEST_LIMIT: u64 = 16 * 1024;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Member {
-    pub size: NonZeroU64,
-    pub sha256: String,
-}
-
-impl Member {
-    pub(super) fn artifact(&self) -> Result<Artifact, UpdateError> {
-        let digest = self
-            .sha256
-            .parse()
-            .map_err(|_| UpdateError::InvalidChecksum)?;
-        Ok(Artifact {
-            size: Some(self.size),
-            digest,
-        })
+impl From<PackageError> for UpdateError {
+    fn from(error: PackageError) -> Self {
+        match error {
+            PackageError::Layout => Self::InvalidPackage,
+            PackageError::Digest(_) => Self::InvalidChecksum,
+            PackageError::Artifact(error) => super::artifact_error(error),
+            PackageError::Io(error) => Self::Staging(error),
+        }
     }
 }
 
@@ -93,14 +86,10 @@ impl Manifest {
         {
             return Err(UpdateError::InvalidPackage);
         }
-        self.archive.artifact()?;
-        let mut remaining = EXPANDED.get();
-        for file in &self.files {
-            file.artifact()?;
-            remaining = remaining
-                .checked_sub(file.size.get())
-                .ok_or(UpdateError::InvalidPackage)?;
-        }
+        self.archive
+            .artifact()
+            .map_err(|_| UpdateError::InvalidChecksum)?;
+        self.contents()?;
         Ok(())
     }
 
@@ -117,15 +106,13 @@ impl Manifest {
         Ok(info)
     }
 
+    fn contents(&self) -> Result<Contents<'_, 4>, UpdateError> {
+        Ok(Contents::new(FILES, &self.files, EXPANDED)?)
+    }
+
     pub fn verify(&self, dir: &Path) -> Result<(), UpdateError> {
         self.validate(&self.version)?;
-        for (name, entry) in FILES.iter().zip(&self.files) {
-            let file = File::open(dir.join(name)).map_err(UpdateError::Staging)?;
-            entry
-                .artifact()?
-                .verify(file, EXPANDED)
-                .map_err(super::artifact_error)?;
-        }
+        self.contents()?.verify(dir)?;
         Ok(())
     }
 
@@ -134,28 +121,19 @@ impl Manifest {
         self.validate(&self.version)?;
         let mut file = File::open(archive).map_err(UpdateError::Staging)?;
         self.archive
-            .artifact()?
+            .artifact()
+            .map_err(|_| UpdateError::InvalidChecksum)?
             .verify(&mut file, INSTALLER_DOWNLOAD_LIMIT)
             .map_err(super::artifact_error)?;
         io::Seek::rewind(&mut file).map_err(UpdateError::Staging)?;
         let mut decoder = GzDecoder::new(BufReader::new(file));
-        for (name, entry) in FILES.iter().zip(&self.files) {
-            entry
-                .artifact()?
-                .stage(
-                    decoder.by_ref().take(entry.size.get()),
-                    &dir.join(name),
-                    EXPANDED,
-                )
-                .map_err(super::artifact_error)?;
-        }
+        self.contents()?.unpack(&mut decoder, dir)?;
         let mut byte = [0];
-        if decoder.read(&mut byte).map_err(UpdateError::Staging)? != 0
-            || decoder
-                .into_inner()
-                .read(&mut byte)
-                .map_err(UpdateError::Staging)?
-                != 0
+        if decoder
+            .into_inner()
+            .read(&mut byte)
+            .map_err(UpdateError::Staging)?
+            != 0
         {
             return Err(UpdateError::InvalidPackage);
         }

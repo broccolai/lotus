@@ -40,14 +40,8 @@ struct Selection {
 }
 
 fn payload(root: &Path, version: &str) -> Result<PathBuf, Error> {
-    let parsed = semver::Version::parse(version).map_err(|_| Error::InvalidSource)?;
-    if parsed.to_string() != version || version.len() > 96 {
-        return Err(Error::InvalidSource);
-    }
-    let path = root.join("releases").join(version);
-    rollback::plain(root)?;
-    rollback::plain(&root.join("releases"))?;
-    rollback::plain(&path)?;
+    let path = lotus_framework_update::activation::directory(root, version)
+        .map_err(|_| Error::InvalidSource)?;
     if ![SHELL, DOCK, "lotus-settings.exe"].iter().all(|file| {
         rollback::plain(&path.join(file)).unwrap_or(false) && path.join(file).is_file()
     }) {
