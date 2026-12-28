@@ -1,5 +1,6 @@
 //! Each replacement owns fresh readiness, probe counts and stop intent.
 //! The retry budget and all sign-in effects belong to its supervisor.
+use std::io::Write;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -45,11 +46,40 @@ pub(super) struct Dock {
 }
 
 impl Dock {
+    // Only the sibling from this release understands the preparation handshake.
+    // The child cannot enter profile setup or create a window before release.
+    pub(super) fn prepare(executable: &Path) -> Option<Self> {
+        if dock_blocked()
+            || host::ending_session()
+            || lotus_windows::update::dock_payload(executable).ok()? != executable
+        {
+            return None;
+        }
+        let mut command = Command::new(executable);
+        command
+            .env_remove("LOTUS_VERIFY_SWAP")
+            .arg("--prepare-graphics")
+            .stdin(Stdio::piped());
+        Self::spawn(command, false, false)
+            .inspect_err(|e| record_error("startup.prepare_dock", e.as_ref()))
+            .ok()
+    }
+
+    pub(super) fn restart(
+        executable: &Path,
+        settings: bool,
+        rehearsal: bool,
+        attempt: &mut Option<StartupAttempt>,
+    ) -> Result<Self> {
+        Self::start(executable, settings, rehearsal, attempt, None)
+    }
+
     pub(super) fn start(
         executable: &Path,
         settings: bool,
         rehearsal: bool,
         attempt: &mut Option<StartupAttempt>,
+        prepared: Option<Self>,
     ) -> Result<Self> {
         if dock_blocked() || host::ending_session() {
             return Err("A desktop appeared or sign-out began during startup".into());
@@ -65,14 +95,24 @@ impl Dock {
         {
             *attempt = None;
         }
+        if let Some(mut dock) = prepared
+            && payload == executable
+            && dock
+                .child
+                .stdin
+                .take()
+                .is_some_and(|mut pipe| pipe.write_all(&[1]).is_ok())
+        {
+            return Ok(dock);
+        }
         let mut command = Command::new(payload);
-        command.env_remove("LOTUS_VERIFY_SWAP");
+        command.env_remove("LOTUS_VERIFY_SWAP").stdin(Stdio::null());
         Self::spawn(command, settings, rehearsal)
     }
 
     pub(super) fn trial(payload: &Path, settings: bool) -> Result<Self> {
         let mut command = Command::new(payload);
-        command.env("LOTUS_VERIFY_SWAP", "1");
+        command.env("LOTUS_VERIFY_SWAP", "1").stdin(Stdio::null());
         Self::spawn(command, settings, false)
     }
 
@@ -85,10 +125,7 @@ impl Dock {
         if settings {
             command.arg("--open-settings");
         }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        command.stdout(Stdio::null()).stderr(Stdio::null());
         let (child, report) = Report::spawn(command, Role::Dock, Stage::Starting)?;
         let claim = host::DockClaim::publish(child.id()).inspect_err(|_| {
             host::close_dock(child.id());

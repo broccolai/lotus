@@ -21,8 +21,7 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
     // On errors, drop the dock and session before the desktop host.
     let rehearsal = matches!(mode, Mode::Rehearsal);
     let mut attempt = startup_attempt(executable, rehearsal);
-    let (mut background, mut session) = Session::begin(mode, &mut attempt)?;
-    let mut dock = initial_dock(executable, rehearsal, &mut attempt, session.as_mut())?;
+    let (mut background, mut session, mut dock) = begin(executable, mode, &mut attempt)?;
     let mut trial: Option<LiveTrial> = None;
     let mut checking = None;
     let mut testing = false;
@@ -92,7 +91,8 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
                         if committed {
                             failures = 0;
                         } else {
-                            dock = Dock::start(executable, true, rehearsal, &mut attempt)?;
+                            dock =
+                                Dock::restart(executable, true, rehearsal, &mut attempt)?;
                         }
                     }
                     continue;
@@ -120,7 +120,8 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
                                 }
                             }
                         }
-                        dock = Dock::start(executable, settings, rehearsal, &mut attempt)?;
+                        dock =
+                            Dock::restart(executable, settings, rehearsal, &mut attempt)?;
                     }
                 }
             }
@@ -136,19 +137,33 @@ pub(super) fn run(executable: &Path, mode: Mode) -> Result<End> {
     Ok(end)
 }
 
-fn initial_dock(
+fn begin(
     executable: &Path,
-    rehearsal: bool,
+    mode: Mode,
     attempt: &mut Option<lotus_windows::update::StartupAttempt>,
-    session: Option<&mut Session>,
-) -> Result<Dock> {
-    Dock::start(executable, false, rehearsal, attempt).inspect_err(|_| {
-        if let (Some(session), Some(token)) = (session, attempt.take())
-            && let Err(e) = session.failed_startup(token)
-        {
-            record_message("update.rollback_failure", &e.to_string());
+) -> Result<(DesktopHost, Option<Session>, Dock)> {
+    let rehearsal = matches!(mode, Mode::Rehearsal);
+    // Keep rollback trials on the original path. Validate the replacement
+    // against its startup record before executing any of its code.
+    let can_prepare = attempt.is_none();
+    let mut prepared = None;
+    let (background, mut session) = Session::begin(mode, attempt, || {
+        if can_prepare {
+            prepared = Dock::prepare(executable);
         }
-    })
+    })?;
+    // A delayed or failed browser may have released its Snap lease. Start
+    // afresh with the actual desktop's environment in that case.
+    let prepared = prepared.filter(|_| background.original_desktop_ready());
+    let dock =
+        Dock::start(executable, false, rehearsal, attempt, prepared).inspect_err(|_| {
+            if let (Some(session), Some(token)) = (session.as_mut(), attempt.take())
+                && let Err(e) = session.failed_startup(token)
+            {
+                record_message("update.rollback_failure", &e.to_string());
+            }
+        })?;
+    Ok((background, session, dock))
 }
 
 fn startup_attempt(

@@ -108,17 +108,21 @@ pub(super) struct DesktopView {
 }
 
 impl DesktopView {
-    pub(super) fn start(host: HWND, with_services: bool) -> Option<Self> {
-        Self::initial(host, with_services)
+    pub(super) fn start(
+        host: HWND,
+        with_services: bool,
+        preparing: impl FnOnce(),
+    ) -> Option<Self> {
+        Self::initial(host, with_services, preparing)
             .map_err(|error| record_message(LOG, &error.to_string()))
             .ok()
     }
 
-    fn initial(host: HWND, with_services: bool) -> Result<Self> {
-        // Before the dock starts, the caller needs a definite owner in order
-        // to choose between the browser and a local controller.
+    fn initial(host: HWND, with_services: bool, preparing: impl FnOnce()) -> Result<Self> {
         let mut view = Self::spawn(host, Phase::Original, with_services)?;
-        let deadline = Instant::now() + START_TIMEOUT;
+        let started = Instant::now();
+        let deadline = started + START_TIMEOUT;
+        preparing();
         while Instant::now() < deadline {
             if let Some(status) = view.child.try_wait()? {
                 if status.code()
@@ -143,7 +147,14 @@ impl DesktopView {
                 view.report.ready(Stage::Running, tid);
                 return Ok(view);
             }
-            std::thread::sleep(Duration::from_millis(40));
+            // Minimize the gap between the controller becoming ready and
+            // releasing the dock. Back off on unusually slow sign-ins.
+            let interval = if started.elapsed() < Duration::from_secs(1) {
+                8
+            } else {
+                40
+            };
+            std::thread::sleep(Duration::from_millis(interval));
         }
         view.report.timeout(Stage::Starting, 0);
         // A live STA may be inside Shell32. Keep its claim and let the dock

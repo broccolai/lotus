@@ -17,7 +17,7 @@ function Convert-StartupEntry {
     param([string] $Header, [string] $Details)
 
     # write_entry emits a diagnostic header followed by exactly one details line.
-    $pattern = '^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] version=\S+ pid=\d+ severity=diagnostic context=(startup\.cold_boot|shell\.startup|desktop\.startup(?:\.selection|\.packaged|\.once)?) dropped_writes=\d+$'
+    $pattern = '^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] version=\S+ pid=\d+ severity=diagnostic context=(startup\.cold_boot|shell\.(?:startup|desktop_visuals)|desktop\.startup(?:\.selection|\.packaged|\.once)?) dropped_writes=\d+$'
     $match = [regex]::Match($Header, $pattern, [Text.RegularExpressions.RegexOptions]::CultureInvariant)
     if (-not $match.Success) { return }
     $context = $match.Groups[1].Value
@@ -26,10 +26,11 @@ function Convert-StartupEntry {
             @('settings_ms', 'graphics_window_ms', 'initial_window_tracking_ms', 'dock_model_ms',
               'auxiliary_windows_ms', 'shell_integration_ms', 'work_area_ms', 'lifecycle_registration_ms',
               'placement_ms', 'input_surfaces_ms',
-              'first_frame_ms', 'total_ms')
+              'first_frame_ms', 'total_ms', 'device_ms', 'desktop_wait_ms')
             if ($Details -cmatch '(?:^|\s)shell_integration_placement_ms=') { 'shell_integration_placement_ms' }
         }
-        'shell.startup' { @('desktop_ms', 'responsive_ms', 'handoff_ms') }
+        'shell.startup' { @('desktop_ms', 'responsive_ms', 'handoff_ms', 'handoff_signalled') }
+        'shell.desktop_visuals' { @('browser_ms', 'wallpaper_query_ms', 'redraw_ms', 'list_paint_ms') }
         'desktop.startup.selection' { @('selected', 'disabled', 'unknown', 'excluded', 'duplicates', 'unavailable', 'run', 'policy', 'folder', 'invalid_command', 'skipped_folder_item', 'discovery_ms') }
         'desktop.startup' { @('selected', 'accepted', 'failed', 'skipped', 'superseded', 'dispatch_ms') }
         'desktop.startup.once' { @('selected', 'accepted', 'failed', 'skipped') }

@@ -137,16 +137,19 @@ pub fn begin_desktop_switch(exe: &Path) {
     }
 }
 
-pub fn finish_desktop_switch() {
+/// True only when this call successfully signalled the existing Welcome event.
+pub fn finish_desktop_switch() -> bool {
     if super::ending_session() || !super::desktop_present() || super::competing_desktop() {
         record_diagnostic(LOG, "Desktop ownership or session check failed");
-        return;
+        return false;
     }
     if let Some(handle) = std::env::current_exe().ok().and_then(|exe| event(&exe))
         && reveal(&handle, "Desktop switch signalled after first frame")
     {
         notify_guard(1);
+        return true;
     }
+    false
 }
 
 // EOF during recovery still lets the guard take over if the supervisor dies.

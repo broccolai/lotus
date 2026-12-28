@@ -1,9 +1,12 @@
+use std::io::Read;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use lotus_windows::applications::window_tracker::WindowTracker;
+use lotus_windows::desktop::host::{self, Supervisor};
 use lotus_windows::diagnostics::responsiveness::METRICS;
 use lotus_windows::graphics::DeviceState;
+use lotus_windows::system::startup::parse_startup_args;
 use lotus_windows::window::DockWindow;
 use lotus_windows::window::dpi::enable_per_monitor_v2;
 
@@ -34,6 +37,8 @@ struct StartupPhases {
     started: Instant,
     checkpoint: Instant,
     settings: Duration,
+    device: Duration,
+    desktop_wait: Duration,
     graphics_window: Duration,
     initial_window_tracking: Duration,
     dock_model: Duration,
@@ -51,6 +56,8 @@ impl StartupPhases {
             started,
             checkpoint: started,
             settings: Duration::ZERO,
+            device: Duration::ZERO,
+            desktop_wait: Duration::ZERO,
             graphics_window: Duration::ZERO,
             initial_window_tracking: Duration::ZERO,
             dock_model: Duration::ZERO,
@@ -69,11 +76,18 @@ impl StartupPhases {
         elapsed
     }
 
+    fn create_device(&mut self) -> Result<DeviceState, AppError> {
+        let device = DeviceState::create();
+        let elapsed = self.complete();
+        self.device += elapsed;
+        Ok(device?)
+    }
+
     fn record_after_first_frame(self, first_frame: Duration) {
         lotus_windows::diagnostics::record_diagnostic(
             "startup.cold_boot",
             &format!(
-                "settings_ms={} graphics_window_ms={} initial_window_tracking_ms={} dock_model_ms={} auxiliary_windows_ms={} shell_integration_ms={} work_area_ms={} lifecycle_registration_ms={} placement_ms={} input_surfaces_ms={} first_frame_ms={} total_ms={}",
+                "settings_ms={} graphics_window_ms={} initial_window_tracking_ms={} dock_model_ms={} auxiliary_windows_ms={} shell_integration_ms={} work_area_ms={} lifecycle_registration_ms={} placement_ms={} input_surfaces_ms={} first_frame_ms={} total_ms={} device_ms={} desktop_wait_ms={}",
                 self.settings.as_millis(),
                 self.graphics_window.as_millis(),
                 self.initial_window_tracking.as_millis(),
@@ -86,9 +100,47 @@ impl StartupPhases {
                 self.input_surfaces.as_millis(),
                 first_frame.as_millis(),
                 self.started.elapsed().as_millis(),
+                self.device.as_millis(),
+                self.desktop_wait.as_millis(),
             ),
         );
     }
+}
+
+fn prepare_launch(
+    phases: &mut StartupPhases,
+) -> Result<Option<(profile::Launch, Option<DeviceState>)>, AppError> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let preparing = args.next_if(|arg| arg == "--prepare-graphics").is_some();
+    if preparing
+        && (args.len() != 1 || args.peek().is_none_or(|arg| arg != "--standalone-shell"))
+    {
+        return Err(AppError::SupervisorRequired);
+    }
+    let startup = parse_startup_args(args)?;
+    let prepared = if preparing {
+        let supervisor = Supervisor::inherited()
+            .filter(Supervisor::active_sign_in)
+            .ok_or(AppError::SupervisorRequired)?;
+        phases.settings = phases.complete();
+        // This is the only speculative work. In particular, don't acquire the
+        // instance, read settings, create HWNDs or start input before release.
+        let graphics = phases.create_device();
+        let mut release = [0];
+        if std::io::stdin().read_exact(&mut release).is_err() || release != [1] {
+            return Ok(None);
+        }
+        if !supervisor.active_sign_in() || host::ending_session() {
+            return Err(AppError::DesktopAlreadyRunning);
+        }
+        phases.desktop_wait = phases.complete();
+        graphics
+            .ok()
+            .filter(|state| state.ready().is_some_and(|device| device.loss().is_none()))
+    } else {
+        None
+    };
+    Ok(profile::prepare(&startup)?.map(|launch| (launch, prepared)))
 }
 
 pub(super) fn run() -> Result<(), AppError> {
@@ -96,16 +148,19 @@ pub(super) fn run() -> Result<(), AppError> {
     // Declared before native services so their COM objects drop before the STA.
     let _apartment = lotus_windows::com::SingleThreadedApartment::enter()?;
     enable_per_monitor_v2()?;
-    let Some(profile::Launch {
-        instance: _instance,
-        session,
-        open_settings,
-        open_onboarding,
-        diagnostic_lease: _diagnostic_lease,
-        settings,
-        store: settings_store,
-        post_install_health,
-    }) = profile::prepare()?
+    let Some((
+        profile::Launch {
+            instance: _instance,
+            session,
+            open_settings,
+            open_onboarding,
+            diagnostic_lease: _diagnostic_lease,
+            settings,
+            store: settings_store,
+            post_install_health,
+        },
+        prepared,
+    )) = prepare_launch(&mut startup_phases)?
     else {
         return Ok(());
     };
@@ -113,13 +168,14 @@ pub(super) fn run() -> Result<(), AppError> {
     let settings_persistence = SettingsPersistence::new(settings_store)?;
     let usage_store = UsageHistory::new(settings_persistence.directory());
     let usage = usage_store.load().unwrap_or_default();
-    startup_phases.settings = startup_phases.complete();
-    let mut graphics = DeviceState::create()?;
+    let settings_elapsed = startup_phases.complete();
+    startup_phases.settings += settings_elapsed;
+    let mut graphics = prepared.map_or_else(|| startup_phases.create_device(), Ok)?;
     // The native handle supplies monitor DPI. Allocate graphics buffers only
     // after the model has measured the dock at that DPI.
     let window = DockWindow::create(&settings)?;
     let mut primary_dock;
-    startup_phases.graphics_window = startup_phases.complete();
+    startup_phases.graphics_window = startup_phases.device + startup_phases.complete();
     let mut window_tracker = WindowTracker::start(session.mode())?;
     startup_phases.initial_window_tracking = startup_phases.complete();
     let applications = ApplicationServices::new(&window_tracker, &settings)?;

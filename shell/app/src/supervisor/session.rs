@@ -62,6 +62,7 @@ impl Session {
     pub(super) fn begin(
         mode: Mode,
         attempt: &mut Option<lotus_windows::update::StartupAttempt>,
+        prepare_dock: impl FnOnce(),
     ) -> Result<(DesktopHost, Option<Self>)> {
         let warn_on_degradation = matches!(mode, Mode::Full(..));
         let (daily, native) = match mode {
@@ -91,7 +92,8 @@ impl Session {
             Native::Off | Native::Trial => DesktopMode::Wallpaper,
         };
         let started = Instant::now();
-        let desktop = DesktopHost::create(mode).inspect_err(|_| failed())?;
+        let desktop = DesktopHost::create_with_browser(mode, prepare_dock)
+            .inspect_err(|_| failed())?;
         let desktop_created = Instant::now();
         let probe = SessionProbe::begin();
         let (services, mode_name) = match native {
@@ -197,15 +199,16 @@ impl Session {
         if let Some(grant) = startup.daily {
             grant.restore()?;
         }
-        host::finish_desktop_switch();
+        let signalled = host::finish_desktop_switch();
         // Measure readiness boundaries, never infer when the wallpaper became visible.
         record_diagnostic(
             "shell.startup",
             &format!(
-                "desktop_ms={} responsive_ms={} handoff_ms={}",
+                "desktop_ms={} responsive_ms={} handoff_ms={} handoff_signalled={}",
                 (startup.desktop_created - startup.started).as_millis(),
                 (responsive - startup.started).as_millis(),
                 startup.started.elapsed().as_millis(),
+                u8::from(signalled),
             ),
         );
         if matches!(self.services, Services::AwaitingTrial) {

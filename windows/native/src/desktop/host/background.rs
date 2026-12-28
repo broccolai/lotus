@@ -67,6 +67,15 @@ pub struct DesktopHost {
 
 impl DesktopHost {
     pub fn create(mode: DesktopMode) -> Result<Self, NativeError> {
+        Self::create_with_browser(mode, || {})
+    }
+
+    /// The browser child has been claimed, but has not yet confirmed ownership.
+    /// Only independent preparation may overlap this wait.
+    pub fn create_with_browser(
+        mode: DesktopMode,
+        preparing: impl FnOnce(),
+    ) -> Result<Self, NativeError> {
         let instance = current_instance()?;
         let class = WNDCLASSW {
             hInstance: instance,
@@ -96,8 +105,9 @@ impl DesktopHost {
             _ => None,
         };
         let view = match mode {
-            DesktopMode::Windows => DesktopView::start(window.hwnd(), true),
-            DesktopMode::BrowserOnly => DesktopView::start(window.hwnd(), false),
+            DesktopMode::Windows | DesktopMode::BrowserOnly => {
+                DesktopView::start(window.hwnd(), mode == DesktopMode::Windows, preparing)
+            }
             DesktopMode::Wallpaper | DesktopMode::Rehearsal => None,
         };
         let host = Self {

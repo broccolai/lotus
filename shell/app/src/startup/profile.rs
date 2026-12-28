@@ -7,7 +7,7 @@ use lotus_core::settings::{
 use lotus_windows::desktop::host::Supervisor;
 use lotus_windows::system::single_instance::SingleInstance;
 use lotus_windows::system::startup::{
-    StartupMode, parse_startup_args, wait_for_restart_source,
+    StartupMode, StartupOptions, wait_for_restart_source,
 };
 
 use crate::error::AppError;
@@ -24,8 +24,7 @@ pub(super) struct Launch {
     pub(super) post_install_health: Option<lotus_windows::update::PostInstallHealthCheck>,
 }
 
-pub(super) fn prepare() -> Result<Option<Launch>, AppError> {
-    let startup = parse_startup_args(std::env::args_os().skip(1))?;
+pub(super) fn prepare(startup: &StartupOptions) -> Result<Option<Launch>, AppError> {
     if startup.post_install_health || startup.cleanup_update.is_some() {
         return Err(AppError::LegacyUpdateHandoff);
     }

@@ -6,8 +6,9 @@
     clippy::transmute_ptr_to_ptr,
     reason = "windows-core COM macros"
 )]
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
+use std::time::Instant;
 
 use windows::Win32::Foundation::{
     E_POINTER, HANDLE, HWND, LPARAM, LRESULT, POINT, S_OK, WPARAM,
@@ -27,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, FindWindowExW, GetMessagePos,
     GetPropW, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW, RemovePropW,
     SendMessageW, SetPropW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DISPLAYCHANGE, WM_NCDESTROY,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
 };
 use windows::core::{
     HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, implement, interface, w,
@@ -165,6 +166,7 @@ fn refresh_monitor(anchor: HWND) -> windows::core::Result<()> {
 }
 
 fn run(api: &DesktopApi, supervisor: u32, with_services: bool) -> Result<()> {
+    let started = Instant::now();
     let desktop = Rc::new(Cell::new(HWND::default()));
     let anchor = DesktopAnchor::create()?;
     let site: ITraySite = Site {
@@ -200,7 +202,7 @@ fn run(api: &DesktopApi, supervisor: u32, with_services: bool) -> Result<()> {
     // The list belongs to this STA. Store only an integer, never a borrowed
     // pointer that could outlive the pump during shutdown.
     unsafe { SetWindowSubclass(list, Some(recovery), 1, supervisor as usize).ok()? };
-    prime_wallpaper(list)?;
+    prime_wallpaper(list, started)?;
     let services = if with_services {
         Some(super::NativeController::begin_browser(window)?)
     } else {
@@ -260,6 +262,11 @@ unsafe extern "system" fn display_change(
     result
 }
 
+thread_local! {
+    // One browser STA per child. Paint completion is not evidence of visible pixels.
+    static FIRST_PAINT: OnceCell<Instant> = const { OnceCell::new() };
+}
+
 unsafe extern "system" fn recovery(
     hwnd: HWND,
     message: u32,
@@ -289,17 +296,27 @@ unsafe extern "system" fn recovery(
             return LRESULT(0);
         }
     }
-    unsafe { DefSubclassProc(hwnd, message, w, l) }
+    let result = unsafe { DefSubclassProc(hwnd, message, w, l) };
+    if message == WM_PAINT {
+        // Keep logging and file access off the window procedure's stack.
+        FIRST_PAINT.with(|paint| {
+            paint.get_or_init(Instant::now);
+        });
+    }
+    result
 }
 
-fn prime_wallpaper(list: HWND) -> Result<()> {
+fn prime_wallpaper(list: HWND, started: Instant) -> Result<()> {
     // GetWallpaper initializes the renderer's images. Never set a wallpaper
     // or record a personal path. Free even an empty multi-monitor result.
+    let before = Instant::now();
+    let loaded;
     unsafe {
         let wallpaper: IDesktopWallpaper =
             CoCreateInstance(&DesktopWallpaper, None, CLSCTX_LOCAL_SERVER)?;
         let path = wallpaper.GetWallpaper(PCWSTR::null())?;
         CoTaskMemFree(Some(path.0.cast()));
+        loaded = Instant::now();
         RedrawWindow(
             Some(list),
             None,
@@ -308,5 +325,21 @@ fn prime_wallpaper(list: HWND) -> Result<()> {
         )
         .ok()?;
     }
+    // An absent timestamp means no list paint completed during priming.
+    let redraw = loaded.elapsed();
+    let paint = FIRST_PAINT.with(|paint| paint.get().copied());
+    crate::diagnostics::record_diagnostic(
+        "shell.desktop_visuals",
+        &format!(
+            "browser_ms={} wallpaper_query_ms={} redraw_ms={} list_paint_ms={}",
+            (before - started).as_millis(),
+            (loaded - before).as_millis(),
+            redraw.as_millis(),
+            paint.map_or_else(
+                || "unknown".to_owned(),
+                |at| (at - started).as_millis().to_string()
+            )
+        ),
+    );
     Ok(())
 }
