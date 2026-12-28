@@ -1,5 +1,4 @@
 mod file_cache;
-mod thumbnail;
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -19,6 +18,7 @@ use thiserror::Error;
 use self::file_cache::FileCache;
 use crate::assets::custom_image::CustomImageCache;
 use crate::assets::native_icon::NativeIconCache;
+use crate::assets::thumbnail;
 use crate::com::ComApartment;
 use crate::diagnostics::responsiveness::METRICS;
 use crate::system::background_worker::BackgroundWorker;

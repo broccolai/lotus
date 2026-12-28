@@ -13,8 +13,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::UI::Shell::{
-    SHDefExtractIconW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL,
-    SHGetFileInfoW, SHParseDisplayName,
+    BHID_SFUIObject, IExtractIconW, IShellItem, SHCreateItemFromIDList, SHDefExtractIconW,
+    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGetFileInfoW,
+    SHParseDisplayName,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CopyIcon, DI_NORMAL, DestroyIcon, DrawIconEx, GCLP_HICON, GCLP_HICONSM,
@@ -34,13 +35,19 @@ pub(super) fn extract_icon(
     key: &CacheKey,
 ) -> Result<Option<RasterIcon>, NativeIconError> {
     let wide_path = wide_path(path)?;
-    let Some(icon) = load_shell_icon(path, &wide_path, icon_index, key.size) else {
+    let namespace = super::is_shell_namespace_path(path)
+        .then(|| load_namespace_icon(&wide_path, key.size))
+        .flatten();
+    let Some((icon, source_size)) = namespace.or_else(|| {
+        load_file_icon(&wide_path, icon_index, key.size).map(|icon| (icon, key.size))
+    }) else {
         return Ok(None);
     };
 
-    rasterize_icon(
+    rasterize_at(
         icon.get(),
         &format!("native:{}@{}px", key.normalized_path, key.size),
+        source_size,
         key.size,
     )
     .map(Some)
@@ -87,9 +94,23 @@ pub(crate) fn rasterize_icon(
     identity: &str,
     size: u32,
 ) -> Result<RasterIcon, NativeIconError> {
-    let black = render_icon(icon, size, 0)?;
-    let white = render_icon(icon, size, u8::MAX)?;
-    let pixels = compose_premultiplied_bgra(&black, &white);
+    rasterize_at(icon, identity, size, size)
+}
+
+fn rasterize_at(
+    icon: HICON,
+    identity: &str,
+    source_size: u32,
+    size: u32,
+) -> Result<RasterIcon, NativeIconError> {
+    let black = render_icon(icon, source_size, 0)?;
+    let white = render_icon(icon, source_size, u8::MAX)?;
+    let mut pixels = compose_premultiplied_bgra(&black, &white);
+    if source_size > size {
+        let source = image::RgbaImage::from_raw(source_size, source_size, pixels)
+            .ok_or(NativeIconError::RasterTooLarge)?;
+        pixels = crate::assets::thumbnail::downsample(source, size).into_raw();
+    }
     let mut hasher = DefaultHasher::new();
     pixels.hash(&mut hasher);
     RasterIcon::new(
@@ -135,17 +156,7 @@ pub(crate) fn copy_icon(icon: HICON) -> Option<OwnedIcon> {
     (!icon.0.is_null()).then_some(OwnedIcon(icon))
 }
 
-fn load_shell_icon(
-    source: &std::path::Path,
-    path: &[u16],
-    icon_index: i32,
-    size: u32,
-) -> Option<OwnedIcon> {
-    if super::is_shell_namespace_path(source)
-        && let Some(icon) = load_namespace_icon(path)
-    {
-        return Some(icon);
-    }
+fn load_file_icon(path: &[u16], icon_index: i32, size: u32) -> Option<OwnedIcon> {
     let path = PCWSTR(path.as_ptr());
     let mut icon = HICON::default();
     // SAFETY: `path` is a null-terminated UTF-16 string, the output points to writable storage,
@@ -178,7 +189,7 @@ fn load_shell_icon(
     }
 }
 
-fn load_namespace_icon(path: &[u16]) -> Option<OwnedIcon> {
+fn load_namespace_icon(path: &[u16], size: u32) -> Option<(OwnedIcon, u32)> {
     let mut item_id_list = std::ptr::null_mut();
     // SAFETY: `path` is null-terminated, the bind context is optional, and the
     // output receives a task-allocated absolute item ID list.
@@ -187,6 +198,14 @@ fn load_namespace_icon(path: &[u16]) -> Option<OwnedIcon> {
     }
     .ok()?;
     let item_id_list = CoTaskMemItemIdList(item_id_list);
+    // SHGFI_LARGEICON gives us the system image-list size regardless of the
+    // requested pixels. Ask the item's own handler for extra detail and filter
+    // down once on the icon worker instead of stretching that fixed icon.
+    let source_size = (size * 2).clamp(64, 128).max(size);
+    if let Some(icon) = extract_namespace_icon(&item_id_list, source_size) {
+        return Some((icon, source_size));
+    }
+
     let mut info = SHFILEINFOW::default();
     // SAFETY: SHGFI_PIDL documents that the first argument is an absolute PIDL;
     // the owned PIDL and writable result storage remain live for this call.
@@ -203,8 +222,42 @@ fn load_namespace_icon(path: &[u16]) -> Option<OwnedIcon> {
         None
     } else {
         let icon = OwnedIcon(info.hIcon);
-        (result != 0).then_some(icon)
+        (result != 0).then_some((icon, size))
     }
+}
+
+fn extract_namespace_icon(pidl: &CoTaskMemItemIdList, size: u32) -> Option<OwnedIcon> {
+    // SAFETY: The PIDL stays live through binding. The handler owns the
+    // interpretation of both the location string and the returned icon index.
+    let item: IShellItem = unsafe { SHCreateItemFromIDList(pidl.0) }.ok()?;
+    let handler: IExtractIconW =
+        unsafe { item.BindToHandler(None, &BHID_SFUIObject) }.ok()?;
+    let mut location = [0_u16; 260];
+    let mut index = 0;
+    let mut flags = 0;
+    // SAFETY: The binding passes the slice length and both outputs are writable.
+    unsafe { handler.GetIconLocation(0, &mut location, &raw mut index, &raw mut flags) }
+        .ok()?;
+    if !location.contains(&0) {
+        return None;
+    }
+    let mut icon = HICON::default();
+    // SAFETY: The location is terminated, size fits the low word, and only
+    // the large icon is requested. S_FALSE can leave the output empty.
+    let result = unsafe {
+        handler.Extract(
+            PCWSTR(location.as_ptr()),
+            index.cast_unsigned(),
+            Some(&raw mut icon),
+            None,
+            size,
+        )
+    };
+    if icon.0.is_null() {
+        return None;
+    }
+    let icon = OwnedIcon(icon);
+    result.ok().map(|()| icon)
 }
 
 struct CoTaskMemItemIdList(*mut windows::Win32::UI::Shell::Common::ITEMIDLIST);
