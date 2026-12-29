@@ -1,26 +1,30 @@
 //! Keep Windows' original Alt+Tab registration. The desktop receives the
 //! first chord while the dock retains selection, cycling and cancellation.
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use lotus_core::input::InputConfig;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemInformation::GetTickCount64;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, GetProcessIdOfThread, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowExW, GWLP_WNDPROC, GetPropW, GetShellWindow,
-    GetWindowLongPtrW, HWND_MESSAGE, PostThreadMessageW, RemovePropW, SetPropW, WM_HOTKEY,
-    WM_NCDESTROY,
+    AllowSetForegroundWindow, FindWindowExW, GWLP_WNDPROC, GetMessageTime, GetPropW,
+    GetShellWindow, GetWindowLongPtrW, HWND_MESSAGE, PostThreadMessageW, RemovePropW,
+    SetPropW, WM_HOTKEY, WM_NCDESTROY,
 };
 use windows::core::{PCWSTR, w};
 
 use super::{note, owner};
-use crate::window::messages::INPUT_WAKE;
+use crate::window::messages::{DESKTOP_ALT_TAB, INPUT_WAKE};
 
 const RECEIVER: PCWSTR = w!("Lotus.SwitchRoute.v1");
 const REQUEST: PCWSTR = w!("Lotus.SwitchRequest.v1");
-const MAX_AGE: u64 = 150;
+const WORKER: PCWSTR = w!("Lotus.SwitchWorker.v1");
+const MAX_AGE: u32 = 150;
 
 pub(super) fn locate() -> Option<HWND> {
     // SAFETY: Read only the procedure of our own windows on the pinned build.
@@ -71,6 +75,7 @@ pub(super) fn attach(window: HWND) {
 pub(crate) struct SwitchHandoff {
     dock: Option<usize>,
     requested: AtomicU64,
+    listening: AtomicBool,
 }
 
 impl SwitchHandoff {
@@ -79,6 +84,7 @@ impl SwitchHandoff {
             && super::super::Supervisor::inherited().is_some_and(|s| s.active_sign_in());
         Self {
             requested: AtomicU64::new(0),
+            listening: AtomicBool::new(false),
             dock: if active {
                 super::super::dock(std::process::id()).map(|dock| dock.0.addr())
             } else {
@@ -90,6 +96,39 @@ impl SwitchHandoff {
     fn dock(&self) -> Option<HWND> {
         self.dock
             .map(|address| HWND(std::ptr::with_exposed_provenance_mut(address)))
+    }
+
+    pub(crate) fn listening(&self) -> bool {
+        self.listening.load(Ordering::Acquire)
+    }
+
+    // Only the input thread publishes its ID. Withdraw before replay so a
+    // shortcut deliberately returned to Windows cannot re-enter Lotus.
+    pub(crate) fn listen(&self, ready: bool) {
+        let Some(dock) = self.dock() else {
+            return;
+        };
+        if self.listening() == ready || owner(dock).0 != std::process::id() {
+            return;
+        }
+        // SAFETY: the property is a scalar thread ID on our own dock.
+        unsafe {
+            if ready {
+                let id = GetCurrentThreadId() as usize;
+                if SetPropW(
+                    dock,
+                    WORKER,
+                    Some(HANDLE(std::ptr::without_provenance_mut(id))),
+                )
+                .is_err()
+                {
+                    return;
+                }
+            } else {
+                let _ = RemovePropW(dock, WORKER);
+            }
+        }
+        self.listening.store(ready, Ordering::Release);
     }
 
     pub(crate) fn request(&self, sequence: u64) -> bool {
@@ -153,11 +192,56 @@ fn pending(dock: HWND) -> bool {
     // SAFETY: The timestamp is never dereferenced.
     unsafe {
         let tick = GetPropW(dock, REQUEST).0.addr() as u64;
-        tick != 0 && GetTickCount64().wrapping_sub(tick) < MAX_AGE
+        tick != 0 && GetTickCount64().wrapping_sub(tick) < u64::from(MAX_AGE)
     }
 }
 
-fn grant() -> bool {
+pub(crate) fn fresh_hotkey(time: u32) -> bool {
+    // SAFETY: Message timestamps share the low 32 bits of the system tick clock.
+    unsafe { GetTickCount().wrapping_sub(time) < MAX_AGE }
+}
+
+// A registered Alt+Tab may reach the shell without ever passing through
+// the dock hook. Never substitute this path for a late or rejected request.
+fn forward(dock: HWND, pid: u32, modifiers: usize) -> bool {
+    if !matches!(modifiers, 1 | 5) {
+        return false;
+    }
+    // SAFETY: Pin the destination thread and verify it belongs to the same
+    // responsive dock before granting foreground or posting the shortcut.
+    unsafe {
+        let time = GetMessageTime().cast_unsigned();
+        if !fresh_hotkey(time) {
+            return false;
+        }
+        let Ok(id) = u32::try_from(GetPropW(dock, WORKER).0.addr()) else {
+            return false;
+        };
+        if id == 0 {
+            return false;
+        }
+        let Ok(handle) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, id) else {
+            return false;
+        };
+        let _thread = OwnedHandle::from_raw_handle(handle.0);
+        let sent = GetProcessIdOfThread(handle) == pid
+            && AllowSetForegroundWindow(pid).is_ok()
+            && PostThreadMessageW(
+                id,
+                DESKTOP_ALT_TAB,
+                WPARAM(modifiers),
+                LPARAM((time as usize).cast_signed()),
+            )
+            .is_ok();
+        if sent {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| note("switch hotkey forwarded without hook request"));
+        }
+        sent
+    }
+}
+
+fn grant(modifiers: usize) -> bool {
     let Some(host) = super::super::host() else {
         return false;
     };
@@ -175,8 +259,13 @@ fn grant() -> bool {
             || current != pid
             || thread == 0
             || GetPropW(dock, super::super::READY).is_invalid()
-            || !pending(dock)
         {
+            return false;
+        }
+        if GetPropW(dock, REQUEST).is_invalid() {
+            return forward(dock, pid, modifiers);
+        }
+        if !pending(dock) {
             return false;
         }
         if AllowSetForegroundWindow(pid).is_err() {
@@ -213,7 +302,7 @@ unsafe extern "system" fn handle(
             && l.0 >> 16 == 9
             && GetShellWindow().0.addr() == data
             && owner(GetShellWindow()).0 == std::process::id()
-            && grant()
+            && grant(l.0.cast_unsigned() & 0xffff)
         {
             return LRESULT(0);
         }

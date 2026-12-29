@@ -12,3 +12,4 @@ pub(crate) const DESKTOP_SHORTCUT: u32 = WM_APP + 0x4D7;
 pub(crate) const SETTINGS_PERSISTENCE_WAKE: u32 = WM_APP + 0x4D6;
 pub(crate) const DISPLAY_REFRESH: u32 = WM_APP + 0x4D8;
 pub(crate) const TILE_SHORTCUT: u32 = WM_APP + 0x4D9;
+pub(crate) const DESKTOP_ALT_TAB: u32 = WM_APP + 0x4DA;

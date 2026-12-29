@@ -33,6 +33,7 @@ pub(super) fn enter_fail_open(shared: &Shared, reason: InputFailOpenReason) -> b
 }
 
 pub(super) fn request_cleanup(shared: &Shared) -> bool {
+    shared.handoff.listen(false);
     let mut requested = shared.cleanup_requested_epoch.load(Ordering::Acquire);
     loop {
         if shared.cleanup_completed_epoch.load(Ordering::Acquire) != requested {

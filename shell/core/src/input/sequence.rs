@@ -194,7 +194,7 @@ impl InputSequence {
                 && switcher_ready
                 && !self.pressed.control_down()
             {
-                return self.cycle();
+                return HookDecision::Effect(self.begin_or_cycle(self.direction()));
             }
             return HookDecision::Suppress;
         }
@@ -282,13 +282,7 @@ impl InputSequence {
                 && self.alt_active
                 && !self.pressed.alt_down()
             {
-                self.alt_active = false;
-                return Some(HookDecision::EffectAndPass(SequenceEffect::Action(
-                    InputAction::AltTabCommit {
-                        sequence: self.sequence,
-                        captured_at: 0,
-                    },
-                )));
+                return self.commit_alt_tab().map(HookDecision::EffectAndPass);
             }
             return self.alt_active.then_some(HookDecision::Pass);
         }
@@ -302,24 +296,7 @@ impl InputSequence {
             if self.pressed.control_down() {
                 return Some(HookDecision::Pass);
             }
-            if self.alt_active {
-                return Some(self.cycle());
-            }
-            let direction = self.direction();
-            self.alt_active = true;
-            self.sequence = self.next_sequence;
-            self.next_sequence += 1;
-            self.pending_alt_tab_replay = Some((
-                self.sequence,
-                AltTabIntent::Switch(direction_delta(direction)),
-            ));
-            return Some(HookDecision::Effect(SequenceEffect::Action(
-                InputAction::AltTabBegin {
-                    sequence: self.sequence,
-                    direction,
-                    captured_at: 0,
-                },
-            )));
+            return Some(HookDecision::Effect(self.begin_or_cycle(self.direction())));
         }
         if self.alt_active && event.key == key::ESCAPE {
             self.cancel_alt_tab();
@@ -359,13 +336,69 @@ impl InputSequence {
         }
     }
 
-    fn cycle(&mut self) -> HookDecision {
-        let direction = self.direction();
+    /// The registered shell hotkey can arrive without the initial hook events.
+    /// Reconcile physical modifiers before accepting subsequent cycles or Alt-up.
+    pub fn desktop_alt_tab(
+        &mut self,
+        direction: Direction,
+        is_down: impl Fn(u16) -> bool,
+    ) -> Option<SequenceEffect> {
+        if !self.config.custom_alt_tab {
+            return None;
+        }
+        for key in [
+            key::LEFT_ALT,
+            key::RIGHT_ALT,
+            key::LEFT_SHIFT,
+            key::RIGHT_SHIFT,
+            key::LEFT_CONTROL,
+            key::RIGHT_CONTROL,
+            key::TAB,
+        ] {
+            self.pressed.set(key, is_down(key));
+        }
+        self.captured.set(key::TAB, false);
+        self.last_alt = if self.pressed.is_down(key::RIGHT_ALT) {
+            AltKey::Right
+        } else {
+            AltKey::Left
+        };
+        Some(self.begin_or_cycle(direction))
+    }
+
+    /// A quick tap may already have ended before the desktop request arrives.
+    pub fn commit_alt_tab(&mut self) -> Option<SequenceEffect> {
+        if !std::mem::take(&mut self.alt_active) {
+            return None;
+        }
+        self.pressed.set(key::LEFT_ALT, false);
+        self.pressed.set(key::RIGHT_ALT, false);
+        Some(SequenceEffect::Action(InputAction::AltTabCommit {
+            sequence: self.sequence,
+            captured_at: 0,
+        }))
+    }
+
+    fn begin_or_cycle(&mut self, direction: Direction) -> SequenceEffect {
+        if !self.alt_active {
+            self.alt_active = true;
+            self.sequence = self.next_sequence;
+            self.next_sequence += 1;
+            self.pending_alt_tab_replay = Some((
+                self.sequence,
+                AltTabIntent::Switch(direction_delta(direction)),
+            ));
+            return SequenceEffect::Action(InputAction::AltTabBegin {
+                sequence: self.sequence,
+                direction,
+                captured_at: 0,
+            });
+        }
         if let Some((_, AltTabIntent::Switch(steps))) = self.pending_alt_tab_replay.as_mut()
         {
             *steps = steps.saturating_add(direction_delta(direction));
         }
-        HookDecision::Effect(SequenceEffect::Cycle(direction))
+        SequenceEffect::Cycle(direction)
     }
 
     fn track_alt(&mut self, event: KeyEvent) {
@@ -386,6 +419,68 @@ const fn direction_delta(direction: Direction) -> i32 {
         Direction::Forward => 1,
         Direction::Reverse => -1,
     }
+}
+
+#[test]
+fn desktop_hotkey_and_hook_share_one_switch_sequence() {
+    let mut input = InputSequence::new(InputConfig::default(), PressedKeys::default());
+    assert!(
+        input
+            .desktop_alt_tab(Direction::Forward, |_| false)
+            .is_none()
+    );
+    input.config.custom_alt_tab = true;
+    let event = |key, transition| KeyEvent {
+        key,
+        transition,
+        self_injected: false,
+    };
+    let held = |key| key == key::LEFT_ALT;
+    assert!(matches!(
+        input.desktop_alt_tab(Direction::Reverse, held),
+        Some(SequenceEffect::Action(InputAction::AltTabBegin {
+            sequence: 1,
+            direction: Direction::Reverse,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        input.transition(event(key::TAB, Transition::Down), true),
+        HookDecision::Effect(SequenceEffect::Cycle(Direction::Forward))
+    ));
+    assert!(matches!(
+        input.transition(event(key::LEFT_ALT, Transition::Up), true),
+        HookDecision::EffectAndPass(SequenceEffect::Action(InputAction::AltTabCommit {
+            sequence: 1,
+            ..
+        }))
+    ));
+    assert!(input.commit_alt_tab().is_none());
+
+    input.desktop_alt_tab(Direction::Forward, held).unwrap();
+    assert!(matches!(
+        input.desktop_alt_tab(Direction::Reverse, held),
+        Some(SequenceEffect::Cycle(Direction::Reverse))
+    ));
+    assert!(matches!(
+        input.transition(event(key::ESCAPE, Transition::Down), true),
+        HookDecision::Effect(SequenceEffect::Action(InputAction::AltTabCancel {
+            sequence: 2
+        }))
+    ));
+    assert!(input.commit_alt_tab().is_none());
+
+    input
+        .desktop_alt_tab(Direction::Forward, |_| false)
+        .unwrap();
+    assert!(matches!(
+        input.commit_alt_tab(),
+        Some(SequenceEffect::Action(InputAction::AltTabCommit {
+            sequence: 3,
+            ..
+        }))
+    ));
+    assert!(input.commit_alt_tab().is_none());
 }
 
 fn windows_mask(word: usize) -> u64 {

@@ -30,7 +30,7 @@ use super::{
 use crate::desktop::host::start_route;
 use crate::diagnostics::responsiveness::{InputFailOpenReason, METRICS};
 use crate::system::heartbeat::INPUT_HEARTBEAT_MS;
-use crate::window::messages::{ALT_TAB_FALLBACK_REPLAY, INPUT_RESYNC};
+use crate::window::messages::{ALT_TAB_FALLBACK_REPLAY, DESKTOP_ALT_TAB, INPUT_RESYNC};
 
 const SUPPRESS: LRESULT = LRESULT(1);
 
@@ -41,6 +41,7 @@ thread_local! {
 pub(super) struct HookState {
     standalone: bool,
     native_tab_down: bool,
+    desktop_sequence: Option<u64>,
     pub(super) sequence: InputSequence,
     pub(super) sender: mpsc::SyncSender<InputAction>,
     pub(super) shared: Arc<Shared>,
@@ -69,6 +70,8 @@ impl Drop for InputThreadCompletion<'_> {
         // Native resources declared after this guard are already released.
         self.shared.stopping.store(true, Ordering::Release);
         self.shared.fail_open.store(true, Ordering::Release);
+        self.shared.handoff.listen(false);
+        self.shared.handoff.clear();
         self.shared.worker_thread.store(0, Ordering::Release);
     }
 }
@@ -104,6 +107,7 @@ pub(super) fn input_thread(
     HOOK_STATE.with(|slot| {
         *slot.borrow_mut() = Some(HookState {
             native_tab_down: false,
+            desktop_sequence: None,
             standalone: std::env::args_os().any(|arg| arg == "--standalone-shell")
                 && crate::desktop::host::Supervisor::inherited()
                     .is_some_and(|s| s.active_sign_in()),
@@ -139,13 +143,19 @@ pub(super) fn input_thread(
             break;
         }
         if message.message == ALT_TAB_FALLBACK_REPLAY {
+            shared.handoff.listen(false);
             let _ = replay::flush_alt_tab_fallback();
+        }
+        if message.message == DESKTOP_ALT_TAB && switch_ready(shared) {
+            desktop_hotkey(&message);
         }
         if message.message == INPUT_RESYNC {
             health::resync_pressed_keys_if_requested();
         }
         if message.message == WM_TIMER && message.wParam.0 == watchdog {
             health::watchdog_tick();
+            shared.handoff.listen(switch_ready(shared));
+            finish_desktop_tap();
             if let Some(lease) = &mut tap_lease {
                 let ready =
                     InputReadiness::from_bits(shared.readiness.load(Ordering::Acquire));
@@ -158,6 +168,7 @@ pub(super) fn input_thread(
         }
     }
 
+    shared.handoff.listen(false);
     shared.stopping.store(true, Ordering::Release);
     let _ = health::enter_fail_open(shared, InputFailOpenReason::Shutdown);
     let _ = health::request_cleanup(shared);
@@ -168,6 +179,71 @@ pub(super) fn input_thread(
 
     HOOK_STATE.with(|slot| *slot.borrow_mut() = None);
     drop(hook);
+}
+
+fn switch_ready(shared: &Shared) -> bool {
+    InputReadiness::from_bits(shared.readiness.load(Ordering::Acquire)).switcher
+        && !shared.fail_open.load(Ordering::Acquire)
+        && !health::heartbeat_stale(shared)
+        && health::cleanup_is_complete(shared)
+        && !shared.pressed_resync_requested.load(Ordering::Acquire)
+}
+
+fn desktop_hotkey(message: &MSG) {
+    let direction = match message.wParam.0 {
+        1 => CycleDirection::Forward,
+        5 => CycleDirection::Reverse,
+        _ => return,
+    };
+    let Ok(time) = u32::try_from(message.lParam.0) else {
+        return;
+    };
+    if !start_route::switch::fresh_hotkey(time) {
+        return;
+    }
+    HOOK_STATE.with(|slot| {
+        let mut state = slot.borrow_mut();
+        let Some(state) = state.as_mut() else {
+            return;
+        };
+        if !state.standalone
+            || !state.shared.handoff.listening()
+            || state.shared.handoff.waiting()
+        {
+            return;
+        }
+        let down = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) < 0 };
+        if let Some(effect) = state.sequence.desktop_alt_tab(direction, down)
+            && accept_effect(state, effect)
+        {
+            state.native_tab_down = false;
+            state.desktop_sequence = Some(state.sequence.active_sequence());
+        }
+    });
+    finish_desktop_tap();
+}
+
+// Alt may already be up by the time the registered hotkey is dispatched.
+// If release also misses the hook, check it on the existing watchdog tick.
+fn finish_desktop_tap() {
+    HOOK_STATE.with(|slot| {
+        let mut state = slot.borrow_mut();
+        let Some(state) = state.as_mut() else {
+            return;
+        };
+        let Some(sequence) = state.desktop_sequence else {
+            return;
+        };
+        if state.sequence.active_sequence() == sequence && switch_ready(&state.shared) {
+            if unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } < 0 {
+                return;
+            }
+            if let Some(commit) = state.sequence.commit_alt_tab() {
+                let _ = accept_effect(state, commit);
+            }
+        }
+        state.desktop_sequence = None;
+    });
 }
 
 fn install_hook() -> Result<OwnedHook, NativeError> {
